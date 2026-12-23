@@ -1,4 +1,4 @@
-//! Control Center (Super+S) and Notifications (Super+N) share a modal
+//! Control Center (Super+S) and Echo (Super+N) share a modal
 //! input grab and resolve placement from their edge bindings. Only one sheet is visible at a time.
 //! Switching clears transient controls and releases discovery sessions.
 //!
@@ -21,7 +21,7 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
 use crate::components::{
-    notifications::center::NotificationCenter,
+    echo::center::Echo,
     sheet::{HEADER_BUTTON, REVEAL_SPRING, SheetLayout, display_label, sheet_layout},
 };
 use crate::widgets::motion::Spring;
@@ -49,6 +49,7 @@ mod artwork;
 mod layout;
 mod mpris;
 mod rendering;
+mod scan;
 mod tray_shelf;
 
 use mpris::{MediaCommand, MediaHandle};
@@ -87,13 +88,19 @@ const TRAY_GAP: f32 = 4.0;
 const TRAY_PAD: f32 = 6.0;
 /// The tray row: one cell plus the capsule's inset.
 const TRAY_ROW_H: f32 = TRAY_CELL + TRAY_PAD * 2.0;
-/// A detail page never collapses below this, so its list has room to read.
-const DETAIL_MIN_H: f32 = 520.0;
 /// Space a scrolling column leaves for its scrollbar.
 const SCROLL_GUTTER: f32 = 12.0;
 
-/// Header avatar diameter.
+/// Header avatar base diameter.
 const AVATAR_SIZE: f32 = 40.0;
+/// Outer halo ring diameter around the header avatar.
+const AVATAR_RING_SIZE: f32 = AVATAR_SIZE + 6.0;
+/// Stroke width of the header avatar's outer halo ring.
+const AVATAR_RING_STROKE: f32 = 1.0;
+/// Square footprint reserved for the avatar and its outer ring, including
+/// stroke/AA clearance on all sides so the ring never clips against the
+/// controls card's inner clip boundary (`HEADER_H`).
+const AVATAR_SLOT: f32 = AVATAR_RING_SIZE + AVATAR_RING_STROKE * 2.0;
 
 // dbusmenu popover geometry. Placement follows the shared shell popup policy.
 const MENU_WIDTH: f32 = 236.0;
@@ -105,6 +112,10 @@ const MENU_SEPARATOR_HEIGHT: f32 = MENU_SEP_GAP * 2.0 + 1.0;
 
 const REVEAL_SETTLE_VALUE_EPS: f32 = 0.004;
 const REVEAL_SETTLE_VELOCITY_EPS: f32 = 0.04;
+const HEIGHT_SETTLE_VALUE_EPS: f32 = 0.5;
+const HEIGHT_SETTLE_VELOCITY_EPS: f32 = 2.0;
+/// Horizontal drill-in / drill-out travel when switching pages inside the card.
+const PAGE_SLIDE_PX: f32 = 14.0;
 /// Frames the sheet keeps reporting its footprint after its reveal settles
 /// (ADR-0227): every swapchain ring slot must repaint the pixels the cards
 /// covered or uncovered. One more than `OPTICS_GFX_MAX_FRAMES_IN_FLIGHT` (3).
@@ -115,16 +126,17 @@ const TOOLTIP_DELAY: f32 = 0.45;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sheet {
     Controls,
-    Notifications,
+    Echo,
 }
 
-/// What the controls card shows below its header.
+/// What the controls card shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Main,
     Wifi,
     Bluetooth,
     Sound,
+    Microphone,
     Profiles,
     Cast,
 }
@@ -182,9 +194,24 @@ pub struct ControlCenter {
     /// slide. A spring, not an exponential follow, so convergence is bounded
     /// and the frame loop can prove when it has settled (ADR-0172).
     reveal: Spring,
+    /// Critically damped height spring (logical px) driving smooth collapse
+    /// and expansion when switching pages or updating live lists.
+    height_spring: Spring,
+    /// Clamped target card height for the active surface and page.
+    target_height: f32,
+    /// Directional cross-fade and slide (0 -> 1) when navigating between pages.
+    page_reveal: Spring,
+    /// `+1.0` when drilling into a detail page, `-1.0` when returning to main.
+    page_slide_dir: f32,
+    /// Smooth fade (0 -> 1) for the expandable power session strip.
+    session_reveal: Spring,
+    /// Smooth sliding thumb progress (0 -> 1) for the active detail power switch.
+    power_switch: Spring,
+    /// Which detail page `power_switch` currently tracks (snaps on page entry).
+    power_switch_page: Option<Page>,
     /// Frames left in the post-settle retirement window (ADR-0227).
     retire_frames: u8,
-    /// Previous sheet footprint retired when the anchor changes while visible.
+    /// Previous sheet footprint retired when the sheet shrinks or moves.
     retired_sheet: Option<(Rect, u8)>,
     page: Page,
     /// The session strip (Suspend · Restart · Power off) under the header.
@@ -210,7 +237,7 @@ pub struct ControlCenter {
     avatar_watcher: Option<PortraitWatcher>,
     avatar_warned: bool,
     icons: IconSet,
-    center: NotificationCenter,
+    echo: Echo,
     anchors: SheetAnchors,
     tray: Option<TrayProjection>,
     /// Session-bus MPRIS source. The worker owns all D-Bus calls.
@@ -251,10 +278,18 @@ pub struct ControlCenter {
     sheet: SheetLayout,
     display: (f32, f32),
     pub(super) wifi_input_ssid: Option<String>,
-    pub(super) wifi_input_passphrase: String,
+    pub(super) wifi_input_field: crate::widgets::text_field::TextField,
+    pub(super) wifi_show_password: bool,
+    pub(super) wifi_caret_phase: f32,
+    pub(super) wifi_caret_x: f32,
+    pub(super) wifi_caret_target_x: f32,
+    pub(super) wifi_caret_snap: bool,
+    pub(super) wifi_input_dragging: bool,
+    pub(super) wifi_input_scroll_byte: usize,
+    pub(super) wifi_last_click: Option<(std::time::Instant, f32)>,
     pub(super) wifi_expanded_ssid: Option<String>,
     pub(super) bluetooth_expanded_address: Option<String>,
-    pub(super) cast_scanning: bool,
+    scan: scan::ScanIndicator,
     /// Test-only tray contents standing in for a session bus.
     #[cfg(test)]
     test_cells: Vec<SniCell>,
@@ -324,6 +359,13 @@ impl ControlCenter {
             surface: Sheet::Controls,
             rebuild: false,
             reveal: Spring::new(0.0),
+            height_spring: Spring::new(0.0),
+            target_height: 0.0,
+            page_reveal: Spring::new(1.0),
+            page_slide_dir: 0.0,
+            session_reveal: Spring::new(0.0),
+            power_switch: Spring::new(0.0),
+            power_switch_page: None,
             retire_frames: 0,
             retired_sheet: None,
             page: Page::Main,
@@ -340,7 +382,7 @@ impl ControlCenter {
             avatar_watcher: None,
             avatar_warned: false,
             icons: IconSet::default(),
-            center: NotificationCenter::new(notifications),
+            echo: Echo::new(notifications),
             anchors: SheetAnchors::default(),
             tray: None,
             media: None,
@@ -371,10 +413,18 @@ impl ControlCenter {
             sheet: sheet_layout((0.0, 0.0), Reserved::default(), 1.0, SheetAnchor::default()),
             display: (0.0, 0.0),
             wifi_input_ssid: None,
-            wifi_input_passphrase: String::new(),
+            wifi_input_field: crate::widgets::text_field::TextField::default(),
+            wifi_show_password: false,
+            wifi_caret_phase: 0.0,
+            wifi_caret_x: 0.0,
+            wifi_caret_target_x: 0.0,
+            wifi_caret_snap: true,
+            wifi_input_dragging: false,
+            wifi_input_scroll_byte: 0,
+            wifi_last_click: None,
             wifi_expanded_ssid: None,
             bluetooth_expanded_address: None,
-            cast_scanning: false,
+            scan: scan::ScanIndicator::default(),
             #[cfg(test)]
             test_cells: Vec::new(),
         }
@@ -421,14 +471,22 @@ impl ControlCenter {
         if self.open {
             self.close(out);
         }
+        let was_presented = self.presented();
         let previous = self.anchor();
         self.surface = surface;
+        if !was_presented || previous != self.anchor() {
+            self.height_spring.snap_to(0.0);
+        }
         if previous != self.anchor() && !self.reduced_motion {
             self.reveal.snap_to(0.0);
         }
-        self.center.scroll = 0.0;
+        self.echo.scroll = 0.0;
         self.open = true;
         self.page = Page::Main;
+        self.page_reveal.snap_to(1.0);
+        self.page_slide_dir = 0.0;
+        self.session_reveal.snap_to(0.0);
+        self.power_switch_page = None;
         if surface == Sheet::Controls
             && !self.reduced_motion
             && let Some(name) = self.avatar.as_mut().and_then(|avatar| {
@@ -448,6 +506,9 @@ impl ControlCenter {
         self.open = false;
         self.show_page(Page::Main, out);
         self.session_open = false;
+        self.session_reveal.snap_to(0.0);
+        self.page_reveal.snap_to(1.0);
+        self.power_switch_page = None;
         self.power_pending_confirm = None;
         self.tray_page = 0;
         self.kbd_backlight_preview = None;
@@ -469,35 +530,58 @@ impl ControlCenter {
             return;
         }
         match self.page {
-            Page::Cast => {
-                self.cast_scanning = false;
-                out.system_actions.push(SystemAction::StopCastDiscovery);
-            }
+            Page::Cast => out.system_actions.push(SystemAction::StopCastDiscovery),
             Page::Wifi => {
-                self.wifi_input_ssid = None;
-                self.wifi_input_passphrase.clear();
+                self.clear_wifi_passphrase();
                 self.wifi_expanded_ssid = None;
             }
             Page::Bluetooth => {
                 self.bluetooth_expanded_address = None;
             }
-            Page::Main | Page::Sound | Page::Profiles => {}
+            Page::Main | Page::Sound | Page::Microphone | Page::Profiles => {}
         }
         match page {
             Page::Wifi => out.system_actions.push(SystemAction::ScanWifi),
-            Page::Bluetooth => out.system_actions.push(SystemAction::ScanBluetooth),
-            Page::Cast => {
-                self.cast_scanning = true;
-                out.system_actions.push(SystemAction::ScanCast);
+            Page::Bluetooth => {
+                if self.status.bluetooth_enabled == Some(true) {
+                    out.system_actions.push(SystemAction::ScanBluetooth);
+                }
             }
-            Page::Main | Page::Sound | Page::Profiles => {}
+            Page::Cast => out.system_actions.push(SystemAction::ScanCast),
+            Page::Main | Page::Sound | Page::Microphone | Page::Profiles => {}
         }
         self.page = page;
         self.session_open = false;
+        self.session_reveal.snap_to(0.0);
+        if self.open {
+            if self.reduced_motion {
+                self.page_reveal.snap_to(1.0);
+                self.page_slide_dir = 0.0;
+            } else {
+                self.page_reveal.snap_to(0.0);
+                self.page_slide_dir = if page == Page::Main { -1.0 } else { 1.0 };
+            }
+            if let Some(target) = self.active_power_target() {
+                self.power_switch.snap_to(target);
+                self.power_switch_page = Some(page);
+            } else {
+                self.power_switch_page = None;
+            }
+            if self.display.0 > 0.0 && self.display.1 > 0.0 {
+                self.target_height = self.compute_target_height(self.display);
+                if self.reduced_motion {
+                    self.height_spring.snap_to(self.target_height);
+                }
+            }
+        }
     }
 
     /// Advance clocks and the portrait watcher before damage is queried.
     fn prepare_frame(&mut self, input: &Input) {
+        let display = input.display_size();
+        if display.0 > 0.0 && display.1 > 0.0 {
+            self.display = display;
+        }
         let dt = input.dt().max(0.0);
         self.advance(dt);
         self.reload_avatar_if_ready();
@@ -580,7 +664,7 @@ impl ControlCenter {
             self.session_open,
             self.tray_page,
             self.menu_path.len(),
-            self.center.scroll.round() as usize,
+            self.echo.scroll.round() as usize,
         )
     }
 
@@ -596,6 +680,67 @@ impl ControlCenter {
         )
     }
 
+    fn height_settled(&self) -> bool {
+        self.target_height <= 0.0
+            || self.height_spring.settled(
+                self.target_height,
+                HEIGHT_SETTLE_VALUE_EPS,
+                HEIGHT_SETTLE_VELOCITY_EPS,
+            )
+    }
+
+    fn page_reveal_settled(&self) -> bool {
+        self.page_reveal
+            .settled(1.0, REVEAL_SETTLE_VALUE_EPS, REVEAL_SETTLE_VELOCITY_EPS)
+    }
+
+    fn session_reveal_settled(&self) -> bool {
+        !self.session_open
+            || self
+                .session_reveal
+                .settled(1.0, REVEAL_SETTLE_VALUE_EPS, REVEAL_SETTLE_VELOCITY_EPS)
+    }
+
+    fn active_power_target(&self) -> Option<f32> {
+        match self.page {
+            Page::Wifi => Some(
+                if self.status.wifi_enabled.unwrap_or(false) || self.status.wifi_ssid.is_some() {
+                    1.0
+                } else {
+                    0.0
+                },
+            ),
+            Page::Bluetooth => self
+                .status
+                .bluetooth_enabled
+                .map(|on| if on { 1.0 } else { 0.0 }),
+            _ => None,
+        }
+    }
+
+    fn power_switch_settled(&self) -> bool {
+        let Some(target) = self.active_power_target() else {
+            return true;
+        };
+        self.power_switch_page != Some(self.page)
+            || self.power_switch.settled(
+                target,
+                REVEAL_SETTLE_VALUE_EPS,
+                REVEAL_SETTLE_VELOCITY_EPS,
+            )
+    }
+
+    pub(super) fn power_switch_progress(&mut self) -> f32 {
+        let Some(target) = self.active_power_target() else {
+            return 0.0;
+        };
+        if self.power_switch_page != Some(self.page) || self.reduced_motion {
+            self.power_switch.snap_to(target);
+            self.power_switch_page = Some(self.page);
+        }
+        self.power_switch.value.clamp(0.0, 1.0)
+    }
+
     fn kbd_backlight_index(&self) -> usize {
         self.kbd_backlight_preview
             .unwrap_or_else(|| self.status.kbd_brightness_tier_index())
@@ -603,22 +748,75 @@ impl ControlCenter {
 
     fn advance(&mut self, dt: f32) {
         let reduced = self.reduced_motion;
+        self.advance_scan(dt);
         let was_moving = !self.reveal_settled();
         self.reveal
             .advance_substep(self.reveal_target(), REVEAL_SPRING, dt, 1.0 / 60.0, reduced);
+        let mut height_just_settled = false;
+        if self.open && self.display.0 > 0.0 && self.display.1 > 0.0 {
+            let target = self.compute_target_height(self.display);
+            self.target_height = target;
+            if self.height_spring.value <= 0.0 || reduced {
+                self.height_spring.snap_to(target);
+            } else {
+                let height_was_moving = !self.height_settled();
+                self.height_spring
+                    .advance_substep(target, REVEAL_SPRING, dt, 1.0 / 60.0, false);
+                if self.height_settled() && height_was_moving {
+                    self.height_spring.snap_to(target);
+                    height_just_settled = true;
+                }
+            }
+        }
         if let Some((_, frames)) = &mut self.retired_sheet {
             *frames = frames.saturating_sub(1);
             if *frames == 0 {
                 self.retired_sheet = None;
             }
         }
-        if !self.reveal_settled() {
+        if !self.reveal_settled() || (self.open && !self.height_settled()) {
             self.retire_frames = 0;
-        } else if was_moving {
-            self.reveal.snap_to(self.reveal_target());
+        } else if was_moving || height_just_settled {
+            if was_moving {
+                self.reveal.snap_to(self.reveal_target());
+            }
             self.retire_frames = RETIRE_FRAMES;
         } else if self.retire_frames > 0 {
             self.retire_frames -= 1;
+        }
+        if self.open {
+            self.page_reveal
+                .advance_substep(1.0, REVEAL_SPRING, dt, 1.0 / 60.0, reduced);
+            if self.page_reveal_settled() {
+                self.page_reveal.snap_to(1.0);
+            }
+            if self.session_open {
+                self.session_reveal
+                    .advance_substep(1.0, REVEAL_SPRING, dt, 1.0 / 60.0, reduced);
+                if self.session_reveal_settled() {
+                    self.session_reveal.snap_to(1.0);
+                }
+            } else {
+                // Hidden strips must never keep ticking an invisible spring.
+                self.session_reveal.snap_to(0.0);
+            }
+            if let Some(power_target) = self.active_power_target() {
+                if self.power_switch_page != Some(self.page) || reduced {
+                    self.power_switch.snap_to(power_target);
+                    self.power_switch_page = Some(self.page);
+                } else {
+                    self.power_switch.advance_substep(
+                        power_target,
+                        REVEAL_SPRING,
+                        dt,
+                        1.0 / 60.0,
+                        false,
+                    );
+                    if self.power_switch_settled() {
+                        self.power_switch.snap_to(power_target);
+                    }
+                }
+            }
         }
         if self.status.kbd_brightness.is_some() {
             self.kbd_backlight_indicator
@@ -640,17 +838,22 @@ impl ControlCenter {
         if (self.tip_reveal - tip_target).abs() < 0.01 {
             self.tip_reveal = tip_target;
         }
+        self.advance_wifi_caret(dt, reduced);
     }
 
-    /// Whether a micro-interaction (backlight indicator,
-    /// tooltip dwell or fade) is still moving.
+    /// A visible scan, backlight transition, micro-transition, caret blink or tooltip needs another frame.
     fn interaction_anim_pending(&self) -> bool {
-        (self.status.kbd_brightness.is_some()
-            && self
-                .kbd_backlight_indicator
-                .anim_pending(self.kbd_backlight_index()))
+        self.scan_animating()
+            || (self.open && !self.page_reveal_settled())
+            || (self.open && !self.session_reveal_settled())
+            || (self.open && !self.power_switch_settled())
+            || (self.status.kbd_brightness.is_some()
+                && self
+                    .kbd_backlight_indicator
+                    .anim_pending(self.kbd_backlight_index()))
             || (self.tip.is_some() && self.tip_reveal < 1.0)
             || (self.tip.is_none() && self.tip_reveal > 0.0)
+            || (self.wifi_passphrase_active() && !self.reduced_motion)
     }
 
     fn avatar_animating(&self) -> bool {
@@ -689,8 +892,8 @@ impl ControlCenter {
 
     /// Reserve the device column only if a visible audio row uses it.
     fn has_audio_disclosure(&self) -> bool {
-        (self.status.volume.is_some() || self.microphone_visible())
-            && Self::audio_output_disclosure_visible(&self.status)
+        (self.status.volume.is_some() && Self::audio_output_disclosure_visible(&self.status))
+            || self.status.has_audio_input_choice()
     }
 
     /// Reserve the scrollbar gutter even before overflow is known, so
@@ -712,17 +915,44 @@ impl ControlCenter {
                 ) >= 328.0)
     }
 
+    /// Whether a page whose inner content needs `content_height` overflows the
+    /// resolved target card height (so it must mount a scroll viewport and
+    /// reserve the scrollbar gutter). Comparing against `target_height` rather
+    /// than the mid-animation `area.h` prevents scrollbar flicker and horizontal
+    /// width jitter while the card animates between heights.
+    pub(super) fn page_scrolls(&self, content_height: f32) -> bool {
+        let target_h = if self.target_height > 0.0 {
+            self.target_height
+        } else {
+            self.sheet.card.h
+        };
+        let target_inner_h = (target_h - layout::CARD_PAD * 2.0).max(1.0);
+        content_height > target_inner_h + 0.5
+    }
+
     /// The controls card's height when nothing constrains it.
     fn controls_natural_height(&mut self) -> f32 {
+        match self.page {
+            Page::Sound | Page::Microphone => {
+                return self.audio_content_height() + layout::CARD_PAD * 2.0;
+            }
+            Page::Bluetooth => {
+                return self.bluetooth_content_height() + layout::CARD_PAD * 2.0;
+            }
+            Page::Wifi => {
+                return self.wifi_content_height() + layout::CARD_PAD * 2.0;
+            }
+            Page::Cast => {
+                return self.cast_content_height() + layout::CARD_PAD * 2.0;
+            }
+            Page::Profiles => {
+                return self.profiles_content_height() + layout::CARD_PAD * 2.0;
+            }
+            Page::Main => {}
+        }
         let mut sections: Vec<f32> = vec![HEADER_H];
         if self.session_open {
             sections.push(SESSION_STRIP_H);
-        }
-        if self.page != Page::Main {
-            let body: f32 = sections.iter().sum::<f32>()
-                + layout::SECTION_GAP * sections.len() as f32
-                + layout::CARD_PAD * 2.0;
-            return body.max(DETAIL_MIN_H);
         }
         sections.push(TILE_H * 2.0 + TILE_GAP);
         let faders = [
@@ -751,8 +981,22 @@ impl ControlCenter {
     fn anchor(&self) -> SheetAnchor {
         match self.surface {
             Sheet::Controls => self.anchors.controls,
-            Sheet::Notifications => self.anchors.notifications,
+            Sheet::Echo => self.anchors.notifications,
         }
+    }
+
+    /// Target card height clamped to `display` and `reserved`.
+    fn compute_target_height(&mut self, display: (f32, f32)) -> f32 {
+        let height = match self.surface {
+            Sheet::Controls => self.controls_natural_height(),
+            Sheet::Echo => {
+                let available = sheet_layout(display, self.reserved, f32::MAX, self.anchor());
+                self.echo.natural_height(available.card.h)
+            }
+        };
+        sheet_layout(display, self.reserved, height, self.anchor())
+            .card
+            .h
     }
 
     /// Resolve and cache the sheet for `display`.
@@ -760,16 +1004,33 @@ impl ControlCenter {
         let prev = self.sheet;
         let had_display = self.display.0 > 0.0 && self.display.1 > 0.0;
         self.display = display;
-        let height = match self.surface {
-            Sheet::Controls => self.controls_natural_height(),
-            Sheet::Notifications => {
-                let available = sheet_layout(display, self.reserved, f32::MAX, self.anchor());
-                self.center.natural_height(available.card.h)
-            }
+        let target = if self.open || self.height_spring.value <= 0.0 {
+            self.compute_target_height(display)
+        } else {
+            // While closing, hold the last open height steady so resetting
+            // transient page state on close never jumps the exiting card.
+            self.height_spring.value
         };
-        self.sheet = sheet_layout(display, self.reserved, height, self.anchor());
-        if had_display && self.presented() && prev.anchor != self.sheet.anchor {
-            self.retired_sheet = Some((prev.footprint(self.halo_reach()), RETIRE_FRAMES));
+        self.target_height = target;
+        if self.height_spring.value <= 0.0
+            || (self.open && self.reduced_motion)
+            || !self.presented()
+        {
+            self.height_spring.snap_to(target);
+        }
+        let rendered_h = self.height_spring.value.max(1.0);
+        self.sheet = sheet_layout(display, self.reserved, rendered_h, self.anchor());
+        if had_display && self.presented() {
+            let halo = self.halo_reach();
+            let prev_fp = prev.footprint(halo);
+            let curr_fp = self.sheet.footprint(halo);
+            if prev.anchor != self.sheet.anchor || !rect_contains_rect(curr_fp, prev_fp) {
+                let retired = match self.retired_sheet {
+                    Some((existing, _)) => union_rect(existing, prev_fp),
+                    None => prev_fp,
+                };
+                self.retired_sheet = Some((retired, RETIRE_FRAMES));
+            }
         }
         self.sheet
     }
@@ -905,22 +1166,35 @@ impl Chrome for ControlCenter {
         // fades a card's text, icons, images, and controls together.
         self.tip_seen = false;
         f.set_opacity(reveal);
-        if self.open && self.surface == Sheet::Notifications && sheet.contains(cursor.0, cursor.1) {
+        if self.open && self.surface == Sheet::Echo && sheet.contains(cursor.0, cursor.1) {
             let (_, scroll_y) = input.scroll();
             let (_, scroll_pixels_y) = input.scroll_pixels();
-            self.center
+            self.echo
                 .scroll_by(sheet.anchor, -scroll_y, -scroll_pixels_y);
         }
         let before = self.navigation_state();
+        let wifi_visual_before = (
+            self.wifi_input_ssid.is_some(),
+            self.wifi_show_password,
+            self.wifi_input_field.cursor_byte(),
+            self.wifi_input_field.selection_range(),
+        );
         match self.surface {
             Sheet::Controls => {
                 f.push_style(themes::control_center_feedback(&self.panel_colors()));
-                self.render_controls_card(f, shifted.card, cursor, i18n, out);
+                self.render_controls_card(
+                    f,
+                    shifted.card,
+                    cursor,
+                    input.mouse_down(optics_ui::MouseButton::Left),
+                    i18n,
+                    out,
+                );
                 f.pop_style();
             }
-            Sheet::Notifications => {
+            Sheet::Echo => {
                 if self
-                    .center
+                    .echo
                     .render(f, shifted, i18n, out, &self.design, &self.icons)
                 {
                     self.present(Sheet::Controls, false, out);
@@ -936,7 +1210,23 @@ impl Chrome for ControlCenter {
         if !self.tip_seen || self.menu_open_for.is_some() {
             self.tip = None;
         }
-        self.rebuild = before != self.navigation_state();
+        let wifi_visual_after = (
+            self.wifi_input_ssid.is_some(),
+            self.wifi_show_password,
+            self.wifi_input_field.cursor_byte(),
+            self.wifi_input_field.selection_range(),
+        );
+        self.rebuild = before != self.navigation_state() || wifi_visual_before != wifi_visual_after;
+        if self.open && display.0 > 0.0 && display.1 > 0.0 {
+            let next_target = self.compute_target_height(display);
+            if (next_target - self.target_height).abs() > 0.5 {
+                self.target_height = next_target;
+                self.rebuild = true;
+                if self.reduced_motion {
+                    self.height_spring.snap_to(next_target);
+                }
+            }
+        }
         self.render_tip(f, i18n);
         f.set_opacity(1.0);
     }
@@ -945,17 +1235,40 @@ impl Chrome for ControlCenter {
         self.presented()
     }
 
+    fn text_input_state(&self) -> Option<tessera_primitives::input::TextInputState> {
+        if self.wifi_passphrase_active() {
+            let mut ctx = self.wifi_input_field.context();
+            // Wayland zwp_text_input_v3 content_purpose::password = 10;
+            // content_hint::hidden_text (0x10) | sensitive_data (0x40).
+            ctx.content_purpose = 10;
+            ctx.content_hint = 0x50;
+            if !self.wifi_show_password {
+                ctx.surrounding_text = None;
+            }
+            Some(ctx)
+        } else {
+            None
+        }
+    }
+
+    fn edit_text(&mut self, edit: crate::widgets::text_field::TextEdit, _out: &mut ChromeEvents) {
+        if self.wifi_passphrase_active() {
+            self.wifi_input_field.apply(edit);
+            self.wifi_caret_phase = 0.0;
+        }
+    }
+
     fn key_char(&mut self, kc: &KeyChar, out: &mut ChromeEvents) {
         if !self.open {
             return;
         }
-        if self.surface == Sheet::Notifications {
+        if self.surface == Sheet::Echo {
             match kc.keysym {
                 tessera_primitives::input::XKB_KEY_Up => {
-                    self.center.scroll_by(self.anchor(), -1., 0.)
+                    self.echo.scroll_by(self.anchor(), -1., 0.)
                 }
                 tessera_primitives::input::XKB_KEY_Down => {
-                    self.center.scroll_by(self.anchor(), 1., 0.)
+                    self.echo.scroll_by(self.anchor(), 1., 0.)
                 }
                 _ => {}
             }
@@ -983,13 +1296,9 @@ impl Chrome for ControlCenter {
         match command {
             ChromeCommand::ToggleControlCenter => self.present(Sheet::Controls, true, out),
             ChromeCommand::OpenControlCenter => self.present(Sheet::Controls, false, out),
-            ChromeCommand::ToggleNotifications => self.present(Sheet::Notifications, true, out),
-            ChromeCommand::OpenNotifications => self.present(Sheet::Notifications, false, out),
-            ChromeCommand::CloseNotifications
-                if self.open && self.surface == Sheet::Notifications =>
-            {
-                self.close(out)
-            }
+            ChromeCommand::ToggleEcho => self.present(Sheet::Echo, true, out),
+            ChromeCommand::OpenEcho => self.present(Sheet::Echo, false, out),
+            ChromeCommand::CloseEcho if self.open && self.surface == Sheet::Echo => self.close(out),
             ChromeCommand::CloseControlCenter if self.open && self.surface == Sheet::Controls => {
                 self.close(out)
             }
@@ -1000,8 +1309,8 @@ impl Chrome for ControlCenter {
         }
     }
 
-    fn notification_center_active(&self) -> bool {
-        self.surface == Sheet::Notifications && self.presented()
+    fn echo_active(&self) -> bool {
+        self.surface == Sheet::Echo && self.presented()
     }
 
     fn control_center_active(&self) -> bool {
@@ -1056,7 +1365,23 @@ impl Chrome for ControlCenter {
     fn update(&mut self, update: ChromeUpdate<'_>) {
         match update {
             ChromeUpdate::AppCatalog(catalog) => self.icons = catalog.icons.clone(),
-            ChromeUpdate::SystemStatus(status) => self.status = status.clone(),
+            ChromeUpdate::SystemStatus(status) => {
+                self.status = status.clone();
+                if self.open {
+                    if self.reduced_motion
+                        && let Some(target) = self.active_power_target()
+                    {
+                        self.power_switch.snap_to(target);
+                        self.power_switch_page = Some(self.page);
+                    }
+                    if self.display.0 > 0.0 && self.display.1 > 0.0 {
+                        self.target_height = self.compute_target_height(self.display);
+                        if self.reduced_motion {
+                            self.height_spring.snap_to(self.target_height);
+                        }
+                    }
+                }
+            }
             ChromeUpdate::Appearance(design) => self.design = *design,
             ChromeUpdate::HotZones(policy) => {
                 self.anchors = policy.sheet_anchors();
@@ -1074,9 +1399,33 @@ impl Chrome for ControlCenter {
             ChromeUpdate::ModalReserved(reserved) => self.reserved = reserved,
             ChromeUpdate::ReducedMotion(reduced) => {
                 self.reduced_motion = reduced;
-                if reduced && (self.reveal.value - self.reveal_target()).abs() > 0.0 {
-                    self.reveal.snap_to(self.reveal_target());
-                    self.retire_frames = RETIRE_FRAMES;
+                if reduced {
+                    let mut snapped = false;
+                    if (self.reveal.value - self.reveal_target()).abs() > 0.0 {
+                        self.reveal.snap_to(self.reveal_target());
+                        snapped = true;
+                    }
+                    if self.target_height > 0.0 && !self.height_settled() {
+                        self.height_spring.snap_to(self.target_height);
+                        snapped = true;
+                    }
+                    if !self.page_reveal_settled() {
+                        self.page_reveal.snap_to(1.0);
+                        snapped = true;
+                    }
+                    if !self.session_reveal_settled() {
+                        self.session_reveal.snap_to(1.0);
+                        snapped = true;
+                    }
+                    if let Some(power_target) = self.active_power_target()
+                        && !self.power_switch_settled()
+                    {
+                        self.power_switch.snap_to(power_target);
+                        snapped = true;
+                    }
+                    if snapped {
+                        self.retire_frames = RETIRE_FRAMES;
+                    }
                 }
             }
             _ => {}
@@ -1085,6 +1434,7 @@ impl Chrome for ControlCenter {
 
     fn anim_pending(&self) -> bool {
         !self.reveal_settled()
+            || (self.open && !self.height_settled())
             || (self.open && self.rebuild)
             || self.avatar_animating()
             || (self.presented() && self.interaction_anim_pending())
@@ -1129,5 +1479,23 @@ impl ControlCenter {
             ));
         }
         Some(rects)
+    }
+}
+
+fn rect_contains_rect(outer: Rect, inner: Rect) -> bool {
+    outer.x <= inner.x
+        && outer.y <= inner.y
+        && outer.x + outer.w >= inner.x + inner.w
+        && outer.y + outer.h >= inner.y + inner.h
+}
+
+fn union_rect(a: Rect, b: Rect) -> Rect {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    Rect {
+        x,
+        y,
+        w: (a.x + a.w).max(b.x + b.w) - x,
+        h: (a.y + a.h).max(b.y + b.h) - y,
     }
 }

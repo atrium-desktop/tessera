@@ -35,13 +35,14 @@ layer boundaries are prohibited.
 │  - Services & management: `tessera-launch-services`,            │
 │    `tessera-assets`, `tessera-audio`, `tessera-control`,        │
 │    `tessera-mcp`, `tessera-idle`, `tessera-network-system`,     │
-│    `tessera-config`, `tessera-design`, `tessera-env`            │
+│    `tessera-bluetooth-system`, `tessera-config`,                │
+│    `tessera-design`, `tessera-env`                              │
 │  - Optional Miracast (ADR-0338): `tessera-cast`,                │
 │    `tessera-cast-capture`                                       │
 ├─────────────────────────────────────────────────────────────────┤
 │  Layer 2: Domain Contracts & Wire                               │
-│  - Desktop & network state: `tessera-desktop`,                  │
-│    `tessera-network`                                            │
+│  - Desktop, network & Bluetooth state: `tessera-desktop`,       │
+│    `tessera-network`, `tessera-bluetooth`                       │
 │  - Authority: `tessera-authority`                               │
 │  - Wire protocol: `tessera-protocol`, `tessera-ipc`             │
 │  - In-memory audit ring: `tessera-audit`                        │
@@ -121,26 +122,22 @@ maps the [semantic colors](design/foundations/color.md) to Optics surfaces.
   sandbox isolation (`[INV-ARCH-87]`).
 
 ### 2.7 Subsystem Modules Inside the Composition Root
-- **Red-Line**: A host-service bridge that (a) links no client library, (b) ships
-  no binary, and (c) reaches its service only through short-lived CLI probes is a
-  **module** of the composition root, not a package — `bluetooth` (ADR-0175) and
-  host `audio` control (ADR-0216). Each owns a backend trait, one live adapter,
-  one parse seam testable against captured documents, and one contract-faithful
-  mock. Grouping them into a shared "peripheral" package would bundle a
-  frame-path input library, a D-Bus session, and a daemon-owned audio graph
-  behind one manifest. By contrast, native short-form feedback playback links
+- Host audio control (ADR-0216) is a module of the composition root with a
+  backend trait and a test double. Native short-form feedback playback links
   `libpipewire` and therefore lives in its own capability package,
   `tessera-audio` ([ADR-0318](../adr/0318-semantic-session-feedback-and-native-playback.md)).
-- **The network service is the counterexample**: it owns a system D-Bus
-  connection and ships the `tessera-networkd` process, so it is a package pair —
-  `tessera-network` (pure contract and protocol) and
-  `tessera-network-system` (backends and service). The compositor links only the
-  former. See [ADR-0242](../adr/0242-networkmanager-owns-station-networking-behind-a-neutral-service.md).
-- **Enforcement**: `check-boundaries` finds no package for the module
-  subsystems, keeps the compositor's dependency set unchanged by them, and
-  refuses a `tessera -> tessera-network-system` edge
+- **Out-of-process system-bus services**: subsystems that own a system D-Bus
+  connection ship as a package pair — a pure contract/protocol crate linked by
+  the compositor, and a `-system` daemon crate that owns `tessera-dbus`:
+  - `tessera-network` + `tessera-network-system` (`tessera-networkd`,
+    [ADR-0242](../adr/0242-networkmanager-owns-station-networking-behind-a-neutral-service.md)).
+  - `tessera-bluetooth` + `tessera-bluetooth-system` (`tessera-bluetoothd`,
+    [ADR-0339](../adr/0339-out-of-process-bluetooth-service.md)).
+- **Enforcement**: `check-boundaries` forbids `tessera -> tessera-dbus`,
+  `tessera -> tessera-network-system`, and `tessera -> tessera-bluetooth-system`
   ([ADR-0159](../adr/0159-package-boundaries-follow-capabilities.md),
-  [ADR-0216](../adr/0216-audio-subsystem-owns-both-directions-and-capture-is-a-privacy-reading.md)).
+  [ADR-0207](../adr/0207-compositor-dbus-isolation-and-prebaked-cursor-strategy.md),
+  [ADR-0339](../adr/0339-out-of-process-bluetooth-service.md)).
 
 ---
 

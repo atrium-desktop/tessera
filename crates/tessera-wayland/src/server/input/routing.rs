@@ -1534,7 +1534,7 @@ impl Server {
     /// window). A window on the current workspace is focused normally.
     ///
     /// The landing honors ADR-0148: a suspended tree activates its modal
-    /// leaf, so switcher commit, dock, vista, and shell window-list
+    /// leaf, so Reel commit, dock, vista, and shell window-list
     /// clicks land in the dialog that is blocking the requested window
     /// rather than in the suspended window itself.
     pub fn focus_surface_by_id_reveal(
@@ -1603,7 +1603,7 @@ impl Server {
     /// granted window (ADR-0103), so its keyboard focus must land there even
     /// when a modal descendant suspends the tree — silently retargeting
     /// across clients would deliver the agent's keystrokes to a process it
-    /// was never granted. User-facing activation (switcher, dock, vista,
+    /// was never granted. User-facing activation (Reel, dock, vista,
     /// pointer press) keeps using [`Self::focus_surface_by_id_reveal`].
     pub fn focus_surface_exact_for_synthetic_input(
         &mut self,

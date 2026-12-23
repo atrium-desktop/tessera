@@ -30,7 +30,7 @@ geometry-affecting state during `Chrome::prepare_frame`**, never lazily inside
 - `Chrome::prepare_frame` / `Shell::prepare_frame` is the **only** pre-pass seam.
   There is no `prepare_backdrop`. Two spellings for one seam silently disable it
   for whichever spelling a component implements — that alias was removed in
-  ADR-0181 after it left `ScreenshotSelector`, `Dock`, and `Hud` pre-passes dead
+  ADR-0181 after it left `Aperture`, `Dock`, and `Hud` pre-passes dead
   (region screenshots could not be dragged, Dock autohide ran one frame behind).
 - **Why**: the compositor render loop executes in strict order:
   1. `shell.prepare_frame(&input)`
@@ -60,11 +60,11 @@ the panel refresh rate forever.
   layout type is quantised every frame, and "still moving" derived from the
   quantised value never becomes false: the blend resolves anything within the
   rounding step to the target, the next step lands one grid unit off it, and the
-  pair is a fixed point. The window switcher did exactly this and held the frame
+  pair is a fixed point. Reel did exactly this and held the frame
   clock up for as long as it was open (ADR-0217).
 - **The rule.** Animation state is floating point. Quantise where you *paint*,
   not where you *store*. Compare against the target with a tolerance that
-  matches the paint's own resolution (the switcher uses half a pixel) and let the
+  matches the paint's own resolution (Reel uses half a pixel) and let the
   curve converge.
 - **The other form of the same bug.** A monotone accumulator
   (`anim_active |= …`, `settled_drain_frames` folded into `anim_pending`) latches
@@ -151,9 +151,9 @@ let desktop_occluded = shell_requires_composition
     && self.shell.occludes_desktop()
     && !overview_active                 // overview thumbnails + desktop snapshot
     && !self.shell.screenshot_active()  // interactive picker scrim over desktop
-    && !self.screenshot_freeze.active() // frozen desktop snapshot image
+    && !self.aperture_freeze.active() // frozen desktop snapshot image
     && !session_locked
-    && window_switcher.is_none()
+    && reel.is_none()
     && live_previews.is_empty();
 ```
 
@@ -198,7 +198,7 @@ advance.
   `OPTICS_GFX_ERROR_INVALID_STATE` forever).
 
 ### Rule 10: Freeze Capture and Bucketed Offscreen Extents (`[INV-ARCH-68]`, `[INV-ARCH-69]`)
-- `assess_frame_damage` includes `screenshot_freeze.needs_capture()` in
+- `assess_frame_damage` includes `aperture_freeze.needs_capture()` in
   `base_full`: the frame that freezes the desktop for a screenshot must assess as
   full damage even when it carries no other input.
 - An offscreen target rounded up to 128-pixel buckets
@@ -221,10 +221,10 @@ advance.
 | Severe frame drops during Control Center open/close or a chrome fade | Per-node `save_layer` pass explosion in `optics`, or a damage envelope that misses a fading body's painted halo | `../optics/libs/ui/src/render/replay.c` (`lensi_compile_node_body`), `crates/tessera-shell/src/chrome/system_osd.rs` (`damage_regions`) |
 | A chrome surface looks shifted or doubled against its own body (`重影`) | A damage region localized from Frame T-1 geometry, or a halo whose reach is not proportional to the body that casts it | `crates/tessera-shell/src/components/dock/rendering.rs` (`step_autohide_motion`, `resolve_strip_geometry`), `crates/tessera-design/src/materials.rs` (`elevation_halo_for_body`) |
 | Old magnified Dock tiles, tooltips, or preview cards flicker every 2–3 frames on cursor movement (`闪烁`) | `Dock::anim_pending()` returning `false` during magnification/hover drain, or `hover_damage_rect` not unioned into `Dock::damage_regions()` for 3 drain frames | `crates/tessera-shell/src/components/dock/rendering.rs` (`anim_pending`, `damage_regions`, `record_hover_surface_damage`) |
-| GPU stays busy and frames keep presenting while chrome is visibly still | An animation predicate that cannot become false: eased state stored in an integral rect, a latched `anim_active`, or a drain counter in the clock | `crates/tessera-shell/src/chrome/window_switcher.rs` (`AnimCard`, `is_moving`), `crates/tessera-shell/src/components/dock/motion.rs` (`anim_pending`) |
+| GPU stays busy and frames keep presenting while chrome is visibly still | An animation predicate that cannot become false: eased state stored in an integral rect, a latched `anim_active`, or a drain counter in the clock | `crates/tessera-shell/src/chrome/reel.rs` (`AnimCard`, `is_moving`), `crates/tessera-shell/src/components/dock/motion.rs` (`anim_pending`) |
 | A pointer crossing chrome repaints the whole output | A component that captures the pointer without answering `pointer_damage_regions`, so the host falls back to full output | `crates/tessera/src/runtime/damage.rs` (`input_damage`), `crates/tessera-shell/src/lib.rs` (`Shell::pointer_damage_regions`) |
-| Region screenshot selection cannot be dragged; Enter/Space closes the picker with no capture (`截图不可用`) | `Chrome::prepare_frame` default consumed the call, so `update_pointer` never ran and `confirmed` stayed `None` | `crates/tessera-shell/src/component/mod.rs` (`Chrome::prepare_frame`), `crates/tessera-shell/src/chrome/screenshot.rs` (`prepare_frame`, `update_pointer`) |
-| Frame freezes for a screenshot but captures a stale/blank desktop | `assess_frame_damage` `base_full` missing `screenshot_freeze.needs_capture()` | `crates/tessera/src/runtime/damage.rs` (`base_full`) |
+| Region screenshot selection cannot be dragged; Enter/Space closes the picker with no capture (`截图不可用`) | `Chrome::prepare_frame` default consumed the call, so `update_pointer` never ran and `confirmed` stayed `None` | `crates/tessera-shell/src/component/mod.rs` (`Chrome::prepare_frame`), `crates/tessera-shell/src/chrome/aperture.rs` (`prepare_frame`, `update_pointer`) |
+| Frame freezes for a screenshot but captures a stale/blank desktop | `assess_frame_damage` `base_full` missing `aperture_freeze.needs_capture()` | `crates/tessera/src/runtime/damage.rs` (`base_full`) |
 | Full-output tear/flicker while moving the cursor over a modal panel | `cursor_plane_piggyback` committing the cursor out-of-band *and* in the render transaction, forcing the primary flip into `EBUSY` retries | `crates/tessera/src/runtime/event_loop.rs` (`present_pointer_cursor` gate), `crates/tessera/src/runtime/input.rs` (`FrameState`) |
 | Tear on the frame after an `EBUSY` atomic-flip retry | `frame.present()` called before `commit_scanout`, rotating the offscreen ring into the buffer under scanout | `crates/tessera-platform/src/drm/device.rs` (`DrmBackend::present`), `../optics/libs/gfx/src/core/frame.c` (`optics_gfx_frame_abandon`) |
 | Wallpaper and client windows composited beneath an open Control Center | `desktop_occluded` predicate missing `occludes_desktop` or a live scene consumer | `crates/tessera/src/runtime/presentation.rs` (`desktop_occluded`), `crates/tessera-shell/src/lib.rs` (`Shell::occludes_desktop`) |

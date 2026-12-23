@@ -1,21 +1,21 @@
-//! Interactive full-output screen annotation glass (`ChromeLayer::Annotation`,
+//! Ink — interactive full-output screen annotation glass (`ChromeLayer::Ink`,
 //! ADR-0316).
 //!
 //! Three-state lifecycle:
-//! - [`AnnotationMode::Destroyed`]: dormant; zero composition, zero input capture,
+//! - [`InkMode::Destroyed`]: dormant; zero composition, zero input capture,
 //!   hardware plane bypasses unaffected.
-//! - [`AnnotationMode::Editing`]: intercepts pointer and keyboard input over the
+//! - [`InkMode::Editing`]: intercepts pointer and keyboard input over the
 //!   output to draw vector strokes (pen, highlighter, arrow, rectangle) and place
 //!   inline text notes (with full Wayland IME / CJK support via [`TextField`]),
 //!   with a floating minimalist toolbar at the bottom edge.
-//! - [`AnnotationMode::Pinned`]: exits editing while keeping every stroke and
+//! - [`InkMode::Pinned`]: exits editing while keeping every stroke and
 //!   text note visible on the glass; toolbar hides and all pointer/keyboard input
 //!   passes strictly through to underlying windows (`click-through`).
 //!
-//! Clearing the canvas (`AnnotationAction::Clear`) removes all strokes and text
+//! Clearing the canvas (`InkAction::Clear`) removes all strokes and text
 //! notes while keeping the canvas alive in its current active mode (and is
-//! undoable); only `AnnotationAction::Destroy` tears down the canvas and returns
-//! to [`AnnotationMode::Destroyed`].
+//! undoable); only `InkAction::Destroy` tears down the canvas and returns
+//! to [`InkMode::Destroyed`].
 
 use optics_ui::{
     Align, Color, CornerRadii, Frame, Input, Insets, LayoutOpts, Rect as UiRect, Style, TextSpan,
@@ -49,9 +49,9 @@ const PALETTE: [[u8; 4]; 5] = [
     [56, 189, 248, 255],  // Sky
 ];
 
-/// Lifecycle state of the screen annotation glass (ADR-0316).
+/// Lifecycle state of Ink (ADR-0316).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AnnotationMode {
+pub enum InkMode {
     /// Canvas does not exist; zero rendering, zero input capture.
     #[default]
     Destroyed,
@@ -63,7 +63,7 @@ pub enum AnnotationMode {
 
 /// Active drawing/annotation tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AnnotationTool {
+pub enum InkTool {
     #[default]
     Pen,
     Highlighter,
@@ -72,7 +72,7 @@ pub enum AnnotationTool {
     Text,
 }
 
-impl AnnotationTool {
+impl InkTool {
     const ALL: [Self; 5] = [
         Self::Pen,
         Self::Highlighter,
@@ -102,28 +102,28 @@ impl AnnotationTool {
     }
 }
 
-/// Discrete lifecycle commands dispatched to [`ScreenAnnotation`].
+/// Discrete lifecycle commands dispatched to [`Ink`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnnotationAction {
+pub enum InkAction {
     /// `Destroyed -> Editing`, `Editing -> Pinned`, `Pinned -> Editing`.
     Toggle,
     /// Clear all strokes and text notes without destroying the canvas.
     Clear,
-    /// Destroy the canvas and return to [`AnnotationMode::Destroyed`].
+    /// Destroy the canvas and return to [`InkMode::Destroyed`].
     Destroy,
 }
 
 /// One vector stroke or geometric shape in logical output coordinates.
 /// Rendered natively on the compositor's Primary canvas via `optics-gfx`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AnnotationStroke {
-    pub tool: AnnotationTool,
+pub struct InkStroke {
+    pub tool: InkTool,
     pub color: [u8; 4],
     pub width: f32,
     pub points: Vec<(f32, f32)>,
 }
 
-impl AnnotationStroke {
+impl InkStroke {
     /// Conservative logical bounding rectangle covering the stroke, its width,
     /// anti-aliasing fringe, and any arrowhead wings.
     #[must_use]
@@ -140,7 +140,7 @@ impl AnnotationStroke {
             max_y = max_y.max(y);
         }
         let extra = match self.tool {
-            AnnotationTool::Arrow => self.width + 24.0,
+            InkTool::Arrow => self.width + 24.0,
             _ => self.width * 0.5 + 4.0,
         };
         let x0 = (min_x - extra).floor() as i32;
@@ -159,7 +159,7 @@ impl AnnotationStroke {
 
 /// One committed text note in logical output coordinates.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AnnotationText {
+pub struct InkText {
     pub position: (f32, f32),
     pub color: [u8; 4],
     pub text: String,
@@ -176,41 +176,41 @@ enum UndoEntry {
     Stroke,
     Text,
     Clear {
-        strokes: Vec<AnnotationStroke>,
-        texts: Vec<AnnotationText>,
+        strokes: Vec<InkStroke>,
+        texts: Vec<InkText>,
     },
 }
 
-/// Compositor-owned screen annotation glass (`ChromeLayer::Annotation`).
-pub struct ScreenAnnotation {
-    mode: AnnotationMode,
-    tool: AnnotationTool,
+/// Ink — compositor-owned screen annotation glass (`ChromeLayer::Ink`).
+pub struct Ink {
+    mode: InkMode,
+    tool: InkTool,
     color_index: usize,
-    strokes: Vec<AnnotationStroke>,
-    active_stroke: Option<AnnotationStroke>,
-    texts: Vec<AnnotationText>,
+    strokes: Vec<InkStroke>,
+    active_stroke: Option<InkStroke>,
+    texts: Vec<InkText>,
     active_text: Option<ActiveTextDraft>,
     undo_stack: Vec<UndoEntry>,
-    redo_strokes: Vec<AnnotationStroke>,
-    redo_texts: Vec<AnnotationText>,
+    redo_strokes: Vec<InkStroke>,
+    redo_texts: Vec<InkText>,
     prev_mouse_down: bool,
     toolbar_rect: UiRect,
     design: Design,
     stroke_revision: u64,
 }
 
-impl Default for ScreenAnnotation {
+impl Default for Ink {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ScreenAnnotation {
+impl Ink {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            mode: AnnotationMode::Destroyed,
-            tool: AnnotationTool::Pen,
+            mode: InkMode::Destroyed,
+            tool: InkTool::Pen,
             color_index: 0,
             strokes: Vec::new(),
             active_stroke: None,
@@ -231,7 +231,7 @@ impl ScreenAnnotation {
         }
     }
 
-    pub fn mode(&self) -> AnnotationMode {
+    pub fn mode(&self) -> InkMode {
         self.mode
     }
 
@@ -241,8 +241,8 @@ impl ScreenAnnotation {
 
     /// Snapshot of all committed strokes plus any in-progress stroke for
     /// compositor vector rendering.
-    pub fn visible_strokes(&self) -> Vec<AnnotationStroke> {
-        if self.mode == AnnotationMode::Destroyed {
+    pub fn visible_strokes(&self) -> Vec<InkStroke> {
+        if self.mode == InkMode::Destroyed {
             return Vec::new();
         }
         let mut out = self.strokes.clone();
@@ -258,7 +258,7 @@ impl ScreenAnnotation {
 
     fn current_color(&self) -> [u8; 4] {
         let mut rgba = PALETTE[self.color_index % PALETTE.len()];
-        if self.tool == AnnotationTool::Highlighter {
+        if self.tool == InkTool::Highlighter {
             rgba[3] = 104;
         }
         rgba
@@ -268,7 +268,7 @@ impl ScreenAnnotation {
         if let Some(draft) = self.active_text.take() {
             let trimmed = draft.field.text().trim();
             if !trimmed.is_empty() {
-                self.texts.push(AnnotationText {
+                self.texts.push(InkText {
                     position: draft.position,
                     color: draft.color,
                     text: draft.field.text().to_owned(),
@@ -313,11 +313,11 @@ impl ScreenAnnotation {
     }
 
     fn destroy_canvas(&mut self) {
-        if self.mode == AnnotationMode::Destroyed {
+        if self.mode == InkMode::Destroyed {
             return;
         }
         let had_strokes = !self.strokes.is_empty() || self.active_stroke.is_some();
-        self.mode = AnnotationMode::Destroyed;
+        self.mode = InkMode::Destroyed;
         self.strokes.clear();
         self.active_stroke = None;
         self.texts.clear();
@@ -369,26 +369,26 @@ impl ScreenAnnotation {
         }
     }
 
-    fn apply_action(&mut self, action: AnnotationAction) {
+    fn apply_action(&mut self, action: InkAction) {
         match action {
-            AnnotationAction::Toggle => match self.mode {
-                AnnotationMode::Destroyed | AnnotationMode::Pinned => {
-                    self.mode = AnnotationMode::Editing;
+            InkAction::Toggle => match self.mode {
+                InkMode::Destroyed | InkMode::Pinned => {
+                    self.mode = InkMode::Editing;
                     self.prev_mouse_down = false;
                 }
-                AnnotationMode::Editing => {
+                InkMode::Editing => {
                     self.commit_active_text();
                     self.finish_active_stroke();
-                    self.mode = AnnotationMode::Pinned;
+                    self.mode = InkMode::Pinned;
                     self.prev_mouse_down = false;
                 }
             },
-            AnnotationAction::Clear => {
-                if self.mode != AnnotationMode::Destroyed {
+            InkAction::Clear => {
+                if self.mode != InkMode::Destroyed {
                     self.clear_canvas();
                 }
             }
-            AnnotationAction::Destroy => {
+            InkAction::Destroy => {
                 self.destroy_canvas();
             }
         }
@@ -399,11 +399,11 @@ impl ScreenAnnotation {
     }
 
     fn point_in_toolbar(&self, x: f32, y: f32) -> bool {
-        self.mode == AnnotationMode::Editing && Self::rect_contains(self.toolbar_rect, x, y)
+        self.mode == InkMode::Editing && Self::rect_contains(self.toolbar_rect, x, y)
     }
 
     fn handle_pointer(&mut self, input: &Input) {
-        if self.mode != AnnotationMode::Editing {
+        if self.mode != InkMode::Editing {
             self.prev_mouse_down = false;
             return;
         }
@@ -417,7 +417,7 @@ impl ScreenAnnotation {
             if self.point_in_toolbar(x, y) {
                 return;
             }
-            if self.tool == AnnotationTool::Text {
+            if self.tool == InkTool::Text {
                 self.commit_active_text();
                 self.active_text = Some(ActiveTextDraft {
                     position: (x, y),
@@ -426,7 +426,7 @@ impl ScreenAnnotation {
                 });
             } else {
                 self.commit_active_text();
-                self.active_stroke = Some(AnnotationStroke {
+                self.active_stroke = Some(InkStroke {
                     tool: self.tool,
                     color: self.current_color(),
                     width: self.tool.stroke_width(),
@@ -437,7 +437,7 @@ impl ScreenAnnotation {
         } else if down {
             if let Some(stroke) = self.active_stroke.as_mut() {
                 match stroke.tool {
-                    AnnotationTool::Pen | AnnotationTool::Highlighter => {
+                    InkTool::Pen | InkTool::Highlighter => {
                         let push = stroke.points.last().is_none_or(|&(lx, ly)| {
                             let dx = x - lx;
                             let dy = y - ly;
@@ -448,7 +448,7 @@ impl ScreenAnnotation {
                             self.bump_strokes();
                         }
                     }
-                    AnnotationTool::Arrow | AnnotationTool::Rect => {
+                    InkTool::Arrow | InkTool::Rect => {
                         if stroke.points.len() < 2 {
                             stroke.points.push((x, y));
                         } else {
@@ -456,7 +456,7 @@ impl ScreenAnnotation {
                         }
                         self.bump_strokes();
                     }
-                    AnnotationTool::Text => {}
+                    InkTool::Text => {}
                 }
             }
         } else if just_released {
@@ -469,7 +469,7 @@ impl ScreenAnnotation {
         for (idx, note) in self.texts.iter().enumerate() {
             self.render_one_text(
                 frame,
-                &format!("tessera-annotation-text-{idx}"),
+                &format!("tessera-ink-text-{idx}"),
                 note.position,
                 note.color,
                 &note.text,
@@ -521,7 +521,7 @@ impl ScreenAnnotation {
         };
         frame.set_theme(frame.theme().with_fg(fg));
         frame.place(
-            "tessera-annotation-text-draft",
+            "tessera-ink-text-draft",
             &materials::chrome_place(rect, opts),
             |frame| {
                 frame
@@ -636,7 +636,7 @@ impl ScreenAnnotation {
         let original_theme = frame.theme();
         frame.set_theme(original_theme.with_fg(self.design.floating_foreground.primary));
         frame.place(
-            "tessera-annotation-toolbar",
+            "tessera-ink-toolbar",
             &materials::chrome_place(rect, panel_opts),
             |frame| {
                 frame
@@ -650,7 +650,7 @@ impl ScreenAnnotation {
                         ..Default::default()
                     })
                     .show(|frame| {
-                        for tool in AnnotationTool::ALL {
+                        for tool in InkTool::ALL {
                             let label = if self.tool == tool {
                                 format!("[{}]", tool.label())
                             } else {
@@ -676,7 +676,7 @@ impl ScreenAnnotation {
                                 .with_corner_radius(SWATCH_SIZE * 0.5)
                                 .with_padding(0.0);
                             if frame
-                                .action(&format!("##annotation-swatch-{idx}"))
+                                .action(&format!("##ink-swatch-{idx}"))
                                 .width(SWATCH_SIZE)
                                 .height(SWATCH_SIZE)
                                 .style(swatch_style)
@@ -722,7 +722,7 @@ impl ScreenAnnotation {
             self.clear_canvas();
         }
         if do_pin {
-            self.apply_action(AnnotationAction::Toggle);
+            self.apply_action(InkAction::Toggle);
         }
         if do_destroy {
             self.destroy_canvas();
@@ -730,28 +730,28 @@ impl ScreenAnnotation {
     }
 }
 
-impl Chrome for ScreenAnnotation {
+impl Chrome for Ink {
     fn layer(&self) -> ChromeLayer {
-        ChromeLayer::Annotation
+        ChromeLayer::Ink
     }
 
     fn requires_composition(&self) -> bool {
-        self.mode != AnnotationMode::Destroyed
+        self.mode != InkMode::Destroyed
     }
 
     fn persistent_decoration(&self) -> bool {
-        self.mode == AnnotationMode::Pinned
+        self.mode == InkMode::Pinned
     }
 
-    fn annotation_active(&self) -> bool {
-        self.mode != AnnotationMode::Destroyed
+    fn ink_active(&self) -> bool {
+        self.mode != InkMode::Destroyed
     }
 
-    fn annotation_revision(&self) -> u64 {
+    fn ink_revision(&self) -> u64 {
         self.stroke_revision
     }
 
-    fn annotation_strokes(&self) -> Vec<AnnotationStroke> {
+    fn ink_strokes(&self) -> Vec<InkStroke> {
         self.visible_strokes()
     }
 
@@ -763,21 +763,21 @@ impl Chrome for ScreenAnnotation {
         _windows: &[Window],
         _workspaces: &WorkspaceSnapshot,
     ) -> bool {
-        self.mode == AnnotationMode::Editing
+        self.mode == InkMode::Editing
     }
 
     fn captures_keyboard(&self) -> bool {
-        self.mode == AnnotationMode::Editing
+        self.mode == InkMode::Editing
     }
 
     fn text_input_state(&self) -> Option<TextInputState> {
-        (self.mode == AnnotationMode::Editing)
+        (self.mode == InkMode::Editing)
             .then(|| self.active_text.as_ref().map(|draft| draft.field.context()))
             .flatten()
     }
 
     fn edit_text(&mut self, edit: TextEdit, out: &mut ChromeEvents) {
-        if self.mode != AnnotationMode::Editing {
+        if self.mode != InkMode::Editing {
             return;
         }
         if let Some(draft) = self.active_text.as_mut()
@@ -795,20 +795,20 @@ impl Chrome for ScreenAnnotation {
         _windows: &[Window],
         _workspaces: &WorkspaceSnapshot,
     ) -> Option<CursorShape> {
-        if self.mode != AnnotationMode::Editing {
+        if self.mode != InkMode::Editing {
             return None;
         }
         if self.point_in_toolbar(x, y) {
             return Some(CursorShape::Default);
         }
         Some(match self.tool {
-            AnnotationTool::Text => CursorShape::Text,
+            InkTool::Text => CursorShape::Text,
             _ => CursorShape::Crosshair,
         })
     }
 
     fn command(&mut self, command: &ChromeCommand<'_>, out: &mut ChromeEvents) {
-        if let ChromeCommand::Annotation(action) = command {
+        if let ChromeCommand::Ink(action) = command {
             self.apply_action(*action);
             out.scene_changed = true;
         }
@@ -821,7 +821,7 @@ impl Chrome for ScreenAnnotation {
     }
 
     fn key_char(&mut self, kc: &KeyChar, out: &mut ChromeEvents) {
-        if self.mode != AnnotationMode::Editing {
+        if self.mode != InkMode::Editing {
             return;
         }
         // Active inline text editing delegates to TextField (preserving IME
@@ -846,7 +846,7 @@ impl Chrome for ScreenAnnotation {
         if kc.keysym == XKB_KEY_Escape {
             // Exit editing into Pinned passthrough mode: annotations stay
             // visible and underlying windows become interactive.
-            self.apply_action(AnnotationAction::Toggle);
+            self.apply_action(InkAction::Toggle);
             out.scene_changed = true;
             return;
         }
@@ -855,23 +855,23 @@ impl Chrome for ScreenAnnotation {
         let shift = kc.mods.has(Mods::SHIFT);
         match kc.ch.map(|c| c.to_ascii_lowercase()) {
             Some('1') if !ctrl => {
-                self.tool = AnnotationTool::Pen;
+                self.tool = InkTool::Pen;
                 out.scene_changed = true;
             }
             Some('2') if !ctrl => {
-                self.tool = AnnotationTool::Highlighter;
+                self.tool = InkTool::Highlighter;
                 out.scene_changed = true;
             }
             Some('3') if !ctrl => {
-                self.tool = AnnotationTool::Arrow;
+                self.tool = InkTool::Arrow;
                 out.scene_changed = true;
             }
             Some('4') if !ctrl => {
-                self.tool = AnnotationTool::Rect;
+                self.tool = InkTool::Rect;
                 out.scene_changed = true;
             }
             Some('5') if !ctrl => {
-                self.tool = AnnotationTool::Text;
+                self.tool = InkTool::Text;
                 out.scene_changed = true;
             }
             Some('z') if ctrl && shift => {
@@ -903,12 +903,12 @@ impl Chrome for ScreenAnnotation {
         _i18n: &Localizer,
         _out: &mut ChromeEvents,
     ) {
-        if self.mode == AnnotationMode::Destroyed {
+        if self.mode == InkMode::Destroyed {
             return;
         }
         self.handle_pointer(input);
         self.render_texts(frame);
-        if self.mode == AnnotationMode::Editing {
+        if self.mode == InkMode::Editing {
             self.render_toolbar(frame, input.display_size());
         }
     }
@@ -920,31 +920,28 @@ mod tests {
 
     #[test]
     fn three_state_lifecycle_preserves_marks_in_pinned_and_clear_keeps_canvas_alive() {
-        let mut ann = ScreenAnnotation::new();
+        let mut ann = Ink::new();
         let mut events = ChromeEvents::default();
-        assert_eq!(ann.mode(), AnnotationMode::Destroyed);
+        assert_eq!(ann.mode(), InkMode::Destroyed);
         assert!(!ann.requires_composition());
         assert!(!ann.captures_keyboard());
 
         // 1. Toggle creates and enters Editing mode.
-        ann.command(
-            &ChromeCommand::Annotation(AnnotationAction::Toggle),
-            &mut events,
-        );
-        assert_eq!(ann.mode(), AnnotationMode::Editing);
+        ann.command(&ChromeCommand::Ink(InkAction::Toggle), &mut events);
+        assert_eq!(ann.mode(), InkMode::Editing);
         assert!(ann.requires_composition());
         assert!(ann.captures_keyboard());
 
         // Add a stroke and a text note.
-        ann.strokes.push(AnnotationStroke {
-            tool: AnnotationTool::Pen,
+        ann.strokes.push(InkStroke {
+            tool: InkTool::Pen,
             color: [245, 250, 255, 255],
             width: 3.0,
             points: vec![(10.0, 10.0), (50.0, 40.0)],
         });
         ann.bump_strokes();
         let rev_after_stroke = ann.stroke_revision();
-        ann.texts.push(AnnotationText {
+        ann.texts.push(InkText {
             position: (100.0, 100.0),
             color: [245, 250, 255, 255],
             text: "Key point".into(),
@@ -960,7 +957,7 @@ mod tests {
             },
             &mut events,
         );
-        assert_eq!(ann.mode(), AnnotationMode::Pinned);
+        assert_eq!(ann.mode(), InkMode::Pinned);
         assert!(ann.requires_composition());
         assert!(!ann.captures_keyboard());
         let workspaces = tessera_desktop::workspace::WorkspaceModel::new().snapshot();
@@ -970,11 +967,8 @@ mod tests {
 
         // 3. Clear empties canvas content, bumps stroke_revision for damage,
         //    and does NOT destroy the canvas.
-        ann.command(
-            &ChromeCommand::Annotation(AnnotationAction::Clear),
-            &mut events,
-        );
-        assert_eq!(ann.mode(), AnnotationMode::Pinned);
+        ann.command(&ChromeCommand::Ink(InkAction::Clear), &mut events);
+        assert_eq!(ann.mode(), InkMode::Pinned);
         assert!(ann.requires_composition());
         assert!(ann.visible_strokes().is_empty());
         assert!(ann.texts.is_empty());
@@ -990,11 +984,8 @@ mod tests {
         // 5. Destroy tears down the canvas completely and bumps revision so
         //    compositor damage clears the final stroke pixels.
         let rev_before_destroy = ann.stroke_revision();
-        ann.command(
-            &ChromeCommand::Annotation(AnnotationAction::Destroy),
-            &mut events,
-        );
-        assert_eq!(ann.mode(), AnnotationMode::Destroyed);
+        ann.command(&ChromeCommand::Ink(InkAction::Destroy), &mut events);
+        assert_eq!(ann.mode(), InkMode::Destroyed);
         assert!(!ann.requires_composition());
         assert!(ann.visible_strokes().is_empty());
         assert!(ann.texts.is_empty());
@@ -1003,13 +994,10 @@ mod tests {
 
     #[test]
     fn text_tool_supports_ime_preedit_and_cjk_commit() {
-        let mut ann = ScreenAnnotation::new();
+        let mut ann = Ink::new();
         let mut events = ChromeEvents::default();
-        ann.command(
-            &ChromeCommand::Annotation(AnnotationAction::Toggle),
-            &mut events,
-        );
-        ann.tool = AnnotationTool::Text;
+        ann.command(&ChromeCommand::Ink(InkAction::Toggle), &mut events);
+        ann.tool = InkTool::Text;
         ann.active_text = Some(ActiveTextDraft {
             position: (120.0, 200.0),
             color: PALETTE[0],
@@ -1045,8 +1033,8 @@ mod tests {
 
     #[test]
     fn stroke_logical_bounds_encloses_arrow_and_pen_extents() {
-        let arrow = AnnotationStroke {
-            tool: AnnotationTool::Arrow,
+        let arrow = InkStroke {
+            tool: InkTool::Arrow,
             color: PALETTE[1],
             width: 3.0,
             points: vec![(100.0, 200.0), (300.0, 250.0)],

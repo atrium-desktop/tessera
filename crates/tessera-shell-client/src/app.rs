@@ -191,7 +191,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "chrome-dock")]
     shell.add(Box::new(tessera_shell::components::dock::Dock::new()));
     shell.add(Box::new(tessera_shell::Skylight::new()));
-    shell.add(Box::new(tessera_shell::Toast::new()));
+    shell.add(Box::new(tessera_shell::EchoToast::new()));
     #[cfg(feature = "chrome-pivot")]
     shell.add(Box::new(tessera_shell::components::pivot::Pivot::new()));
     // The SNI tray host lives with its only consumer.

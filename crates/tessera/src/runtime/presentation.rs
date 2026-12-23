@@ -207,13 +207,13 @@ impl CompositorRuntime<'_> {
         // Print-key screenshots keep the freeze armed through confirmation.
         // Portal pick sessions also use the freeze, but retain their own
         // cursor-free capture contract and are not governed by this setting.
-        let human_screenshot_session =
-            self.capture.screenshot_freeze.armed && self.prompts.pending_pick.is_none();
-        let frozen_trigger_cursor = human_screenshot_session
-            .then(|| self.capture.screenshot_freeze.trigger_cursor())
+        let human_aperture_session =
+            self.capture.aperture_freeze.armed && self.prompts.pending_pick.is_none();
+        let frozen_trigger_cursor = human_aperture_session
+            .then(|| self.capture.aperture_freeze.trigger_cursor())
             .flatten();
-        let failed_human_freeze = human_screenshot_session && self.capture.screenshot_freeze.failed;
-        let capturing_frozen_screenshot = false;
+        let failed_human_freeze = human_aperture_session && self.capture.aperture_freeze.failed;
+        let capturing_frozen_aperture = false;
         // Synchronize server model snapshots (windows, global strip,
         // workspaces, outputs, and Interaction Domains) AND the output scale
         // into the shell and IPC mirror BEFORE `Shell::prepare_frame`,
@@ -240,42 +240,42 @@ impl CompositorRuntime<'_> {
                 tessera_composite::presentation::duration_to_us(cursor_stage_start.elapsed()),
             );
         let shell_prep_start = std::time::Instant::now();
-        // The switcher is the one chrome surface that needs the server's
+        // Reel is the one chrome surface that needs the server's
         // frozen MRU order and live window list. Resolve it *before*
         // `prepare_frame` and `sync_shell_suppression` so the chrome scene
         // built this frame, shell-panel suppression, `anim_pending`, hover,
         // and the panel's damage footprint all describe the same frame instead
         // of lagging by one frame (or leaving a stale panel behind when the
         // last window closes mid-session).
-        let switcher_state = self.server.window_switcher_snapshot();
-        // Only clone the window list when the switcher can actually present:
+        let reel_state = self.server.reel_snapshot();
+        // Only clone the window list when Reel can actually present:
         // `windows()` walks every live surface and clones each `Window`
         // (title/app_id Strings included) — pure per-frame heap churn in the
-        // common no-switcher case. The shell check covers the closing
+        // common no-Reel case. The shell check covers the closing
         // animation, which outlives the server-side session and still needs the
         // live set to keep its fading cards.
-        let switcher_windows = if switcher_state.is_some() || self.shell.window_switcher_active() {
+        let reel_windows = if reel_state.is_some() || self.shell.reel_active() {
             self.windows.windows.clone()
         } else {
             Vec::new()
         };
-        let (switcher_order, switcher_selected) = switcher_state
+        let (reel_order, reel_selected) = reel_state
             .as_ref()
             .map(|(order, selected)| (order.as_slice(), *selected))
             .unwrap_or((&[], None));
         // Shell chrome lives in the output-local render frame, while the
         // window model keeps desktop-global coordinates. Use the server's
         // output-local view so a configured non-zero origin cannot shift the
-        // switcher off the surface it is composited into.
-        let switcher_display = self
+        // Reel off the surface it is composited into.
+        let reel_display = self
             .work_area_reserved()
             .inset(self.server.output_local_rect());
-        let window_switcher = self.shell.prepare_window_switcher(
+        let reel = self.shell.prepare_reel(
             &input,
-            switcher_display,
-            &switcher_windows,
-            switcher_order,
-            switcher_selected,
+            reel_display,
+            &reel_windows,
+            reel_order,
+            reel_selected,
         );
         self.shell.prepare_frame(&input);
         // Compositor chrome that owns the output this frame withholds the
@@ -289,7 +289,7 @@ impl CompositorRuntime<'_> {
         // acquisition. A desktop-occluded window can still be a live preview.
         // Other workspaces and large or new textures stay on the draw path.
         if !session_locked
-            && !self.capture.screenshot_freeze.active()
+            && !self.capture.aperture_freeze.active()
             && self.shell.vista_reveal().is_some()
         {
             let start = std::time::Instant::now();
@@ -317,7 +317,7 @@ impl CompositorRuntime<'_> {
         let mut damage = assessed_damage.output;
         let mut primary_damage = assessed_damage.primary_output;
         let agent_glow_active = !session_locked
-            && !self.capture.screenshot_freeze.active()
+            && !self.capture.aperture_freeze.active()
             && self
                 .server
                 .interaction_domain_snapshot()
@@ -357,11 +357,11 @@ impl CompositorRuntime<'_> {
             damage = union_frame_damage(damage, glow_damage.clone());
             primary_damage = union_frame_damage(primary_damage, glow_damage);
         }
-        let annotation_revision = self.shell.annotation_revision();
-        if annotation_revision != self.last_annotation_revision {
+        let ink_revision = self.shell.ink_revision();
+        if ink_revision != self.last_ink_revision {
             let current_bounds: Vec<tessera_primitives::Rect> = self
                 .shell
-                .annotation_strokes()
+                .ink_strokes()
                 .iter()
                 .filter_map(|s| s.logical_bounds())
                 .filter_map(|r| {
@@ -369,9 +369,9 @@ impl CompositorRuntime<'_> {
                 })
                 .collect();
             let mut stroke_damage_rects =
-                std::mem::replace(&mut self.last_annotation_bounds, current_bounds.clone());
+                std::mem::replace(&mut self.last_ink_bounds, current_bounds.clone());
             stroke_damage_rects.extend(current_bounds);
-            self.last_annotation_revision = annotation_revision;
+            self.last_ink_revision = ink_revision;
             if !stroke_damage_rects.is_empty() {
                 let stroke_damage = FrameDamage::from_rects(stroke_damage_rects);
                 damage = union_frame_damage(damage, stroke_damage.clone());
@@ -404,7 +404,7 @@ impl CompositorRuntime<'_> {
                 .interaction_domains
                 .pending_interaction_domain_capture
                 .is_none()
-            && !self.capture.screenshot_freeze.armed
+            && !self.capture.aperture_freeze.armed
             && !self.server.lock_confirmation_pending()
             && !self.server.retired_buffers_pending();
         if cursor_only_eligible {
@@ -506,7 +506,7 @@ impl CompositorRuntime<'_> {
                 .interaction_domains
                 .pending_interaction_domain_capture
                 .is_none()
-            && !self.capture.screenshot_freeze.armed
+            && !self.capture.aperture_freeze.armed
             && !self.server.lock_confirmation_pending()
         {
             // Nothing visible changed: skip the render and the atomic commit
@@ -563,7 +563,7 @@ impl CompositorRuntime<'_> {
             && self.capture.pending_window_capture.is_none()
             && self.prompts.pending_pick.is_none()
             && !session_locked
-            && !self.capture.screenshot_freeze.armed
+            && !self.capture.aperture_freeze.armed
             && !stream_forcing_due
             && !self.capture.streams.any_output_live()
             && self.can_render_output_targets()
@@ -580,7 +580,7 @@ impl CompositorRuntime<'_> {
                 last_committed_hotspot,
                 last_committed_sprite_size,
                 mirror_cursor_dirty,
-                window_switcher.as_ref(),
+                reel.as_ref(),
             );
             self.drain_shell_chrome_events();
             return outcome;
@@ -651,15 +651,15 @@ impl CompositorRuntime<'_> {
             screenshot_include_cursor,
             bound_saved_screenshot,
             bound_screenshot_cursor,
-            human_screenshot_session,
+            human_aperture_session,
             frozen_trigger_cursor,
             failed_human_freeze,
-            capturing_frozen_screenshot,
+            capturing_frozen_aperture,
             dmabuf_stream_capture_due,
             glow_now,
             reduced_motion,
             sampled_surface_ids: &mut sampled_surface_ids,
-            window_switcher,
+            reel,
             frame_capture,
         })
     }

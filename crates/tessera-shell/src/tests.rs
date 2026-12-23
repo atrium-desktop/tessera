@@ -238,9 +238,9 @@ impl Chrome for ExclusivePresentation {
     }
 }
 
-struct SwitcherPresentation;
+struct MockReelPresentation;
 
-impl Chrome for SwitcherPresentation {
+impl Chrome for MockReelPresentation {
     fn requires_composition(&self) -> bool {
         true
     }
@@ -259,14 +259,14 @@ impl Chrome for SwitcherPresentation {
         true
     }
 
-    fn window_switcher_active(&self) -> bool {
+    fn reel_active(&self) -> bool {
         true
     }
 }
 
-struct ScreenshotSessionChrome;
+struct ApertureSessionChrome;
 
-impl Chrome for ScreenshotSessionChrome {
+impl Chrome for ApertureSessionChrome {
     fn requires_composition(&self) -> bool {
         true
     }
@@ -281,7 +281,7 @@ impl Chrome for ScreenshotSessionChrome {
     ) {
     }
 
-    fn screenshot_active(&self) -> bool {
+    fn aperture_active(&self) -> bool {
         true
     }
 }
@@ -291,7 +291,7 @@ fn ordinary_overlays_preserve_decorations_but_exclusive_presentations_do_not() {
     let ordinary = OrdinaryChrome;
     let decoration = PersistentDecoration;
     let exclusive = ExclusivePresentation;
-    let switcher = SwitcherPresentation;
+    let reel = MockReelPresentation;
 
     assert!(!participates_in_shell_pass(
         &ordinary, false, true, false, false
@@ -316,14 +316,12 @@ fn ordinary_overlays_preserve_decorations_but_exclusive_presentations_do_not() {
     assert!(!participates_in_shell_pass(
         &exclusive, false, true, true, true
     ));
-    assert!(participates_in_shell_pass(
-        &switcher, false, true, true, true
-    ));
+    assert!(participates_in_shell_pass(&reel, false, true, true, true));
 }
 
 #[test]
-fn screenshot_freeze_outranks_modal_and_exclusive_presentations() {
-    let selector = ScreenshotSessionChrome;
+fn aperture_freeze_outranks_modal_and_exclusive_presentations() {
+    let selector = ApertureSessionChrome;
     let decoration = PersistentDecoration;
     let exclusive = ExclusivePresentation;
 
@@ -1320,7 +1318,7 @@ fn default_chrome_shell() -> Shell {
     let mut shell = Shell::headless().unwrap();
     shell.add(Box::new(crate::ControlledWindowGuard::new()));
     shell.add(Box::new(crate::Skylight::new()));
-    shell.add(Box::new(crate::Toast::new()));
+    shell.add(Box::new(crate::EchoToast::new()));
     #[cfg(feature = "chrome-pivot")]
     shell.add(Box::new(crate::components::pivot::Pivot::new()));
     shell.add(Box::new(crate::Vista::new()));
@@ -1328,7 +1326,7 @@ fn default_chrome_shell() -> Shell {
     shell.add(Box::new(
         crate::components::control_center::ControlCenter::without_sources(),
     ));
-    shell.add(Box::new(crate::ScreenshotSelector::new()));
+    shell.add(Box::new(crate::Aperture::new()));
     shell.add(Box::new(crate::AppPicker::new()));
     shell.add(Box::new(crate::SecretPrompt::new()));
     shell.add(Box::new(crate::ConfirmPrompt::new()));
@@ -1339,7 +1337,7 @@ fn default_chrome_shell() -> Shell {
     shell.add(Box::new(crate::HotZones::new(
         tessera_desktop::hot_zone::HotZonePolicy::default(),
     )));
-    shell.add(Box::new(crate::WindowSwitcher::new()));
+    shell.add(Box::new(crate::Reel::new()));
     shell.add(Box::new(crate::PrivacyIndicator::new()));
     shell
 }
@@ -1708,10 +1706,10 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         );
     }
 
-    // 3. Toast (posted -> silenced via Do Not Disturb -> drain ring -> idle)
+    // 3. EchoToast (posted -> silenced via Do Not Disturb -> drain ring -> idle)
     {
         let mut shell = Shell::headless().unwrap();
-        shell.add(Box::new(crate::Toast::new()));
+        shell.add(Box::new(crate::EchoToast::new()));
         let notification = tessera_desktop::notify::Notification {
             id: 1,
             summary: "Hello".into(),
@@ -1722,12 +1720,12 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         };
         shell.post_notification(&notification);
         shell.prepare_frame(&input_at(display, dt, center));
-        assert!(shell.requires_composition(), "Toast should be visible");
+        assert!(shell.requires_composition(), "EchoToast should be visible");
         shell.set_system_status(crate::component::SystemStatus {
             do_not_disturb: true,
             ..Default::default()
         });
-        assert_converges_to_idle("Toast", &mut shell, display, center, dt, 60);
+        assert_converges_to_idle("EchoToast", &mut shell, display, center, dt, 60);
     }
 
     // 4. Vista (open -> close)
@@ -1749,21 +1747,14 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         assert_eq!(shell.vista_reveal(), None);
     }
 
-    // 5. WindowSwitcher (both immediate cancel at zero visibility and visible fade-out)
+    // 5. Reel (both immediate cancel at zero visibility and visible fade-out)
     {
         let mut shell = Shell::headless().unwrap();
-        shell.add(Box::new(crate::WindowSwitcher::new()));
-        shell.start_window_switcher();
+        shell.add(Box::new(crate::Reel::new()));
+        shell.start_reel();
         shell.prepare_frame(&input_at(display, dt, center));
-        shell.finish_window_switcher();
-        assert_converges_to_idle(
-            "WindowSwitcher(immediate)",
-            &mut shell,
-            display,
-            center,
-            dt,
-            60,
-        );
+        shell.finish_reel();
+        assert_converges_to_idle("Reel(immediate)", &mut shell, display, center, dt, 60);
 
         let w1 = Window::new(tessera_desktop::window::WindowId(1));
         let w2 = Window::new(tessera_desktop::window::WindowId(2));
@@ -1771,34 +1762,22 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         let windows = [w1, w2];
         let output_rect = tessera_primitives::Rect::new(0, 0, display.0 as i32, display.1 as i32);
         shell.set_windows(windows.to_vec(), true, true);
-        shell.start_window_switcher();
+        shell.start_reel();
         for _ in 0..8 {
             let input = input_at(display, dt, center);
-            let _ = shell.prepare_window_switcher(
-                &input,
-                output_rect,
-                &windows,
-                &order,
-                Some(order[0]),
-            );
+            let _ = shell.prepare_reel(&input, output_rect, &windows, &order, Some(order[0]));
             shell.prepare_frame(&input);
             present(&mut shell);
         }
         assert!(
             shell.requires_composition(),
-            "WindowSwitcher should be visible after prepare_window_switcher"
+            "Reel should be visible after prepare_reel"
         );
-        shell.finish_window_switcher();
+        shell.finish_reel();
         let mut settled = false;
         for _ in 0..120 {
             let input = input_at(display, dt, center);
-            let _ = shell.prepare_window_switcher(
-                &input,
-                output_rect,
-                &windows,
-                &order,
-                Some(order[0]),
-            );
+            let _ = shell.prepare_reel(&input, output_rect, &windows, &order, Some(order[0]));
             shell.prepare_frame(&input);
             present(&mut shell);
             if !shell.anim_pending()
@@ -1812,35 +1791,35 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         }
         assert!(
             settled,
-            "WindowSwitcher(fade-out) failed to converge: anim_pending={}, requires_composition={}",
+            "Reel(fade-out) failed to converge: anim_pending={}, requires_composition={}",
             shell.anim_pending(),
             shell.requires_composition()
         );
 
-        // Closing the last window while the switcher is open must dismiss it
+        // Closing the last window while Reel is open must dismiss it
         // immediately, mark the shell dirty so the vacated panel is rebuilt out
         // of the scene, and leave no lingering composition or input capture.
         shell.set_windows(windows.to_vec(), true, true);
-        shell.start_window_switcher();
+        shell.start_reel();
         let open_input = input_at(display, dt, center);
         assert!(
             shell
-                .prepare_window_switcher(&open_input, output_rect, &windows, &order, Some(order[0]))
+                .prepare_reel(&open_input, output_rect, &windows, &order, Some(order[0]))
                 .is_some()
         );
         shell.prepare_frame(&open_input);
         present(&mut shell);
-        assert!(shell.window_switcher_active());
+        assert!(shell.reel_active());
         assert!(shell.requires_composition());
 
         shell.set_windows(Vec::new(), false, true);
         let empty_input = input_at(display, dt, center);
         assert!(
             shell
-                .prepare_window_switcher(&empty_input, output_rect, &[], &[], None)
+                .prepare_reel(&empty_input, output_rect, &[], &[], None)
                 .is_none()
         );
-        assert!(!shell.window_switcher_active());
+        assert!(!shell.reel_active());
         shell.prepare_frame(&empty_input);
         present(&mut shell);
         assert!(!shell.anim_pending());
@@ -1914,45 +1893,28 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         assert_converges_to_idle("CapabilityPrompt", &mut shell, display, center, dt, 60);
     }
 
-    // 8. ScreenshotSelector (both interactive Escape and IPC picker cancel)
+    // 8. Aperture (both interactive Escape and IPC picker cancel)
     {
         let mut shell = Shell::headless().unwrap();
-        shell.add(Box::new(crate::ScreenshotSelector::new()));
-        shell.start_screenshot();
+        shell.add(Box::new(crate::Aperture::new()));
+        shell.start_aperture();
         shell.prepare_frame(&input_at(display, dt, center));
-        assert!(
-            shell.requires_composition(),
-            "ScreenshotSelector should be visible"
-        );
+        assert!(shell.requires_composition(), "Aperture should be visible");
         shell.key_char(tessera_primitives::input::KeyChar {
             keysym: tessera_primitives::input::XKB_KEY_Escape,
             ch: None,
             mods: tessera_primitives::input::Mods::NONE,
         });
-        assert_converges_to_idle(
-            "ScreenshotSelector(escape)",
-            &mut shell,
-            display,
-            center,
-            dt,
-            60,
-        );
+        assert_converges_to_idle("Aperture(escape)", &mut shell, display, center, dt, 60);
 
         shell.start_pick(crate::component::PickerMode::Region);
         shell.prepare_frame(&input_at(display, dt, center));
         assert!(
             shell.requires_composition(),
-            "ScreenshotSelector(picker) should be visible"
+            "Aperture(picker) should be visible"
         );
         shell.cancel_pick();
-        assert_converges_to_idle(
-            "ScreenshotSelector(cancel_pick)",
-            &mut shell,
-            display,
-            center,
-            dt,
-            60,
-        );
+        assert_converges_to_idle("Aperture(cancel_pick)", &mut shell, display, center, dt, 60);
     }
 
     // 9. ControlledWindowGuard (read-only guarded window mapped -> unmapped)
@@ -2003,38 +1965,35 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         assert_converges_to_idle("HotZones", &mut shell, display, center, dt, 180);
     }
 
-    // 11b. ScreenAnnotation (toggle -> pin -> clear -> destroy)
+    // 11b. Ink (toggle -> pin -> clear -> destroy)
     {
         let mut shell = Shell::headless().unwrap();
-        shell.add(Box::new(crate::ScreenAnnotation::new()));
+        shell.add(Box::new(crate::Ink::new()));
         assert!(!shell.requires_composition());
-        shell.toggle_annotation();
+        shell.toggle_ink();
         shell.prepare_frame(&input_at(display, dt, center));
-        assert!(
-            shell.requires_composition(),
-            "ScreenAnnotation(editing) should compose"
-        );
+        assert!(shell.requires_composition(), "Ink(editing) should compose");
         // Toggle again -> Pinned passthrough: still visible, but input passes through.
-        shell.toggle_annotation();
+        shell.toggle_ink();
         shell.prepare_frame(&input_at(display, dt, center));
         assert!(
             shell.requires_composition(),
-            "ScreenAnnotation(pinned) must remain visible"
+            "Ink(pinned) must remain visible"
         );
         assert!(
             !shell.captures_pointer_at(center.0, center.1, display),
-            "ScreenAnnotation(pinned) must pass pointer through"
+            "Ink(pinned) must pass pointer through"
         );
         // Clear keeps the canvas alive.
-        shell.clear_annotation();
+        shell.clear_ink();
         shell.prepare_frame(&input_at(display, dt, center));
         assert!(
             shell.requires_composition(),
-            "ScreenAnnotation(clear) must not destroy the canvas"
+            "Ink(clear) must not destroy the canvas"
         );
         // Destroy returns to zero composition and idle.
-        shell.destroy_annotation();
-        assert_converges_to_idle("ScreenAnnotation", &mut shell, display, center, dt, 10);
+        shell.destroy_ink();
+        assert_converges_to_idle("Ink", &mut shell, display, center, dt, 10);
     }
 
     // 12. Dock (maximized Escape dismiss + pointer-leave timeout collapse)
@@ -2153,7 +2112,7 @@ fn set_app_catalog_invalidates_retained_scenes() {
 #[test]
 fn notification_history_consumes_banners_even_on_a_quick_open_and_close() {
     let mut shell = Shell::headless().unwrap();
-    shell.add(Box::new(Toast::new()));
+    shell.add(Box::new(EchoToast::new()));
     shell.add(Box::new(
         crate::components::control_center::ControlCenter::without_sources(),
     ));
@@ -2168,9 +2127,9 @@ fn notification_history_consumes_banners_even_on_a_quick_open_and_close() {
     };
     shell.post_notification(&n);
     assert!(shell.next_animation_deadline().is_some());
-    shell.open_notifications();
+    shell.open_echo();
     shell.post_notification(&n);
-    shell.close_notifications();
+    shell.close_echo();
     assert!(shell.next_animation_deadline().is_none());
     shell.post_notification(&n);
     assert!(shell.next_animation_deadline().is_some());
@@ -2232,8 +2191,8 @@ fn chrome_layer_orders_components_stably_by_z_order() {
         order: order.clone(),
     }));
     shell.add(Box::new(LayeredProbe {
-        layer: ChromeLayer::Annotation,
-        id: "annotation",
+        layer: ChromeLayer::Ink,
+        id: "ink",
         order: order.clone(),
     }));
     shell.add(Box::new(LayeredProbe {
@@ -2251,7 +2210,7 @@ fn chrome_layer_orders_components_stably_by_z_order() {
         vec![
             ChromeLayer::WindowGuard,
             ChromeLayer::AmbientFeedback,
-            ChromeLayer::Annotation,
+            ChromeLayer::Ink,
             ChromeLayer::Modal,
             ChromeLayer::Modal,
             ChromeLayer::Privacy,

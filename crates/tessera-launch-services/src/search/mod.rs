@@ -359,7 +359,7 @@ mod tests {
         windows[0].state.activated = true;
         assert_eq!(running_window(&entry, &windows), Some(WindowId(5)));
         entry.target = tessera_desktop::app::ApplicationTarget::BuiltIn(
-            tessera_desktop::app::BuiltInApplication::ScreenshotSelector,
+            tessera_desktop::app::BuiltInApplication::Aperture,
         );
         assert_eq!(running_window(&entry, &windows), None);
     }

@@ -5,7 +5,7 @@
 //! [`protocol::Request`]. The service owns the system D-Bus connection and
 //! chooses its backend; this crate owns the vocabulary both sides speak.
 //!
-//! Deliberately absent from this crate: `zbus`, Kestrel, NetworkManager, socket
+//! Deliberately absent from this crate: `tessera-dbus`, Kestrel, NetworkManager, socket
 //! I/O, and process supervision. Those live in `tessera-network-system` (the
 //! service) and `tessera` (the supervisor/client), so a pure compositor build
 //! cannot link a system D-Bus client through the network path.

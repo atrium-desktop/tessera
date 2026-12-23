@@ -411,7 +411,7 @@ mod tests {
 
         // Selecting the last row must scroll it fully inside the capped viewport.
         for _ in 0..5 {
-            state.step(true);
+            state.step_vertical(true);
         }
         let (last_y, last_h) = rows[5];
         assert!(

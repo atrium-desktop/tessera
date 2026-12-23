@@ -91,7 +91,7 @@ impl CompositorRuntime<'_> {
             || self.prompts.pending_confirm_pick.is_some()
             || self.prompts.pending_capability_pick.is_some()
             || self.pending_display_revert.is_some()
-            || self.shell.screenshot_active()
+            || self.shell.aperture_active()
     }
 
     pub(super) fn desktop_unavailable(&self) -> bool {

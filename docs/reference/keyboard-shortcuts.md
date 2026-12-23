@@ -12,19 +12,19 @@ application does not also receive the shortcut.
 | `Super`, `Super` (double tap) | Show Skylight: time, workspace position, and system readings. Two bare taps within 300 ms; any other key or pointer button in between cancels it |
 | `Super+O` | Open or close the Vista (window and workspace view) (`Escape` also closes it) |
 | `Super+S` | Open or close the Control Center (quick controls, detail pages, tray) |
-| `Super+N` | Open or close Notifications |
+| `Super+N` | Open or close Echo (notification history) |
 | `Super+Q` | Close the focused toplevel |
-| `Super+Tab` | Focus the next toplevel and show the live switcher while `Super` remains held |
-| `Super+Shift+Tab` | Focus the previous toplevel and show the live switcher while `Super` remains held |
+| `Super+Tab` | Preview the next window in Reel. Release `Super` to focus it |
+| `Super+Shift+Tab` | Preview the previous window in Reel. Release `Super` to focus it |
 | `Super+Right` | Switch to the next workspace |
 | `Super+Left` | Switch to the previous workspace |
 | `Super+F11` | Toggle the focused toplevel between fullscreen and its prior state |
 | `Super+Shift+T` | Keep the focused toplevel above ordinary windows, or release it |
 | `Super+L` | Lock the session |
-| `Print` | Open the interactive screenshot region selector |
-| `Super+Shift+A` | Toggle the screen annotation overlay |
-| `Super+Shift+Backspace` | Clear all strokes from the screen annotation overlay |
-| `Super+Ctrl+Shift+A` | Close and destroy the screen annotation overlay |
+| `Print` | Open Aperture, the interactive screenshot region selector and pixel picker |
+| `Super+Shift+A` | Toggle Ink, the screen annotation overlay |
+| `Super+Shift+Backspace` | Clear all strokes and notes from Ink |
+| `Super+Ctrl+Shift+A` | Close and destroy Ink |
 | `Super+Ctrl+Q` | Gracefully quit the current Tessera instance |
 | `Super+Shift+Return` | Gracefully quit the current Tessera instance |
 | `Ctrl+Alt+Escape` | Force every open modal dialog (consent prompts, the low-battery alert) to its cancel/deny exit |
@@ -43,7 +43,7 @@ edges, so it stays reachable even when a modal dialog owns the keyboard and
 a stuck dialog cannot hold the session hostage. Like the VT-switch chords it
 is compositor-owned and not a configurable `[[keybind]]` entry.
 
-The Pivot, Control Center and Notifications toggles, `Super+L`, `Print`, and the
+The Pivot, Control Center and Echo toggles, `Super+L`, `Print`, and the
 quit shortcuts remain available while trusted Tessera chrome owns the keyboard.
 No global shortcut runs while the session is locked or while the focused client
 has active keyboard-shortcut inhibition. A locked session owns the keyboard
@@ -78,8 +78,8 @@ does not perform VT switching.
 |---------|--------|
 | Three-finger swipe left | Switch to the next workspace |
 | Three-finger swipe right | Switch to the previous workspace |
-| Three-finger swipe up | Focus the next toplevel on the current workspace, showing the live switcher until the gesture ends |
-| Three-finger swipe down | Focus the previous toplevel on the current workspace, showing the live switcher until the gesture ends |
+| Three-finger swipe up | Preview the next window in Reel on this workspace. End the swipe to focus it |
+| Three-finger swipe down | Preview the previous window in Reel on this workspace. End the swipe to focus it |
 | Four-finger swipe down | Open the control center |
 | Four-finger swipe up (panel open) | Close the control center |
 
@@ -114,7 +114,7 @@ the bottom, the defaults are:
 | Top edge center | Click | Show Skylight |
 | Top-left corner | Click | Open or close Vista |
 | Top edge right side (`at = 0.85`) | Left-click | Open Control Center |
-| Top edge right side (`at = 0.85`) | Right-click | Open Notifications |
+| Top edge right side (`at = 0.85`) | Right-click | Open Echo (Notifications) |
 | Bottom-right corner | Click | Show the desktop |
 
 Edge zones use continuous normalized offsets (`0.0..=1.0`) and shrink

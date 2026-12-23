@@ -433,9 +433,9 @@ fn detect_system_status_lightweight(last: &ForkedStatus) -> SystemStatus {
         wifi_enabled: last.wifi_enabled,
         wifi_state,
         wifi_networks: Vec::new(),
-        bluetooth_enabled: detect_bluetooth_radio(),
-        // Overlaid from the Bluetooth subsystem each tick (ADR-0175).
-        bluetooth_state: tessera_desktop::system::BluetoothLinkState::Disabled,
+        // Only the provider can confirm a controllable adapter (ADR-0175).
+        bluetooth_enabled: None,
+        bluetooth_state: tessera_desktop::system::BluetoothLinkState::Unavailable,
         bluetooth_devices: Vec::new(),
         brightness: detect_brightness(),
         kbd_brightness: kbd_level,
@@ -608,27 +608,6 @@ fn detect_wifi_radio() -> Option<bool> {
             continue;
         };
         if kind.trim() != "wlan" {
-            continue;
-        }
-        if let Some(state) = read_u64(&path.join("state")) {
-            return Some(state != 0);
-        }
-    }
-    None
-}
-
-/// The rfkill soft-block state of the Bluetooth radio, or `None` when the
-/// host has no Bluetooth rfkill entry. The Bluetooth subsystem (ADR-0175)
-/// owns the authoritative radio state; this probe is the fallback for a host
-/// with no BlueZ service, where the soft-block is the only honest signal.
-pub(crate) fn detect_bluetooth_radio() -> Option<bool> {
-    let entries = fs::read_dir("/sys/class/rfkill").ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(kind) = fs::read_to_string(path.join("type")) else {
-            continue;
-        };
-        if kind.trim() != "bluetooth" {
             continue;
         }
         if let Some(state) = read_u64(&path.join("state")) {

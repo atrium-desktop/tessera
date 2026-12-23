@@ -1,4 +1,4 @@
-//! Sound page: which device playback goes to, and which microphone captures
+//! Separate Sound and Microphone pages: which device playback goes to, and which microphone captures
 //! (ADR-0215, ADR-0216).
 //!
 //! The sound server already picks sensible defaults — it moves to a headset when
@@ -8,7 +8,7 @@
 //! microphone even though the webcam's array has a higher priority. In both
 //! cases the only way to say so is to name the device.
 //!
-//! This page renders the server's own inventories verbatim
+//! Each page renders the server's own inventories verbatim
 //! ([`SystemStatus::audio_outputs`], [`SystemStatus::audio_inputs`]): it never
 //! enumerates hardware, guesses a transport, or remembers a preference. Every
 //! row is one [`SystemAction::SetAudioOutput`] or
@@ -25,16 +25,48 @@
 //! never infers it from its own bookkeeping.
 
 use super::detail::{
-    DETAIL_BADGE_SIZE, DETAIL_ROW_H, DETAIL_ROW_PAD_X, DETAIL_ROW_PADDING, DetailHeaderOpts,
-    render_detail_header, render_leading_badge, render_section_heading,
+    DETAIL_BADGE_SIZE, DETAIL_HEADER_H, DETAIL_ROW_H, DETAIL_ROW_PAD_X, DETAIL_ROW_PADDING,
+    DetailHeaderOpts, render_detail_header, render_leading_badge,
 };
 use super::*;
 use tessera_design::icons::Glyph;
 use tessera_desktop::system::{AudioInputKind, AudioOutputKind};
 
+const SECTION_GAP: f32 = 10.0;
+const DEVICE_GAP: f32 = 8.0;
+const EMPTY_NOTE_H: f32 = 44.0;
+
+fn device_list_height(count: usize) -> f32 {
+    count as f32 * DETAIL_ROW_H + count.saturating_sub(1) as f32 * DEVICE_GAP
+}
+
 impl ControlCenter {
-    /// The Sound page: live capture state, playback volume and outputs, then
-    /// microphone level and inputs.
+    /// Measure the same visible sections used by the audio column. The sheet
+    /// owns outer padding and clamps this request to the available work area.
+    pub(in crate::components::control_center) fn audio_content_height(&self) -> f32 {
+        let status = &self.status;
+        let input = self.page == Page::Microphone;
+        let (level, devices) = if input {
+            (status.microphone_volume, status.audio_inputs.len())
+        } else {
+            (status.volume, status.audio_outputs.len())
+        };
+        let mut height = DETAIL_HEADER_H;
+        if input && status.microphone_active {
+            height += SECTION_GAP + CAPTURE_BANNER_H;
+        }
+        if level.is_some() {
+            height += SECTION_GAP + FADER_H;
+        }
+        height
+            + SECTION_GAP
+            + if devices == 0 {
+                EMPTY_NOTE_H
+            } else {
+                device_list_height(devices)
+            }
+    }
+
     pub(crate) fn render_audio_detail_view(
         &mut self,
         f: &mut Frame,
@@ -46,17 +78,23 @@ impl ControlCenter {
         let type_scale = self.design.typography;
         let original = f.theme();
         let status = self.status.clone();
+        let input = self.page == Page::Microphone;
+        let scrolls = self.page_scrolls(self.audio_content_height());
 
         f.set_theme(themes::hud(&hud));
         f.place(
-            "tessera-hud-audio-detail",
+            if input {
+                "tessera-hud-microphone-detail"
+            } else {
+                "tessera-hud-audio-detail"
+            },
             &chrome_place(area, transparent()),
             |f| {
                 f.column()
                     .with_opts(&LayoutOpts {
                         width: area.w,
                         height: area.h,
-                        gap: 12.0,
+                        gap: SECTION_GAP,
                         cross: Align::Stretch,
                         ..Default::default()
                     })
@@ -66,7 +104,7 @@ impl ControlCenter {
                         // above every control, because it is the one reading on
                         // this page the user did not ask for and must not have
                         // to hunt for (ADR-0216).
-                        if status.microphone_active {
+                        if input && status.microphone_active {
                             render_capture_banner(
                                 f,
                                 area.w,
@@ -76,24 +114,27 @@ impl ControlCenter {
                                 self.design.colors.critical,
                             );
                         }
-                        f.flex(1.0);
-                        let list_w = (area.w - SCROLL_GUTTER).max(1.0);
-                        f.scroll("tessera-audio-scroll", |f| {
+
+                        let list_w = if scrolls {
+                            (area.w - SCROLL_GUTTER).max(1.0)
+                        } else {
+                            area.w
+                        };
+                        let mut render_list = |f: &mut Frame| {
                             f.column()
                                 .with_opts(&LayoutOpts {
                                     width: list_w,
-                                    gap: 10.0,
+                                    gap: SECTION_GAP,
                                     cross: Align::Stretch,
                                     ..Default::default()
                                 })
                                 .show(|f| {
-                                    render_section_heading(
-                                        f,
-                                        list_w,
-                                        i18n.text(Message::Output),
-                                        &hud,
-                                        type_scale,
-                                    );
+                                    if input {
+                                        self.render_microphone_section(
+                                            f, list_w, i18n, &hud, type_scale, &status, out,
+                                        );
+                                        return;
+                                    }
                                     self.render_output_fader(
                                         f, list_w, i18n, &hud, type_scale, &status, out,
                                     );
@@ -112,11 +153,14 @@ impl ControlCenter {
                                         ControlCenter::audio_output_intent,
                                         out,
                                     );
-                                    self.render_microphone_section(
-                                        f, list_w, i18n, &hud, type_scale, &status, out,
-                                    );
                                 });
-                        });
+                        };
+                        f.flex(1.0);
+                        if scrolls {
+                            f.scroll("tessera-audio-scroll", render_list);
+                        } else {
+                            render_list(f);
+                        }
                     });
             },
         );
@@ -138,7 +182,11 @@ impl ControlCenter {
             DetailHeaderOpts {
                 back_id: "tessera-audio-back-btn",
                 back_label: i18n.text(Message::Back),
-                title: i18n.text(Message::Sound),
+                title: i18n.text(if self.page == Page::Microphone {
+                    Message::Microphone
+                } else {
+                    Message::Sound
+                }),
                 refresh: None,
                 power: None,
             },
@@ -197,12 +245,6 @@ impl ControlCenter {
         }
     }
 
-    /// The capture section: heading, microphone fader, and (when there is a
-    /// choice to make) the input device list.
-    ///
-    /// Muting is its own pressable icon rather than a shared control with the
-    /// playback fader, because silencing a microphone is a privacy action and
-    /// must never be one misclick away from silencing playback (ADR-0216).
     fn render_microphone_section(
         &mut self,
         f: &mut Frame,
@@ -213,71 +255,55 @@ impl ControlCenter {
         status: &SystemStatus,
         out: &mut ChromeEvents,
     ) {
-        if status.audio_inputs.is_empty() && status.microphone_volume.is_none() {
-            // No server answered. Saying nothing is honest: the output section
-            // above reports the same absence, and a microphone fader pinned to
-            // zero would claim the machine has no microphone.
-            return;
-        }
-        let heading = if status.has_audio_input_choice() {
-            i18n.text(Message::Inputs).to_string()
-        } else if let Some(input) = status.default_audio_input() {
-            ellipsize(f, &input.description, type_scale.footnote, width - 8.0)
-        } else {
-            i18n.text(Message::Microphone).to_string()
-        };
-        render_section_heading(f, width, &heading, hud, type_scale);
-        let microphone = render_horizontal_fader(
-            f,
-            "tessera-hud-audio-mic",
-            i18n.text(Message::Microphone),
-            super::super::rendering::microphone_icon(status),
-            Some(if status.microphone_active {
-                self.design.colors.critical
-            } else {
-                hud.text
-            }),
-            status.microphone_volume,
-            (0, 100),
-            width,
-            if status.microphone_muted {
-                hud.text_muted
-            } else {
-                hud.accent_text
-            },
-            *hud,
-            type_scale,
-            None,
-        );
-        if let Some(rect) = microphone.icon_hovered {
-            self.hover_tip(Tip::Microphone, rect);
-        }
-        if microphone.icon_clicked {
-            out.system_actions.push(SystemAction::ToggleMicrophoneMute);
-        }
-        if let Some(level) = microphone.level {
-            out.system_actions
-                .push(SystemAction::SetMicrophoneVolume { level });
-        }
-        // The input list is only worth rendering when there is a choice to
-        // make; with one microphone the heading above already names it.
-        if status.has_audio_input_choice() {
-            render_audio_device_rows(
+        if status.microphone_volume.is_some() {
+            let microphone = render_horizontal_fader(
                 f,
+                "tessera-hud-audio-mic",
+                i18n.text(Message::Microphone),
+                super::super::rendering::microphone_icon(status),
+                Some(if status.microphone_active {
+                    self.design.colors.critical
+                } else {
+                    hud.text
+                }),
+                status.microphone_volume,
+                (0, 100),
                 width,
-                i18n,
-                hud,
+                if status.microphone_muted {
+                    hud.text_muted
+                } else {
+                    hud.accent_text
+                },
+                *hud,
                 type_scale,
-                &status.audio_inputs,
-                "tessera-audio-input",
-                |d| d.name.as_str(),
-                |d| d.description.as_str(),
-                |d| d.is_default,
-                |d| audio_input_icon(d.kind),
-                ControlCenter::audio_input_intent,
-                out,
+                None,
             );
+            if let Some(rect) = microphone.icon_hovered {
+                self.hover_tip(Tip::Microphone, rect);
+            }
+            if microphone.icon_clicked {
+                out.system_actions.push(SystemAction::ToggleMicrophoneMute);
+            }
+            if let Some(level) = microphone.level {
+                out.system_actions
+                    .push(SystemAction::SetMicrophoneVolume { level });
+            }
         }
+        render_audio_device_rows(
+            f,
+            width,
+            i18n,
+            hud,
+            type_scale,
+            &status.audio_inputs,
+            "tessera-audio-input",
+            |d| d.name.as_str(),
+            |d| d.description.as_str(),
+            |d| d.is_default,
+            |d| audio_input_icon(d.kind),
+            ControlCenter::audio_input_intent,
+            out,
+        );
     }
 }
 
@@ -346,7 +372,7 @@ fn render_audio_device_rows<T>(
     f.column()
         .with_opts(&LayoutOpts {
             width,
-            gap: 8.0,
+            gap: DEVICE_GAP,
             cross: Align::Stretch,
             ..Default::default()
         })
@@ -373,7 +399,7 @@ fn render_audio_device_rows<T>(
                             border,
                             border_width,
                             cross: Align::Center,
-                            gap: 10.0,
+                            gap: SECTION_GAP,
                             ..Default::default()
                         })
                         .id_label(id_prefix, description)
@@ -408,7 +434,7 @@ fn render_empty_note(
     f.column()
         .with_opts(&LayoutOpts {
             width,
-            height: 44.0,
+            height: EMPTY_NOTE_H,
             cross: Align::Center,
             ..Default::default()
         })

@@ -11,7 +11,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-dbus-system = ["dep:tessera-dbus"]
+default = []
 # Optional out-of-process Miracast caster integration (ADR-0338).
 # Disabled by default: when off, the compositor never links `tessera-cast` and
 # spawns no cast thread or `tessera-castd` daemon.
@@ -33,7 +33,7 @@ tessera-composite = { workspace = true }
 tessera-design = { workspace = true }
 tessera-wayland = { workspace = true }
 tessera-platform = { workspace = true }
-# Compositor-owned chrome (vista, switcher, prompts, pickers, hot zones,
+# Compositor-owned chrome (vista, Reel, prompts, pickers, hot zones,
 # Agent feedback) and the shared application catalog. Ordinary chrome is
 # composed by the shell process (`tessera-shell-client`, ADR-0297).
 tessera-shell = { workspace = true, default-features = false, features = ["app-catalog", "agent-sprites"] }
@@ -48,6 +48,9 @@ tessera-launch-services = { workspace = true }
 # Backend-neutral network snapshots and the network service protocol
 # (ADR-0242). The compositor never links the system-D-Bus network backend.
 tessera-network = { workspace = true }
+# Backend-neutral Bluetooth snapshots and the Bluetooth service protocol
+# (ADR-0339). The compositor never links `tessera-dbus` or BlueZ.
+tessera-bluetooth = { workspace = true }
 # One theme-asset decoder for application icons, HUD symbols and cursors.
 tessera-assets = { workspace = true }
 optics-gfx = { workspace = true }
@@ -60,7 +63,6 @@ serde_json.workspace = true
 zeroize.workspace = true
 log.workspace = true
 tessera-env.workspace = true
-tessera-dbus = { workspace = true, optional = true }
 # Direct deps purely so this binary's build script receives DEP_OPTICS_GFX_RPATHS /
 # DEP_OPTICS_UI_RPATHS (published via the -sys crates' `links` metadata) and can
 # re-emit the rpaths — `rustc-link-arg` does not propagate across crates.
@@ -68,6 +70,7 @@ optics-gfx-sys = { workspace = true }
 optics-ui-sys = { workspace = true }
 
 [dev-dependencies]
+tessera-test-support.workspace = true
 # `.svgz` fixtures are gzip streams; the tests build them in process.
 flate2 = { workspace = true }
 # Tests encode PNG fixtures; production code decodes through `tessera-assets`.

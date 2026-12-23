@@ -3,7 +3,7 @@ use super::*;
 impl CompositorRuntime<'_> {
     /// Present a composed union image through every physical output target.
     ///
-    /// Capture, screenshot freeze, and active streams need one desktop-wide
+    /// Capture, Aperture freeze, and active streams need one desktop-wide
     /// image as their source. This method keeps that image as a capture
     /// composition while each CRTC still presents a mode-sized target with
     /// independent flip/callback scope. It returns the non-mirror connectors

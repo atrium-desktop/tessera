@@ -118,13 +118,18 @@ pub fn hud(colors: &crate::ControlCenterColors) -> Theme {
         .with_scrollbar_thumb_active_color(colors.accent.with_alpha(170))
 }
 
-/// A neutral wash inside each Control Center button's own contour. The
-/// foreground retains its meaning for selected tiles and live capture.
+/// Default feedback for list rows inside the Control Center. Kept
+/// whisper-quiet in dark mode because linear-space alpha blending amplifies
+/// low alpha over dark recessed surfaces. Button-like controls (quick-toggle
+/// tiles, detail switches, action pills, and session buttons) suppress
+/// `bg_hover` entirely to stay still on hover; inline icon actions override
+/// both washes to stay plateless while retaining the keyboard focus ring.
 #[must_use]
 pub fn control_center_feedback(colors: &crate::ControlCenterColors) -> optics_ui::Style {
+    let hover_alpha = if colors.is_light() { 10 } else { 6 };
     optics_ui::Style::new()
-        .with_bg_hover(colors.text.with_alpha(36))
-        .with_bg_pressed(colors.text.with_alpha(52))
+        .with_bg_hover(colors.text.with_alpha(hover_alpha))
+        .with_bg_pressed(colors.pressed_overlay)
 }
 
 /// Derive the subdued HUD caption theme without changing other tokens.

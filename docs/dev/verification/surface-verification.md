@@ -5,9 +5,10 @@
 # Surface Verification
 
 How to verify the interactive shell surfaces on each ladder layer: the Control
-Center (compositor chrome, ADR-0080), Settings (`tessera-settings`), and the
-lock screen (the `tessera-lock` production surface). A result from one layer
-never stands in for a result from another.
+Center (hosted in the supervised `tessera-shell` client per
+[ADR-0297](../../adr/0297-shell-client-panel-role-and-supervision.md)), Settings
+(`tessera-settings`), and the lock screen (the `tessera-lock` production
+surface). A result from one layer never stands in for a result from another.
 
 ## Scope
 
@@ -33,23 +34,27 @@ cargo nextest run --locked -p tessera-shell --lib
 ```
 
 The suite covers card bounds and stacking on small displays, reduced-motion
-reveal snapping, the constraint that the sheet never requests backdrop
-effects, formatting helpers, and persona profile resolution. It cannot catch rendering
-faults such as a frame arena overflow; escalate to the preview layer when the
-change touches rendering.
+reveal snapping, material-tier selection and power-envelope caps, formatting
+helpers, and persona profile resolution. It cannot catch rendering faults such
+as a frame arena overflow; escalate to the preview layer when the change touches
+rendering.
 
 ### Control Center Preview in a Nested Session
 
-The Control Center is compositor chrome, so its preview runs the production compositor
-with a presentation toggle rather than a preview example.
+The Control Center runs in the supervised `tessera-shell` companion process
+(`tessera-shell-client`), so its preview runs a nested session with the
+`TESSERA_PREVIEW` presentation toggle (making sure `tessera-shell` is built in
+the same Cargo profile alongside `tessera`).
 
 The host compositor intercepts global `Super` shortcuts in nested sessions, so
 open the sheet one of two ways.
 
-Auto-open on startup (zero keystrokes) — the shared isolation block plus one
-toggle, debug builds only:
+Auto-open on startup (zero keystrokes) — use `./scripts/run-nested-session.sh`
+(which builds all sibling binaries) or build both `tessera` and
+`tessera-shell-client` first:
 
 ```bash
+cargo build --locked -p tessera -p tessera-shell-client
 mkdir -p /tmp/tessera-dev/tessera
 TESSERA_PREVIEW=control-center \
 TESSERA_BACKEND=nested \
@@ -59,10 +64,10 @@ cargo run --locked -p tessera
 ```
 
 No build seeds demo notifications or tray items. Post real notifications over
-IPC when the card needs content:
-`tessera notification send "Summary" "Body"`. Close and reopen the sheet with
-`Super+S` when the host does not claim it, `Escape`, or a press outside both
-cards.
+IPC when testing Echo (`Super+N`, or `TESSERA_PREVIEW=echo`):
+`tessera notification send "Summary" "Body"`. Close and reopen Control Center
+with `Super+S` when the host does not claim it, `Escape`, or a press outside
+the sheet.
 
 Non-Super keybinding — key combinations such as `Ctrl+Alt+S` reach the nested
 window directly. Add a development keybinding in `config.toml`:

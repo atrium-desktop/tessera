@@ -40,7 +40,7 @@ pub(super) struct PendingAppPick {
 
 impl CompositorRuntime<'_> {
     /// Apply app-pick controls from IPC connection threads. There is no
-    /// screenshot freeze to arm: the picker chrome opens over the live scene
+    /// Aperture freeze to arm: the picker chrome opens over the live scene
     /// as soon as the request is accepted.
     pub(super) fn drain_app_pick_controls(&mut self) {
         for index in 0.. {

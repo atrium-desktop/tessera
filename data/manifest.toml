@@ -48,6 +48,11 @@ dest = "@bindir@/tessera-networkd"
 component = "core"
 
 [[binary]]
+name = "tessera-bluetoothd"
+dest = "@bindir@/tessera-bluetoothd"
+component = "core"
+
+[[binary]]
 name = "tessera-cast"
 dest = "@bindir@/tessera-cast"
 component = "casting"

@@ -1,5 +1,5 @@
 use super::*;
-use crate::components::notifications::{
+use crate::components::echo::{
     center::{EMPTY_LIST_H, LIST_HEADER_H},
     layout as notification,
 };
@@ -336,6 +336,12 @@ fn audio_rows_keep_mute_level_and_device_picker_independent() {
         let mut panel = ControlCenter::presented_for_test();
         panel.status.volume = Some(45);
         panel.status.microphone_volume = Some(30);
+        panel.status.audio_outputs = vec![
+            test_output("Speaker", true),
+            test_output("Headphones", false),
+        ];
+        panel.status.audio_inputs =
+            vec![test_input("Built-in", true), test_input("Headset", false)];
         let card = resolved(&mut panel).card;
         let mut ui = optics_ui::Ui::headless().unwrap();
         let y = first_level_y(card) + if microphone { FADER_H } else { 0.0 };
@@ -359,9 +365,20 @@ fn audio_rows_keep_mute_level_and_device_picker_independent() {
         )));
         assert_eq!(panel.page, Page::Main);
         out.system_actions.clear();
+        // Clicking the percentage reading itself is inert; only the trailing chevron opens the picker.
+        click(&mut panel, &mut ui, (card.x + card.w - 72.0, y), &mut out);
+        assert!(out.system_actions.is_empty());
+        assert_eq!(panel.page, Page::Main);
         click(&mut panel, &mut ui, (card.x + card.w - 36.0, y), &mut out);
         assert!(out.system_actions.is_empty());
-        assert_eq!(panel.page, Page::Sound);
+        assert_eq!(
+            panel.page,
+            if microphone {
+                Page::Microphone
+            } else {
+                Page::Sound
+            }
+        );
     }
 }
 
@@ -419,21 +436,21 @@ fn compact_backlights_have_independent_hit_targets() {
 fn notifications_grow_their_card_until_the_output_caps_it() {
     let mut panel = ControlCenter::presented_for_test();
     resolved(&mut panel);
-    let empty = panel.center.natural_height(DISPLAY.1);
+    let empty = panel.echo.natural_height(DISPLAY.1);
     push_notifications(&panel, 2);
-    let two = panel.center.natural_height(DISPLAY.1);
+    let two = panel.echo.natural_height(DISPLAY.1);
     assert_eq!(
         two - empty,
         notification::HEIGHT * 2.0 + notification::GAP - EMPTY_LIST_H
     );
-    panel.present(Sheet::Notifications, false, &mut ChromeEvents::default());
+    panel.present(Sheet::Echo, false, &mut ChromeEvents::default());
     push_notifications(&panel, 60);
     let sheet = resolved(&mut panel);
     assert!(sheet.card.y + sheet.card.h <= DISPLAY.1);
 }
 
 fn push_notifications(panel: &ControlCenter, count: usize) {
-    let mut queue = panel.center.queue.lock().unwrap();
+    let mut queue = panel.echo.queue.lock().unwrap();
     for index in 0..count {
         queue.push(
             format!("Summary {index}"),
@@ -503,6 +520,7 @@ fn escape_peels_menu_then_strip_then_page_then_sheet() {
 #[test]
 fn entering_a_page_starts_its_scan_and_leaving_cast_stops_discovery() {
     let mut panel = ControlCenter::presented_for_test();
+    panel.set_reduced_motion(false);
     let mut out = ChromeEvents::default();
     panel.show_page(Page::Wifi, &mut out);
     assert_eq!(out.system_actions, vec![SystemAction::ScanWifi]);
@@ -510,12 +528,15 @@ fn entering_a_page_starts_its_scan_and_leaving_cast_stops_discovery() {
     out.system_actions.clear();
     panel.show_page(Page::Cast, &mut out);
     assert_eq!(out.system_actions, vec![SystemAction::ScanCast]);
-    assert!(panel.cast_scanning);
+    assert!(
+        !panel.scan_animating(),
+        "a request alone does not confirm discovery"
+    );
 
     out.system_actions.clear();
     panel.close(&mut out);
     assert_eq!(out.system_actions, vec![SystemAction::StopCastDiscovery]);
-    assert!(!panel.cast_scanning);
+    assert!(!panel.scan_animating());
     assert_eq!(panel.page, Page::Main);
 }
 
@@ -545,7 +566,7 @@ fn wifi_passphrase_typing_connects_and_leaving_the_page_drops_it() {
         panel.key_char(&typed(c), &mut out);
     }
     panel.key_char(&key(tessera_primitives::input::XKB_KEY_BackSpace), &mut out);
-    assert_eq!(panel.wifi_input_passphrase, "ab");
+    assert_eq!(panel.wifi_input_field.text(), "ab");
     panel.key_char(&key(tessera_primitives::input::XKB_KEY_Return), &mut out);
     assert_eq!(
         out.system_actions,
@@ -555,13 +576,202 @@ fn wifi_passphrase_typing_connects_and_leaving_the_page_drops_it() {
         }]
     );
 
-    panel.wifi_input_ssid = Some("Other".into());
-    panel.wifi_input_passphrase = "half".into();
+    panel.open_wifi_passphrase("Other".into());
+    panel.wifi_input_field.set_text("half");
+    panel.wifi_show_password = true;
     panel.wifi_expanded_ssid = Some("Other".into());
     panel.show_page(Page::Main, &mut out);
     assert_eq!(panel.wifi_input_ssid, None);
     assert_eq!(panel.wifi_expanded_ssid, None);
-    assert!(panel.wifi_input_passphrase.is_empty());
+    assert!(panel.wifi_input_field.is_empty());
+    assert!(!panel.wifi_show_password);
+}
+
+#[test]
+fn wifi_passphrase_caret_blinks_resets_on_input_and_respects_reduced_motion() {
+    let mut panel = ControlCenter::presented_for_test();
+    panel.set_reduced_motion(false);
+    let mut out = ChromeEvents::default();
+    panel.show_page(Page::Wifi, &mut out);
+    panel.page_reveal.snap_to(1.0);
+    panel.open_wifi_passphrase("TestNet".into());
+
+    assert!(
+        panel.anim_pending(),
+        "open passphrase field blinks its caret"
+    );
+    assert_eq!(presentation::wifi::wifi_caret_alpha(0.0, false), 1.0);
+    assert_eq!(presentation::wifi::wifi_caret_alpha(0.75, false), 0.0);
+
+    // Advance into the off phase, then type: caret resets immediately to solid.
+    panel.advance(0.75);
+    assert_eq!(
+        presentation::wifi::wifi_caret_alpha(panel.wifi_caret_phase, false),
+        0.0
+    );
+    panel.key_char(
+        &KeyChar {
+            keysym: b'x' as u32,
+            ch: Some('x'),
+            mods: tessera_primitives::input::Mods::NONE,
+        },
+        &mut out,
+    );
+    assert_eq!(panel.wifi_caret_phase, 0.0);
+    assert_eq!(
+        presentation::wifi::wifi_caret_alpha(panel.wifi_caret_phase, false),
+        1.0
+    );
+
+    // Arrow-key cursor movement also resets the blink phase and edits at cursor.
+    panel.advance(0.75);
+    panel.key_char(&key(tessera_primitives::input::XKB_KEY_Left), &mut out);
+    assert!(panel.wifi_caret_phase < 0.05);
+    assert_eq!(
+        presentation::wifi::wifi_caret_alpha(panel.wifi_caret_phase, false),
+        1.0
+    );
+    assert_eq!(panel.wifi_input_field.cursor_byte(), 0);
+    panel.key_char(
+        &KeyChar {
+            keysym: b'a' as u32,
+            ch: Some('a'),
+            mods: tessera_primitives::input::Mods::NONE,
+        },
+        &mut out,
+    );
+    assert_eq!(panel.wifi_input_field.text(), "ax");
+
+    // Reduced motion keeps the caret solid and stops background ticks.
+    panel.reduced_motion = true;
+    panel.advance(0.75);
+    assert_eq!(
+        presentation::wifi::wifi_caret_alpha(panel.wifi_caret_phase, true),
+        1.0
+    );
+    assert!(!panel.anim_pending());
+
+    // Closing the prompt stops blinking even with reduced motion off.
+    panel.reduced_motion = false;
+    panel.clear_wifi_passphrase();
+    assert!(!panel.anim_pending());
+}
+
+#[test]
+fn wifi_passphrase_show_password_button_toggles_visibility_and_renders() {
+    use tessera_desktop::system::{WifiLinkState, WifiNetwork, WifiSecurity};
+
+    let mut panel = ControlCenter::presented_for_test();
+    panel.set_reduced_motion(false);
+    panel.status.wifi_enabled = Some(true);
+    panel.status.wifi_state = WifiLinkState::Disconnected;
+    panel.status.wifi_networks = vec![WifiNetwork {
+        ssid: "SecretNet".into(),
+        signal_bars: 3,
+        security: WifiSecurity::WpaPsk,
+        is_connected: false,
+        is_saved: false,
+        auto_connect: false,
+        frequency_mhz: Some(2437),
+    }];
+    let mut out = ChromeEvents::default();
+    panel.show_page(Page::Wifi, &mut out);
+    panel.page_reveal.snap_to(1.0);
+    panel.open_wifi_passphrase("SecretNet".into());
+    panel.wifi_input_field.set_text("hunter2");
+
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let i18n = Localizer::default();
+    let input = Input::new(DISPLAY, 0.016);
+    let (windows, ws) = no_windows();
+
+    // First frame lays out the passphrase drawer and its show-password button.
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    assert!(!panel.wifi_show_password);
+    assert!(panel.text_input_state().is_some());
+    assert!(panel.text_input_state().unwrap().surrounding_text.is_none());
+
+    // Click the show-password eye button (found by its accessibility label).
+    let snap = ui.snapshot().unwrap();
+    let toggle_rect = snap
+        .accessibility_nodes()
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Show password"))
+        .expect("Show password toggle button must be rendered")
+        .bounds;
+    click(&mut panel, &mut ui, centre(toggle_rect), &mut out);
+    assert!(
+        panel.wifi_show_password,
+        "clicking eye button reveals password"
+    );
+
+    // Next frame should switch the button label to "Hide password".
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    let snap = ui.snapshot().unwrap();
+    assert!(
+        snap.accessibility_nodes()
+            .iter()
+            .any(|n| n.name.as_deref() == Some("Hide password")),
+        "button label switches to Hide password when revealed"
+    );
+
+    // Clicking inside the passphrase field resets the caret blink phase.
+    panel.advance(0.75);
+    assert_eq!(
+        presentation::wifi::wifi_caret_alpha(panel.wifi_caret_phase, false),
+        0.0
+    );
+    let field_rect = snap
+        .accessibility_nodes()
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Wi-Fi password"))
+        .expect("Wi-Fi password field must be rendered")
+        .bounds;
+    click(
+        &mut panel,
+        &mut ui,
+        (field_rect.x + 1.0, field_rect.y + field_rect.h * 0.5),
+        &mut out,
+    );
+    assert!(panel.wifi_caret_phase < 0.05);
+    assert_eq!(
+        presentation::wifi::wifi_caret_alpha(panel.wifi_caret_phase, false),
+        1.0
+    );
+    assert_eq!(panel.wifi_input_field.cursor_byte(), 0);
+    assert_eq!(
+        ui.cursor_hint(),
+        optics_ui::CursorHint::Text,
+        "hovering the passphrase text area requests an I-beam cursor"
+    );
+
+    // A second quick click at the same spot double-clicks to select all.
+    click(
+        &mut panel,
+        &mut ui,
+        (field_rect.x + 1.0, field_rect.y + field_rect.h * 0.5),
+        &mut out,
+    );
+    assert_eq!(panel.wifi_input_field.selection_range(), 0.."hunter2".len());
+
+    // Under reduced motion, toggling Show/Hide password still marks `rebuild`
+    // so the frame repaints immediately without waiting for more input.
+    panel.set_reduced_motion(true);
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    assert!(!panel.anim_pending());
+    let snap = ui.snapshot().unwrap();
+    let hide_rect = snap
+        .accessibility_nodes()
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Hide password"))
+        .expect("Hide password button present")
+        .bounds;
+    click(&mut panel, &mut ui, centre(hide_rect), &mut out);
+    assert!(!panel.wifi_show_password);
+    assert!(
+        panel.anim_pending(),
+        "toggling password visibility under reduced motion must schedule a repaint"
+    );
 }
 
 #[test]
@@ -609,8 +819,7 @@ fn wifi_detail_page_toggles_power_and_expands_connected_network_actions() {
     let card = resolved(&mut panel).card;
     let mut ui = optics_ui::Ui::headless().unwrap();
 
-    // Body starts below the profile header + section gap.
-    let body_top = card.y + layout::CARD_PAD + HEADER_H + layout::SECTION_GAP;
+    let body_top = card.y + layout::CARD_PAD;
     // Header right-most control is the 44px power switch.
     let switch_at = (card.x + card.w - layout::CARD_PAD - 22.0, body_top + 18.0);
     click(&mut panel, &mut ui, switch_at, &mut out);
@@ -680,7 +889,7 @@ fn bluetooth_detail_page_disconnect_does_not_click_through_to_connect() {
     let card = resolved(&mut panel).card;
     let mut ui = optics_ui::Ui::headless().unwrap();
 
-    let body_top = card.y + layout::CARD_PAD + HEADER_H + layout::SECTION_GAP;
+    let body_top = card.y + layout::CARD_PAD;
     // Click connected device row -> expands inline action drawer (no connect emitted).
     let first_row_y = body_top + 36.0 + 10.0 + 27.0;
     click(
@@ -808,6 +1017,43 @@ fn the_power_button_discloses_the_session_strip() {
 }
 
 #[test]
+fn header_avatar_ring_stays_inside_card_clip_bounds() {
+    let mut panel = ControlCenter::presented_for_test();
+    let sheet = resolved(&mut panel);
+    let inner = Rect {
+        x: sheet.card.x + layout::CARD_PAD,
+        y: sheet.card.y + layout::CARD_PAD,
+        w: (sheet.card.w - layout::CARD_PAD * 2.0).max(1.0),
+        h: (sheet.card.h - layout::CARD_PAD * 2.0).max(1.0),
+    };
+    let header = Rect {
+        h: HEADER_H,
+        ..inner
+    };
+    let (cx, cy) = ControlCenter::avatar_center(header);
+    let half_outer = (AVATAR_RING_SIZE + AVATAR_RING_STROKE) * 0.5;
+
+    assert!(
+        cx - half_outer >= inner.x,
+        "avatar ring left edge ({}) must not extend past inner clip left ({})",
+        cx - half_outer,
+        inner.x
+    );
+    assert!(
+        cy - half_outer >= inner.y,
+        "avatar ring top edge ({}) must not extend past inner clip top ({})",
+        cy - half_outer,
+        inner.y
+    );
+    assert!(
+        cy + half_outer <= header.y + header.h,
+        "avatar ring bottom edge ({}) must fit inside the header row ({})",
+        cy + half_outer,
+        header.y + header.h
+    );
+}
+
+#[test]
 fn a_press_outside_the_cards_dismisses_and_inside_does_not() {
     let mut panel = ControlCenter::presented_for_test();
     resolved(&mut panel);
@@ -819,7 +1065,7 @@ fn a_press_outside_the_cards_dismisses_and_inside_does_not() {
         &mut panel,
         &mut ui,
         (
-            card.x + layout::CARD_PAD + AVATAR_SIZE + 30.0,
+            card.x + layout::CARD_PAD + AVATAR_SLOT + 30.0,
             card.y + 30.0,
         ),
         &mut out,
@@ -832,10 +1078,10 @@ fn a_press_outside_the_cards_dismisses_and_inside_does_not() {
 #[test]
 fn clear_all_dismisses_every_notification_in_order() {
     let mut panel = ControlCenter::presented_for_test();
-    panel.present(Sheet::Notifications, false, &mut ChromeEvents::default());
+    panel.present(Sheet::Echo, false, &mut ChromeEvents::default());
     push_notifications(&panel, 3);
     let sheet = resolved(&mut panel);
-    let ids: Vec<u64> = panel.center.snapshot().iter().map(|n| n.id).collect();
+    let ids: Vec<u64> = panel.echo.snapshot().iter().map(|n| n.id).collect();
     let card = sheet.card;
     let header_y = card.y;
     let button = (
@@ -854,7 +1100,7 @@ fn stacked_history_reaches_the_oldest_message_and_dismisses_only_that_message() 
     let mut panel = ControlCenter::presented_for_test();
     push_notifications(&panel, 12);
     let mut out = ChromeEvents::default();
-    panel.present(Sheet::Notifications, false, &mut out);
+    panel.present(Sheet::Echo, false, &mut out);
     let card = resolved(&mut panel).card;
     let mut ui = optics_ui::Ui::headless().unwrap();
     let mut input = Input::new(DISPLAY, 0.016);
@@ -871,9 +1117,9 @@ fn stacked_history_reaches_the_oldest_message_and_dismisses_only_that_message() 
         &Localizer::default(),
         &mut out,
     );
-    assert_eq!(panel.center.scroll, 7.0);
+    assert_eq!(panel.echo.scroll, 7.0);
     panel.key_char(&key(tessera_primitives::input::XKB_KEY_Up), &mut out);
-    assert_eq!(panel.center.scroll, 6.0);
+    assert_eq!(panel.echo.scroll, 6.0);
     panel.key_char(&key(tessera_primitives::input::XKB_KEY_Down), &mut out);
     let y = card.y
         + LIST_HEADER_H
@@ -882,18 +1128,18 @@ fn stacked_history_reaches_the_oldest_message_and_dismisses_only_that_message() 
         + notification::HEIGHT * 0.5;
     click(&mut panel, &mut ui, (card.x + card.w - 28.0, y), &mut out);
     assert_eq!(out.dismissed_notifications, [0]);
-    panel.center.queue.lock().unwrap().dismiss(0);
+    panel.echo.queue.lock().unwrap().dismiss(0);
     click(&mut panel, &mut ui, (card.x + 80.0, y), &mut out);
-    assert_eq!(panel.center.scroll, 6.0);
+    assert_eq!(panel.echo.scroll, 6.0);
     assert_eq!(out.dismissed_notifications, [0]);
     panel.close(&mut out);
-    panel.present(Sheet::Notifications, false, &mut out);
-    assert_eq!(panel.center.scroll, 0.0);
+    panel.present(Sheet::Echo, false, &mut out);
+    assert_eq!(panel.echo.scroll, 0.0);
 }
 
 #[test]
 fn app_labels_read_like_names() {
-    use crate::components::notifications::card::app_label;
+    use crate::components::echo::card::app_label;
     assert_eq!(app_label("org.gnome.Nautilus.desktop"), "Nautilus");
     assert_eq!(app_label("firefox"), "firefox");
     assert_eq!(app_label("org.example."), "org.example.");
@@ -1377,15 +1623,13 @@ fn the_sound_fader_offers_the_output_page_only_when_there_is_a_choice() {
         output("bluez_output.AA.1", false),
     ])));
 
-    // A single output still earns the disclosure when there is a microphone to
-    // mute or a capture device to choose (ADR-0216): the page is the only way
-    // into the capture controls, so hiding it would make them unreachable.
+    // Capture controls have their own entry point.
     let microphone_only = SystemStatus {
         audio_outputs: vec![output("alsa_output.speaker", true)],
         microphone_volume: Some(70),
         ..SystemStatus::default()
     };
-    assert!(ControlCenter::audio_output_disclosure_visible(
+    assert!(!ControlCenter::audio_output_disclosure_visible(
         &microphone_only
     ));
     // No server at all still hides it: there is nothing behind the chevron.
@@ -1442,32 +1686,88 @@ fn the_sound_fader_offers_the_output_page_only_when_there_is_a_choice() {
     );
 }
 
-#[test]
-fn the_sound_page_paints_in_every_capture_and_inventory_state() {
-    // A real frame, not a pure function: the page has a header, a conditional
-    // capture banner, a microphone fader, and two conditional lists, and the
-    // states below are exactly the ones whose layout could overlap or panic —
-    // an empty inventory with a live capture (banner above an empty body), a
-    // single microphone (no input list), and a muted-but-capturing device
-    // (both facts at once) (ADR-0216).
-    let output = |name: &str, is_default: bool| tessera_desktop::system::AudioOutput {
+fn test_output(name: &str, is_default: bool) -> tessera_desktop::system::AudioOutput {
+    tessera_desktop::system::AudioOutput {
         name: name.into(),
         description: name.into(),
         kind: tessera_desktop::system::AudioOutputKind::Speaker,
         is_default,
-    };
-    let input = |name: &str, is_default: bool| tessera_desktop::system::AudioInput {
+    }
+}
+
+fn test_input(name: &str, is_default: bool) -> tessera_desktop::system::AudioInput {
+    tessera_desktop::system::AudioInput {
         name: name.into(),
         description: name.into(),
         kind: tessera_desktop::system::AudioInputKind::BuiltIn,
         is_default,
-    };
+    }
+}
 
+#[test]
+fn each_audio_disclosure_depends_only_on_its_own_inventory() {
+    for (outputs, inputs) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+        let mut panel = ControlCenter::presented_for_test();
+        panel.status.volume = Some(65);
+        panel.status.microphone_volume = Some(80);
+        panel.status.audio_outputs = vec![
+            test_output("Speaker", true),
+            test_output("Headphones", false),
+        ];
+        panel.status.audio_outputs.truncate(outputs);
+        panel.status.audio_inputs =
+            vec![test_input("Built-in", true), test_input("Headset", false)];
+        panel.status.audio_inputs.truncate(inputs);
+        let mut ui = optics_ui::Ui::headless().unwrap();
+        let (windows, ws) = no_windows();
+        let i18n = Localizer::default();
+        render_headless(
+            &mut ui,
+            &mut panel,
+            &Input::new(DISPLAY, 0.016),
+            &windows,
+            &ws,
+            &i18n,
+            &mut ChromeEvents::default(),
+        );
+        let snap = ui.snapshot().unwrap();
+        let nodes = snap.accessibility_nodes();
+        for (message, count) in [(Message::Output, outputs), (Message::Inputs, inputs)] {
+            assert_eq!(
+                nodes
+                    .iter()
+                    .any(|node| node.role == optics_ui::A11yRole::Button
+                        && node.name.as_deref() == Some(i18n.text(message))),
+                count > 1
+            );
+        }
+        let sliders: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.role == optics_ui::A11yRole::Slider)
+            .collect();
+        assert_eq!(sliders[0].bounds.w, sliders[1].bounds.w);
+    }
+}
+
+#[test]
+fn audio_pages_isolate_controls_and_measure_only_their_own_devices() {
+    let output = test_output;
+    let input = test_input;
     let states = [
         // No sound server, but something is somehow capturing: the banner must
         // still paint above an empty body.
         SystemStatus {
             microphone_active: true,
+            ..SystemStatus::default()
+        },
+        SystemStatus {
+            audio_outputs: vec![output("Speaker", true), output("Headphones", false)],
+            audio_inputs: vec![
+                input("Built-in Microphone", true),
+                input("Headset Microphone", false),
+            ],
+            volume: Some(65),
+            microphone_volume: Some(80),
             ..SystemStatus::default()
         },
         // The ordinary live case: two outputs, two inputs, capture in progress.
@@ -1478,8 +1778,7 @@ fn the_sound_page_paints_in_every_capture_and_inventory_state() {
             microphone_active: true,
             ..SystemStatus::default()
         },
-        // One input: the fader names it and the list is omitted, because a
-        // one-row picker cannot change anything.
+        // A device can disappear while the picker is open.
         SystemStatus {
             audio_outputs: vec![output("alsa_output.speaker", true)],
             audio_inputs: vec![input("alsa_input.builtin", true)],
@@ -1501,138 +1800,189 @@ fn the_sound_page_paints_in_every_capture_and_inventory_state() {
     let mut ui = optics_ui::Ui::headless().unwrap();
 
     for state in states {
-        let mut panel = ControlCenter::without_sources();
-        panel.open = true;
-        panel.reveal.snap_to(1.0);
-        panel.page = Page::Sound;
-        panel.status = state.clone();
-        let mut out = ChromeEvents::default();
-        render_headless(
-            &mut ui,
-            &mut panel,
-            &input_state,
-            &windows,
-            &workspaces,
-            &i18n,
-            &mut out,
-        );
-        // Nothing on this page is a system action it can raise unprompted; a
-        // rendered frame must not dispatch merely because the page is open.
-        assert!(
-            out.system_actions.is_empty(),
-            "opening the Sound page dispatched {:?} for {state:?}",
-            out.system_actions
-        );
+        for page in [Page::Sound, Page::Microphone] {
+            let mut panel = ControlCenter::without_sources();
+            panel.open = true;
+            panel.reveal.snap_to(1.0);
+            panel.page = page;
+            panel.status = state.clone();
+            let mut out = ChromeEvents::default();
+            render_headless(
+                &mut ui,
+                &mut panel,
+                &input_state,
+                &windows,
+                &workspaces,
+                &i18n,
+                &mut out,
+            );
+            let snap = ui.snapshot().unwrap();
+            let nodes = snap.accessibility_nodes();
+            assert!(
+                nodes
+                    .iter()
+                    .all(|n| n.role != optics_ui::A11yRole::ScrollArea)
+            );
+            let input = page == Page::Microphone;
+            let level = if input {
+                state.microphone_volume
+            } else {
+                state.volume
+            };
+            let sliders: Vec<_> = nodes
+                .iter()
+                .filter(|n| n.role == optics_ui::A11yRole::Slider)
+                .collect();
+            assert_eq!(sliders.len(), usize::from(level.is_some()));
+            if let Some(slider) = sliders.first() {
+                assert_eq!(
+                    slider.name.as_deref(),
+                    Some(if input { "Microphone" } else { "Sound" })
+                );
+            }
+            let devices = state
+                .audio_outputs
+                .iter()
+                .map(|d| (false, &d.description))
+                .chain(state.audio_inputs.iter().map(|d| (true, &d.description)));
+            let mut bottom = None;
+            for (capture, description) in devices {
+                let row = nodes
+                    .iter()
+                    .find(|n| n.name.as_deref() == Some(description));
+                assert_eq!(row.is_some(), capture == input, "{page:?} {description}");
+                if let Some(row) = row {
+                    bottom = Some(row.bounds.y + row.bounds.h);
+                    assert!(
+                        (row.bounds.w - (panel.sheet.card.w - 2.0 * layout::CARD_PAD)).abs() < 0.5
+                    );
+                }
+            }
+            if let Some(bottom) = bottom {
+                let card = panel.sheet.card;
+                assert!((card.y + card.h - bottom - layout::CARD_PAD).abs() < 0.5);
+            }
+            assert!(out.system_actions.is_empty());
+        }
     }
 }
 
 #[test]
-fn sound_page_places_output_fader_and_devices_before_microphone() {
-    let mut panel = ControlCenter::presented_for_test();
-    panel.page = Page::Sound;
-    panel.status.volume = Some(65);
-    panel.status.microphone_volume = Some(26);
-    panel.status.audio_outputs = vec![tessera_desktop::system::AudioOutput {
-        name: "bluez_output.edifier".into(),
-        description: "EDIFIER W830NB".into(),
-        kind: tessera_desktop::system::AudioOutputKind::Bluetooth,
-        is_default: true,
-    }];
-    panel.status.audio_inputs = vec![tessera_desktop::system::AudioInput {
-        name: "alsa_input.mic".into(),
-        description: "Digital Microphone".into(),
-        kind: tessera_desktop::system::AudioInputKind::BuiltIn,
-        is_default: true,
-    }];
+fn wifi_detail_rows_preserve_right_padding_and_scroll_gutter() {
+    let make_net = |i: usize| tessera_desktop::system::WifiNetwork {
+        ssid: if i == 0 {
+            "OfficeWiFi".into()
+        } else {
+            format!("Network-{i}")
+        },
+        signal_bars: 4,
+        security: tessera_desktop::system::WifiSecurity::WpaPsk,
+        is_connected: i == 0,
+        is_saved: i <= 1,
+        auto_connect: i == 0,
+        frequency_mhz: Some(5180),
+    };
 
     let mut ui = optics_ui::Ui::headless().unwrap();
     let mut out = ChromeEvents::default();
     let i18n = Localizer::default();
     let input = Input::new(DISPLAY, 0.016);
     let (windows, ws) = no_windows();
-    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
 
-    let snap = ui.snapshot().unwrap();
-    let nodes = snap.accessibility_nodes();
-    let sound_y = nodes
-        .iter()
-        .find(|n| n.role == optics_ui::A11yRole::Slider && n.name.as_deref() == Some("Sound"))
-        .expect("output volume slider rendered on Sound page")
-        .bounds
-        .y;
-    let output_y = nodes
-        .iter()
-        .find(|n| n.name.as_deref() == Some("EDIFIER W830NB"))
-        .expect("output device rendered on Sound page")
-        .bounds
-        .y;
-    let mic_y = nodes
-        .iter()
-        .find(|n| n.role == optics_ui::A11yRole::Slider && n.name.as_deref() == Some("Microphone"))
-        .expect("microphone slider rendered on Sound page")
-        .bounds
-        .y;
-    assert!(
-        sound_y < output_y && output_y < mic_y,
-        "expected output fader ({sound_y}) < output list ({output_y}) < microphone fader ({mic_y})"
-    );
-    let scroll = nodes
-        .iter()
-        .find(|n| n.role == optics_ui::A11yRole::ScrollArea)
-        .expect("Sound scroll area present")
-        .bounds;
-    let output_row = nodes
-        .iter()
-        .find(|n| n.name.as_deref() == Some("EDIFIER W830NB"))
-        .unwrap()
-        .bounds;
-    assert!(
-        output_row.x + output_row.w <= scroll.x + scroll.w - SCROLL_GUTTER + 0.5,
-        "output row must leave the scrollbar gutter clear: row_right={}, scroll_right={}",
-        output_row.x + output_row.w,
-        scroll.x + scroll.w
-    );
-}
-
-#[test]
-fn wifi_detail_rows_preserve_right_padding_and_scroll_gutter() {
+    // Unscrolled case: 2 networks fit easily, so the sheet auto-collapses
+    // with no scrollbar and rows span the full inner card width.
     let mut panel = ControlCenter::presented_for_test();
     panel.page = Page::Wifi;
     panel.status.wifi_enabled = Some(true);
     panel.status.wifi_ssid = Some("OfficeWiFi".into());
-    panel.status.wifi_networks = vec![tessera_desktop::system::WifiNetwork {
-        ssid: "OfficeWiFi".into(),
-        signal_bars: 4,
-        security: tessera_desktop::system::WifiSecurity::WpaPsk,
-        is_connected: true,
-        is_saved: true,
-        auto_connect: true,
-        frequency_mhz: Some(5180),
-    }];
-
-    let mut ui = optics_ui::Ui::headless().unwrap();
-    let mut out = ChromeEvents::default();
-    let i18n = Localizer::default();
-    let input = Input::new(DISPLAY, 0.016);
-    let (windows, ws) = no_windows();
+    panel.status.wifi_networks = vec![make_net(0), make_net(1)];
     render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+
+    let snap = ui.snapshot().unwrap();
+    let nodes = snap.accessibility_nodes();
+    assert!(
+        nodes
+            .iter()
+            .all(|n| n.role != optics_ui::A11yRole::ScrollArea),
+        "fitting Wi-Fi list should not mount a scrollbar"
+    );
+    let row = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("OfficeWiFi"))
+        .expect("Wi-Fi network row present")
+        .bounds;
+    let saved_row = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Network-1"))
+        .expect("saved Wi-Fi network row present")
+        .bounds;
+    let more_btns: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.name.as_deref() == Some("Network options"))
+        .collect();
+    assert_eq!(
+        more_btns.len(),
+        1,
+        "only saved-but-disconnected rows render a disclosure button"
+    );
+    let more_btn = more_btns[0].bounds;
+    assert!(
+        (row.w - (panel.sheet.card.w - 2.0 * layout::CARD_PAD)).abs() < 0.5,
+        "unscrolled Wi-Fi row spans full inner width: row_w={}, card_w={}",
+        row.w,
+        panel.sheet.card.w
+    );
+    assert!(
+        more_btn.x + more_btn.w <= saved_row.x + saved_row.w - 14.0 + 0.5,
+        "trailing Wi-Fi controls must stay inside the 14px right padding: btn_right={}, row_right={}",
+        more_btn.x + more_btn.w,
+        saved_row.x + saved_row.w
+    );
+    assert!(
+        (panel.sheet.card.y + panel.sheet.card.h - (saved_row.y + saved_row.h) - layout::CARD_PAD)
+            .abs()
+            < 0.5,
+        "Wi-Fi sheet collapses tightly to the last row + CARD_PAD"
+    );
+
+    // Overflowing case: 24 networks exceed the viewport, so the scroll area
+    // mounts and rows leave SCROLL_GUTTER clear for the scrollbar.
+    let mut overflowing = ControlCenter::presented_for_test();
+    overflowing.page = Page::Wifi;
+    overflowing.status.wifi_enabled = Some(true);
+    overflowing.status.wifi_ssid = Some("OfficeWiFi".into());
+    overflowing.status.wifi_networks = (0..24).map(make_net).collect();
+    render_headless(
+        &mut ui,
+        &mut overflowing,
+        &input,
+        &windows,
+        &ws,
+        &i18n,
+        &mut out,
+    );
 
     let snap = ui.snapshot().unwrap();
     let nodes = snap.accessibility_nodes();
     let scroll = nodes
         .iter()
         .find(|n| n.role == optics_ui::A11yRole::ScrollArea)
-        .expect("Wi-Fi scroll area present")
+        .expect("overflowing Wi-Fi scroll area present")
         .bounds;
     let row = nodes
         .iter()
         .find(|n| n.name.as_deref() == Some("OfficeWiFi"))
         .expect("Wi-Fi network row present")
         .bounds;
+    let saved_row = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Network-1"))
+        .expect("saved Wi-Fi network row present")
+        .bounds;
     let more_btn = nodes
         .iter()
         .find(|n| n.name.as_deref() == Some("Network options"))
-        .expect("Wi-Fi disclosure button present")
+        .expect("Wi-Fi disclosure button present on saved row")
         .bounds;
     assert!(
         row.x + row.w <= scroll.x + scroll.w - SCROLL_GUTTER + 0.5,
@@ -1641,11 +1991,529 @@ fn wifi_detail_rows_preserve_right_padding_and_scroll_gutter() {
         scroll.x + scroll.w
     );
     assert!(
-        more_btn.x + more_btn.w <= row.x + row.w - 14.0 + 0.5,
+        more_btn.x + more_btn.w <= saved_row.x + saved_row.w - 14.0 + 0.5,
         "trailing Wi-Fi controls must stay inside the 14px right padding: btn_right={}, row_right={}",
         more_btn.x + more_btn.w,
-        row.x + row.w
+        saved_row.x + saved_row.w
     );
+}
+
+#[test]
+fn wifi_connected_row_dismisses_passphrase_and_saved_row_keeps_disclosure_separate() {
+    use tessera_desktop::system::{WifiLinkState, WifiNetwork, WifiSecurity};
+
+    let mut panel = ControlCenter::presented_for_test();
+    panel.page = Page::Wifi;
+    panel.status.wifi_enabled = Some(true);
+    panel.status.wifi_state = WifiLinkState::Connected;
+    panel.status.wifi_ssid = Some("Home-5G".into());
+    panel.status.wifi_networks = vec![
+        WifiNetwork {
+            ssid: "Home-5G".into(),
+            signal_bars: 4,
+            security: WifiSecurity::WpaPsk,
+            is_connected: true,
+            is_saved: true,
+            auto_connect: true,
+            frequency_mhz: Some(5180),
+        },
+        WifiNetwork {
+            ssid: "Office-5G".into(),
+            signal_bars: 3,
+            security: WifiSecurity::WpaPsk,
+            is_connected: false,
+            is_saved: true,
+            auto_connect: false,
+            frequency_mhz: Some(5745),
+        },
+        WifiNetwork {
+            ssid: "Cafe-Locked".into(),
+            signal_bars: 2,
+            security: WifiSecurity::WpaPsk,
+            is_connected: false,
+            is_saved: false,
+            auto_connect: false,
+            frequency_mhz: Some(2437),
+        },
+    ];
+    panel.open_wifi_passphrase("Cafe-Locked".into());
+    panel.wifi_input_field.set_text("secret");
+
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    let i18n = Localizer::default();
+    let input = Input::new(DISPLAY, 0.016);
+    let (windows, ws) = no_windows();
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+
+    let snap = ui.snapshot().unwrap();
+    let nodes = snap.accessibility_nodes();
+    let connected_row = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Home-5G"))
+        .expect("connected row present")
+        .bounds;
+
+    // Clicking the connected row expands its action drawer and dismisses any
+    // open passphrase prompt so it cannot keep capturing keyboard input.
+    click(&mut panel, &mut ui, centre(connected_row), &mut out);
+    assert_eq!(panel.wifi_expanded_ssid.as_deref(), Some("Home-5G"));
+    assert_eq!(panel.wifi_input_ssid, None);
+    assert!(panel.wifi_input_field.is_empty());
+    assert!(out.system_actions.is_empty());
+
+    // Re-render to pick up shifted bounds after the connected drawer opened,
+    // then click the saved (disconnected) row's disclosure button.
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    let snap = ui.snapshot().unwrap();
+    let nodes = snap.accessibility_nodes();
+    let more_btn = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Network options"))
+        .expect("saved row keeps its disclosure button")
+        .bounds;
+    click(&mut panel, &mut ui, centre(more_btn), &mut out);
+    assert_eq!(panel.wifi_expanded_ssid.as_deref(), Some("Office-5G"));
+    assert!(
+        out.system_actions.is_empty(),
+        "disclosure button opens options without connecting"
+    );
+
+    // Clicking the saved row body connects and closes the drawer.
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    let snap = ui.snapshot().unwrap();
+    let saved_row = snap
+        .accessibility_nodes()
+        .into_iter()
+        .find(|n| n.name.as_deref() == Some("Office-5G"))
+        .expect("saved row present")
+        .bounds;
+    click(
+        &mut panel,
+        &mut ui,
+        (saved_row.x + 60.0, saved_row.y + saved_row.h * 0.5),
+        &mut out,
+    );
+    assert_eq!(panel.wifi_expanded_ssid, None);
+    assert_eq!(
+        out.system_actions,
+        vec![SystemAction::ConnectWifi {
+            ssid: "Office-5G".into(),
+            passphrase: None,
+        }]
+    );
+}
+
+#[test]
+fn bluetooth_paired_row_keeps_disclosure_separate_from_connect() {
+    use tessera_desktop::system::{BluetoothDevice, BluetoothKind, BluetoothLinkState};
+
+    let mut panel = ControlCenter::presented_for_test();
+    panel.page = Page::Bluetooth;
+    panel.status.bluetooth_enabled = Some(true);
+    panel.status.bluetooth_state = BluetoothLinkState::Idle;
+    panel.status.bluetooth_devices = vec![
+        BluetoothDevice {
+            address: "AA:BB:CC:DD:EE:01".into(),
+            name: "Sony WH-1000XM5".into(),
+            connected: true,
+            paired: true,
+            trusted: true,
+            kind: BluetoothKind::Audio,
+        },
+        BluetoothDevice {
+            address: "AA:BB:CC:DD:EE:02".into(),
+            name: "MX Master 3S".into(),
+            connected: false,
+            paired: true,
+            trusted: true,
+            kind: BluetoothKind::Input,
+        },
+    ];
+
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    let i18n = Localizer::default();
+    let input = Input::new(DISPLAY, 0.016);
+    let (windows, ws) = no_windows();
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+
+    let snap = ui.snapshot().unwrap();
+    let nodes = snap.accessibility_nodes();
+    let more_btns: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.name.as_deref() == Some("Device options"))
+        .collect();
+    assert_eq!(
+        more_btns.len(),
+        1,
+        "only paired-but-disconnected Bluetooth rows render a disclosure button"
+    );
+    let more_btn = more_btns[0].bounds;
+
+    // Clicking the disclosure button opens options without connecting.
+    click(&mut panel, &mut ui, centre(more_btn), &mut out);
+    assert_eq!(
+        panel.bluetooth_expanded_address.as_deref(),
+        Some("AA:BB:CC:DD:EE:02")
+    );
+    assert!(out.system_actions.is_empty());
+
+    // Clicking the paired row body connects and closes the drawer.
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    let snap = ui.snapshot().unwrap();
+    let paired_row = snap
+        .accessibility_nodes()
+        .into_iter()
+        .find(|n| n.name.as_deref() == Some("MX Master 3S"))
+        .expect("paired row present")
+        .bounds;
+    click(
+        &mut panel,
+        &mut ui,
+        (paired_row.x + 60.0, paired_row.y + paired_row.h * 0.5),
+        &mut out,
+    );
+    assert_eq!(panel.bluetooth_expanded_address, None);
+    assert_eq!(
+        out.system_actions,
+        vec![SystemAction::ConnectBluetooth {
+            address: "AA:BB:CC:DD:EE:02".into(),
+        }]
+    );
+}
+
+#[test]
+fn detail_pages_auto_collapse_to_content_without_dead_space() {
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    let i18n = Localizer::default();
+    let input = Input::new(DISPLAY, 0.016);
+    let (windows, ws) = no_windows();
+
+    // Bluetooth with 3 devices (one per section) must hug its last row tightly.
+    let mut bt = ControlCenter::presented_for_test();
+    bt.page = Page::Bluetooth;
+    bt.status.bluetooth_enabled = Some(true);
+    bt.status.bluetooth_devices = vec![
+        tessera_desktop::system::BluetoothDevice {
+            address: "AA:BB:CC:00:00:01".into(),
+            name: "Sony WH-1000XM5".into(),
+            connected: true,
+            paired: true,
+            kind: tessera_desktop::system::BluetoothKind::Audio,
+            trusted: false,
+        },
+        tessera_desktop::system::BluetoothDevice {
+            address: "AA:BB:CC:00:00:02".into(),
+            name: "Keychron K3".into(),
+            connected: false,
+            paired: true,
+            kind: tessera_desktop::system::BluetoothKind::Input,
+            trusted: false,
+        },
+        tessera_desktop::system::BluetoothDevice {
+            address: "AA:BB:CC:00:00:03".into(),
+            name: "Pixel Buds".into(),
+            connected: false,
+            paired: false,
+            kind: tessera_desktop::system::BluetoothKind::Audio,
+            trusted: false,
+        },
+    ];
+    render_headless(&mut ui, &mut bt, &input, &windows, &ws, &i18n, &mut out);
+    let snap = ui.snapshot().unwrap();
+    let nodes = snap.accessibility_nodes();
+    assert!(
+        nodes
+            .iter()
+            .all(|n| n.role != optics_ui::A11yRole::ScrollArea),
+        "fitting Bluetooth list should not mount a scrollbar"
+    );
+    let last_row = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Pixel Buds"))
+        .expect("last Bluetooth device rendered")
+        .bounds;
+    assert!(
+        (bt.sheet.card.y + bt.sheet.card.h - (last_row.y + last_row.h) - layout::CARD_PAD).abs()
+            < 0.5,
+        "Bluetooth sheet must collapse tightly to last row: card_bottom={}, row_bottom={}",
+        bt.sheet.card.y + bt.sheet.card.h,
+        last_row.y + last_row.h
+    );
+    assert!(
+        bt.sheet.card.h < 400.0,
+        "Bluetooth sheet with 3 items must not keep a 520px cavern: {}",
+        bt.sheet.card.h
+    );
+
+    // Profiles page with 3 power profiles collapses tightly to the last pill.
+    let mut prof = ControlCenter::presented_for_test();
+    prof.page = Page::Profiles;
+    prof.status.power_profile.name = "balanced".into();
+    prof.status.power_profile.available = vec![
+        "power-saver".into(),
+        "balanced".into(),
+        "performance".into(),
+    ];
+    render_headless(&mut ui, &mut prof, &input, &windows, &ws, &i18n, &mut out);
+    let snap = ui.snapshot().unwrap();
+    let last_pill = snap
+        .accessibility_nodes()
+        .into_iter()
+        .find(|n| n.name.as_deref() == Some("performance"))
+        .expect("last profile pill rendered")
+        .bounds;
+    assert!(
+        (prof.sheet.card.y + prof.sheet.card.h - (last_pill.y + last_pill.h) - layout::CARD_PAD)
+            .abs()
+            < 0.5,
+        "Profiles sheet must collapse tightly to last pill"
+    );
+    assert!(prof.sheet.card.h < 220.0);
+}
+
+#[test]
+fn sheet_height_animates_smoothly_on_page_switch_and_retires_shrunk_footprint() {
+    let mut panel = ControlCenter::without_sources();
+    panel.status.volume = Some(50);
+    panel.status.brightness = Some(70);
+    panel.status.bluetooth_enabled = Some(false);
+    panel.open = true;
+    panel.reveal.snap_to(1.0);
+
+    // First resolve snaps to Main page height (no grow-from-zero on open).
+    let main_h = panel.resolve_sheet(DISPLAY).card.h;
+    assert!(panel.height_settled());
+
+    // Switching to an empty Bluetooth page shrinks the target height and
+    // transitions smoothly via the critically damped spring (no 1-frame snap,
+    // no overshoot).
+    let mut out = ChromeEvents::default();
+    panel.show_page(Page::Bluetooth, &mut out);
+    let target_h = panel.target_height;
+    assert!(
+        target_h < main_h - 40.0,
+        "expected shrink: main={main_h}, target={target_h}"
+    );
+    assert!(panel.anim_pending());
+
+    panel.advance(0.016);
+    let mid_h = panel.resolve_sheet(DISPLAY).card.h;
+    assert!(
+        mid_h < main_h && mid_h > target_h,
+        "height must ease gradually instead of snapping: main={main_h}, mid={mid_h}, target={target_h}"
+    );
+    assert!(
+        panel.retired_sheet.is_some(),
+        "shrinking must retire the vacated pixels for swapchain repair"
+    );
+
+    let mut min_seen = mid_h;
+    for _ in 0..120 {
+        panel.advance(0.016);
+        let h = panel.resolve_sheet(DISPLAY).card.h;
+        min_seen = min_seen.min(h);
+    }
+    assert!(
+        min_seen >= target_h - 0.5,
+        "critically damped height spring must not overshoot: min_seen={min_seen}, target={target_h}"
+    );
+    assert!((panel.sheet.card.h - target_h).abs() < 0.5);
+    assert!(panel.height_settled());
+    assert!(!panel.anim_pending());
+
+    // Reduced motion resolves height changes in a single frame.
+    panel.set_reduced_motion(true);
+    panel.show_page(Page::Main, &mut out);
+    assert_eq!(panel.resolve_sheet(DISPLAY).card.h, main_h);
+    assert!(panel.height_settled());
+}
+
+#[test]
+fn closing_from_a_detail_page_holds_height_steady_while_exiting() {
+    let mut panel = ControlCenter::without_sources();
+    panel.status.volume = Some(50);
+    panel.status.brightness = Some(70);
+    panel.status.bluetooth_enabled = Some(false);
+    panel.open = true;
+    panel.reveal.snap_to(1.0);
+    panel.page = Page::Bluetooth;
+
+    let bt_h = panel.resolve_sheet(DISPLAY).card.h;
+    let mut out = ChromeEvents::default();
+    panel.close(&mut out);
+
+    // While the reveal spring slides out, the card must not jump back up to
+    // Main page height even though `close()` resets `self.page` to `Main`.
+    panel.advance(0.016);
+    assert!(panel.presented());
+    let exiting_h = panel.resolve_sheet(DISPLAY).card.h;
+    assert!(
+        (exiting_h - bt_h).abs() < 0.5,
+        "closing card height must stay steady: bt={bt_h}, exiting={exiting_h}"
+    );
+}
+
+#[test]
+fn expanding_inline_drawer_triggers_height_animation_immediately() {
+    let mut panel = ControlCenter::without_sources();
+    panel.open = true;
+    panel.reveal.snap_to(1.0);
+    panel.page = Page::Bluetooth;
+    panel.status.bluetooth_enabled = Some(true);
+    panel.status.bluetooth_devices = vec![tessera_desktop::system::BluetoothDevice {
+        address: "AA:BB:CC:00:00:01".into(),
+        name: "Sony WH-1000XM5".into(),
+        connected: true,
+        paired: true,
+        trusted: false,
+        kind: tessera_desktop::system::BluetoothKind::Audio,
+    }];
+
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    let i18n = Localizer::default();
+    let input = Input::new(DISPLAY, 0.016);
+    let (windows, ws) = no_windows();
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    let collapsed_h = panel.sheet.card.h;
+    assert!(!panel.anim_pending());
+
+    let snap = ui.snapshot().unwrap();
+    let nodes = snap.accessibility_nodes();
+    assert!(
+        nodes
+            .iter()
+            .all(|n| n.name.as_deref() != Some("Device options")),
+        "connected Bluetooth row does not render a redundant disclosure button"
+    );
+    let row = nodes
+        .into_iter()
+        .find(|n| n.name.as_deref() == Some("Sony WH-1000XM5"))
+        .expect("connected Bluetooth row present")
+        .bounds;
+
+    // Clicking the connected row opens the inline action drawer; the
+    // component must immediately schedule the next frame to animate height.
+    click(&mut panel, &mut ui, centre(row), &mut out);
+    assert_eq!(
+        panel.bluetooth_expanded_address.as_deref(),
+        Some("AA:BB:CC:00:00:01")
+    );
+    assert!(
+        panel.target_height > collapsed_h + 30.0,
+        "drawer must increase target height: collapsed={collapsed_h}, target={}",
+        panel.target_height
+    );
+    assert!(
+        panel.anim_pending(),
+        "opening an inline drawer must immediately schedule the height spring"
+    );
+}
+
+#[test]
+fn page_drill_in_and_out_animate_directionally_and_snap_with_reduced_motion() {
+    let mut panel = ControlCenter::without_sources();
+    panel.open = true;
+    panel.reveal.snap_to(1.0);
+    panel.resolve_sheet(DISPLAY);
+    assert!(panel.page_reveal_settled());
+
+    let mut out = ChromeEvents::default();
+    panel.show_page(Page::Bluetooth, &mut out);
+    assert_eq!(panel.page_slide_dir, 1.0);
+    assert_eq!(panel.page_reveal.value, 0.0);
+    assert!(panel.anim_pending());
+
+    panel.advance(0.016);
+    assert!(panel.page_reveal.value > 0.0 && panel.page_reveal.value < 1.0);
+    for _ in 0..120 {
+        panel.advance(0.016);
+    }
+    assert!(panel.page_reveal_settled());
+
+    panel.show_page(Page::Main, &mut out);
+    assert_eq!(panel.page_slide_dir, -1.0);
+    assert_eq!(panel.page_reveal.value, 0.0);
+
+    panel.set_reduced_motion(true);
+    assert!(panel.page_reveal_settled());
+    assert_eq!(panel.page_reveal.value, 1.0);
+}
+
+#[test]
+fn detail_power_switch_snaps_on_entry_and_slides_smoothly_on_toggle() {
+    let mut panel = ControlCenter::without_sources();
+    panel.open = true;
+    panel.reveal.snap_to(1.0);
+    panel.status.bluetooth_enabled = Some(true);
+
+    // Entering Bluetooth while already powered on snaps directly to 1.0.
+    let mut out = ChromeEvents::default();
+    panel.show_page(Page::Bluetooth, &mut out);
+    assert_eq!(panel.power_switch_progress(), 1.0);
+    assert!(panel.power_switch_settled());
+
+    // Turning Bluetooth off while on the page slides the thumb smoothly to 0.0.
+    let mut next_status = panel.status.clone();
+    next_status.bluetooth_enabled = Some(false);
+    panel.update(ChromeUpdate::SystemStatus(&next_status));
+    assert!(!panel.power_switch_settled());
+    assert!(panel.anim_pending());
+
+    panel.advance(0.016);
+    let mid = panel.power_switch_progress();
+    assert!(mid > 0.0 && mid < 1.0, "thumb must slide smoothly: {mid}");
+
+    for _ in 0..120 {
+        panel.advance(0.016);
+    }
+    assert_eq!(panel.power_switch_progress(), 0.0);
+    assert!(panel.power_switch_settled());
+}
+
+#[test]
+fn closing_session_strip_never_ticks_an_invisible_fade_spring() {
+    let mut panel = ControlCenter::without_sources();
+    panel.open = true;
+    panel.reveal.snap_to(1.0);
+    panel.resolve_sheet(DISPLAY);
+
+    panel.session_open = true;
+    assert!(!panel.session_reveal_settled());
+    for _ in 0..120 {
+        panel.advance(0.016);
+    }
+    assert!(panel.session_reveal_settled());
+
+    panel.session_open = false;
+    assert!(
+        panel.session_reveal_settled(),
+        "dismissing the session strip must not keep an invisible spring alive"
+    );
+    panel.advance(0.016);
+    assert_eq!(panel.session_reveal.value, 0.0);
+}
+
+#[test]
+fn bluetooth_page_scans_once_only_when_powered() {
+    for enabled in [None, Some(false), Some(true)] {
+        let mut panel = ControlCenter::presented_for_test();
+        panel.status.bluetooth_enabled = enabled;
+        let mut out = ChromeEvents::default();
+        panel.show_page(Page::Bluetooth, &mut out);
+        panel.show_page(Page::Bluetooth, &mut out);
+        if enabled == Some(true) {
+            assert!(matches!(
+                out.system_actions.as_slice(),
+                [SystemAction::ScanBluetooth]
+            ));
+        } else {
+            assert!(out.system_actions.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -2035,27 +2903,27 @@ fn the_input_region_covers_every_captured_point() {
 fn notification_shortcut_opens_switches_and_closes_independently() {
     let mut panel = ControlCenter::without_sources();
     let mut out = ChromeEvents::default();
-    panel.command(&ChromeCommand::ToggleNotifications, &mut out);
-    assert!(panel.open && panel.surface == Sheet::Notifications);
+    panel.command(&ChromeCommand::ToggleEcho, &mut out);
+    assert!(panel.open && panel.surface == Sheet::Echo);
     panel.command(&ChromeCommand::CloseControlCenter, &mut out);
-    assert!(panel.notification_center_active() && panel.open);
+    assert!(panel.echo_active() && panel.open);
     assert!(!panel.control_center_active());
     assert!(panel.animation_deadline_in().is_none());
     panel.toggle(&mut out);
     assert!(panel.open && panel.surface == Sheet::Controls);
-    panel.command(&ChromeCommand::CloseNotifications, &mut out);
+    panel.command(&ChromeCommand::CloseEcho, &mut out);
     assert!(panel.control_center_active() && panel.open);
-    assert!(!panel.notification_center_active());
+    assert!(!panel.echo_active());
     assert!(panel.animation_deadline_in().is_none());
     panel.show_page(Page::Cast, &mut out);
-    panel.command(&ChromeCommand::OpenNotifications, &mut out);
+    panel.command(&ChromeCommand::OpenEcho, &mut out);
     assert_eq!(panel.page, Page::Main);
-    assert!(!panel.cast_scanning);
+    assert!(!panel.scan_animating());
     assert_eq!(
         out.system_actions,
         [SystemAction::ScanCast, SystemAction::StopCastDiscovery]
     );
-    panel.command(&ChromeCommand::ToggleNotifications, &mut out);
+    panel.command(&ChromeCommand::ToggleEcho, &mut out);
     assert!(!panel.open);
 }
 
@@ -2066,8 +2934,8 @@ fn the_history_header_opens_controls_without_dismissing_messages() {
     let card = resolved(&mut panel).card;
     let mut ui = optics_ui::Ui::headless().unwrap();
     let mut out = ChromeEvents::default();
-    panel.command(&ChromeCommand::ToggleNotifications, &mut out);
-    assert_eq!(panel.surface, Sheet::Notifications);
+    panel.command(&ChromeCommand::ToggleEcho, &mut out);
+    assert_eq!(panel.surface, Sheet::Echo);
     let controls = (card.x + 28.0, card.y + LIST_HEADER_H * 0.5);
     click(&mut panel, &mut ui, controls, &mut out);
     assert!(panel.open && panel.surface == Sheet::Controls);
@@ -2083,11 +2951,11 @@ fn notification_history_fits_complete_cards_on_a_small_display_and_shows_latest_
     let mut panel = ControlCenter::presented_for_test();
     push_notifications(&panel, 10);
     let mut out = ChromeEvents::default();
-    panel.command(&ChromeCommand::ToggleNotifications, &mut out);
+    panel.command(&ChromeCommand::ToggleEcho, &mut out);
     let card = panel.resolve_sheet((360.0, 320.0)).card;
     assert!(card.h <= 320.0 - 2.0 * crate::component::SCREEN_CORNER_INSET);
     assert!(card.h >= LIST_HEADER_H + 2.0 * notification::HEIGHT);
-    assert_eq!(panel.center.snapshot()[0].summary, "Summary 9");
+    assert_eq!(panel.echo.snapshot()[0].summary, "Summary 9");
     panel.key_char(&escape(), &mut out);
     assert!(!panel.open);
 }
@@ -2144,7 +3012,7 @@ fn bottom_history_reverses_navigation_and_switches_to_the_controls_anchor() {
         HotZoneTarget::Notifications,
     )]);
     panel.update(ChromeUpdate::Settings(&settings));
-    panel.present(Sheet::Notifications, false, &mut ChromeEvents::default());
+    panel.present(Sheet::Echo, false, &mut ChromeEvents::default());
     push_notifications(&panel, 10);
     let sheet = panel.resolve_sheet(DISPLAY);
     assert_eq!(
@@ -2160,12 +3028,12 @@ fn bottom_history_reverses_navigation_and_switches_to_the_controls_anchor() {
         &key(tessera_primitives::input::XKB_KEY_Up),
         &mut ChromeEvents::default(),
     );
-    assert_eq!(panel.center.scroll, 1.);
+    assert_eq!(panel.echo.scroll, 1.);
     panel.key_char(
         &key(tessera_primitives::input::XKB_KEY_Down),
         &mut ChromeEvents::default(),
     );
-    assert_eq!(panel.center.scroll, 0.);
+    assert_eq!(panel.echo.scroll, 0.);
     panel.present(Sheet::Controls, false, &mut ChromeEvents::default());
     assert_eq!(panel.resolve_sheet(DISPLAY).anchor, SheetAnchor::default());
 }
@@ -2306,7 +3174,7 @@ fn uncapped_main_page_never_spawns_a_scrollbar_even_at_fractional_origins() {
 fn audio_detail_page_scrolls_when_outputs_exceed_viewport() {
     let mut panel = ControlCenter::presented_for_test();
     panel.page = Page::Sound;
-    panel.status.audio_outputs = (0..14)
+    panel.status.audio_outputs = (0..24)
         .map(|i| tessera_desktop::system::AudioOutput {
             name: format!("alsa_output.dev_{i}"),
             description: format!("Output Device {i}"),
@@ -2354,4 +3222,144 @@ fn audio_detail_page_scrolls_when_outputs_exceed_viewport() {
         first_y2 < first_y1,
         "overflowing audio detail list must scroll: before={first_y1}, after={first_y2}"
     );
+}
+
+#[test]
+fn inline_actions_change_ink_keep_focus_and_restore_the_parent_theme() {
+    use optics_ui::{MouseButton, Ui, key};
+    // Guard the plateless inline-action aesthetic: hover and press must never
+    // reintroduce a circular/pill background wash behind inline icon buttons.
+    let expected_inline = optics_ui::Style::new()
+        .with_bg_hover(Color::TRANSPARENT)
+        .with_bg_pressed(Color::TRANSPARENT);
+    assert_eq!(
+        format!("{:?}", inline_style()),
+        format!("{expected_inline:?}")
+    );
+    for hud in [ControlCenterColors::dark(), ControlCenterColors::light()] {
+        let mut ui = Ui::headless().unwrap();
+        ui.set_reduced_motion(true);
+        let mut draw = |input: &Input| {
+            let result = ui.frame(input, |f| {
+                let base = themes::hud(&hud);
+                f.set_theme(base);
+                f.push_style(themes::control_center_feedback(&hud));
+                let mut ink = Color::TRANSPARENT;
+                let response = inline_action(
+                    f,
+                    "test-expand",
+                    "Expand",
+                    LayoutOpts {
+                        width: 32.0,
+                        height: 32.0,
+                        ..Default::default()
+                    },
+                    hud.text_muted,
+                    hud.text,
+                    |f| {
+                        ink = f.theme().fg();
+                        f.icon(optics_ui::Icon::ChevronRight, 16.0);
+                    },
+                );
+                assert_eq!(f.theme().fg(), base.fg());
+                f.pop_style();
+                (response, ink)
+            });
+            let snap = ui.snapshot().unwrap();
+            ui.activate(&snap).unwrap();
+            result
+        };
+        let mut input = Input::new((120.0, 120.0), 0.016);
+        input.set_cursor(90.0, 90.0);
+        draw(&input);
+        let (rest, ink) = draw(&input);
+        assert_eq!(ink, hud.text_muted);
+        input.set_cursor(rest.rect.x + 2.0, rest.rect.y + 2.0);
+        let (hover, ink) = draw(&input);
+        assert!(hover.hovered);
+        assert_eq!(ink, hud.text);
+        input.set_mouse_down(MouseButton::Left, true);
+        input.set_mouse_pressed(MouseButton::Left, true);
+        let (_, pressed) = draw(&input);
+        assert!(pressed.a() < ink.a());
+        input.set_mouse_down(MouseButton::Left, false);
+        input.set_mouse_pressed(MouseButton::Left, false);
+        input.set_mouse_released(MouseButton::Left, true);
+        assert!(draw(&input).0.clicked);
+        let mut keyboard = Input::new((120.0, 120.0), 0.016);
+        keyboard.set_cursor(90.0, 90.0);
+        draw(&keyboard);
+        keyboard.push_key(key::TAB, true, false);
+        // Optics resolves traversal at the end of the input frame.
+        draw(&keyboard);
+        keyboard = Input::new((120.0, 120.0), 0.016);
+        keyboard.set_cursor(90.0, 90.0);
+        let (focus, ink) = draw(&keyboard);
+        assert!(focus.focus_visible);
+        assert_eq!(ink, hud.text);
+    }
+}
+
+#[test]
+fn quick_toggle_tiles_keep_still_surface_on_hover_and_preserve_press_and_focus() {
+    use optics_ui::{MouseButton, Ui, key};
+    // Guard the still-surface tile aesthetic: quick-toggle tiles suppress
+    // `bg_hover` so their tonal block never flashes on hover, while leaving
+    // `bg_pressed` unset so inherited press feedback stays intact.
+    let expected_tile = optics_ui::Style::new().with_bg_hover(Color::TRANSPARENT);
+    assert_eq!(
+        format!("{:?}", tile_still_style()),
+        format!("{expected_tile:?}")
+    );
+    for hud in [ControlCenterColors::dark(), ControlCenterColors::light()] {
+        for active in [false, true] {
+            let mut ui = Ui::headless().unwrap();
+            ui.set_reduced_motion(true);
+            let mut draw = |input: &Input| {
+                let result = ui.frame(input, |f| {
+                    let base = themes::hud(&hud);
+                    f.set_theme(base);
+                    f.push_style(themes::control_center_feedback(&hud));
+                    let response = render_compact_quick_toggle_tile(
+                        f,
+                        "test-dnd",
+                        "Do Not Disturb",
+                        tessera_design::icons::Glyph::Moon.id(),
+                        active,
+                        (112.0, TILE_H),
+                        hud,
+                    );
+                    assert_eq!(f.theme().fg(), base.fg());
+                    f.pop_style();
+                    response
+                });
+                let snap = ui.snapshot().unwrap();
+                ui.activate(&snap).unwrap();
+                result
+            };
+            let mut input = Input::new((200.0, 120.0), 0.016);
+            input.set_cursor(180.0, 100.0);
+            draw(&input);
+            let rest = draw(&input);
+            assert!(!rest.hovered);
+            input.set_cursor(rest.rect.x + 12.0, rest.rect.y + 12.0);
+            let hover = draw(&input);
+            assert!(hover.hovered);
+            input.set_mouse_down(MouseButton::Left, true);
+            input.set_mouse_pressed(MouseButton::Left, true);
+            draw(&input);
+            input.set_mouse_down(MouseButton::Left, false);
+            input.set_mouse_pressed(MouseButton::Left, false);
+            input.set_mouse_released(MouseButton::Left, true);
+            assert!(draw(&input).clicked);
+            let mut keyboard = Input::new((200.0, 120.0), 0.016);
+            keyboard.set_cursor(180.0, 100.0);
+            draw(&keyboard);
+            keyboard.push_key(key::TAB, true, false);
+            draw(&keyboard);
+            keyboard = Input::new((200.0, 120.0), 0.016);
+            keyboard.set_cursor(180.0, 100.0);
+            assert!(draw(&keyboard).focus_visible);
+        }
+    }
 }

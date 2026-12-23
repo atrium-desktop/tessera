@@ -179,7 +179,7 @@ impl CompositorRuntime<'_> {
             && !server.show_desktop_in_effect()
             && !server.transitions_pending()
             && self.shell.vista_reveal().is_none()
-            && !self.shell.window_switcher_active()
+            && !self.shell.reel_active()
         {
             let order =
                 server.client_surface_frame_order_with(&client_sets.visible, &client_sets.occluded);
@@ -229,13 +229,13 @@ impl CompositorRuntime<'_> {
             physical_size,
         } = assessment;
         // Modal chrome states whose transitions are not otherwise signed:
-        // vista, window switcher, keyboard-grabbing chrome (launcher),
-        // screenshot selector, and modal/exclusive overlays.
+        // vista, Reel, keyboard-grabbing chrome (launcher),
+        // Aperture, and modal/exclusive overlays.
         let chrome_mode = (
             self.shell.vista_active(),
-            self.shell.window_switcher_active(),
+            self.shell.reel_active(),
             self.shell.captures_keyboard(),
-            self.shell.screenshot_active(),
+            self.shell.aperture_active(),
             self.shell.modal_or_exclusive_active(),
         );
         let ws_sig = self.server.workspace_signature();
@@ -248,7 +248,7 @@ impl CompositorRuntime<'_> {
         // the panel rate because one term never turns off.
         let first_frame = self.frame_count == 0;
         let forced = self.damage.force_full_redraw;
-        let freeze_capture = self.capture.screenshot_freeze.needs_capture();
+        let freeze_capture = self.capture.aperture_freeze.needs_capture();
         let lock_changed = session_locked != self.damage.last_session_locked;
         let software_cursor_changed = software_cursor
             && self.damage.last_presented_cursor != Some((cursor_shape, cursor_hidden));

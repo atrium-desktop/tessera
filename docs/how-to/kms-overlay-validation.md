@@ -41,7 +41,7 @@ runner exists.
   as one atomic `TEST_ONLY` request.
 - The real commit scans out Primary + Cursor + Overlay together and retires the
   overlay client buffer with the page flip.
-- Chrome, overview, switcher, capture, lock, VT switch, and hotplug correctly
+- Chrome, overview, Reel, capture, lock, VT switch, and hotplug correctly
   deactivate overlay and repaint Primary.
 - Failure falls back to composition without leaving a hole or a stale client
   buffer.
@@ -212,7 +212,7 @@ Alternative single-surface dma-buf clients such as `weston-simple-egl` or
 | Buffer updates | Play, pause, seek, and scrub the video | No flicker, stale bands, or tearing |
 | Chrome overlap | `Super+S` (Control Center) | Overlay deactivates; `plane bypass inactive; compositing` |
 | Overview | `Super+O` | Overlay deactivates; full scene repaints |
-| Window switcher | `Super+Tab` | Overlay deactivates; switcher previews remain complete |
+| Reel | `Super+Tab` | Overlay deactivates; Reel previews remain complete |
 | Screenshot | `tessera display capture /tmp/overlay-active.png` | Capture includes the overlay content; overlay temporarily deactivates |
 | Lock/unlock | `Super+L`, then unlock | No stale overlay region; unlock redraws the complete scene |
 | VT switch | `Ctrl+Alt+F2`, then back to the tessera VT | Clean resume; at most one skipped frame |
@@ -299,7 +299,7 @@ Record the following for each driver and output configuration.
       driver are recorded.
 - [ ] The complete-set `TEST_ONLY` is accepted for the candidate format.
 - [ ] Video updates show no flicker, tearing, stale bands, or holes.
-- [ ] Chrome, overview, switcher, screenshot, lock, VT switch, and hotplug all
+- [ ] Chrome, overview, Reel, screenshot, lock, VT switch, and hotplug all
       deactivate and repaint correctly.
 - [ ] Cursor motion remains smooth with no overlay/cursor artifacts.
 - [ ] Multi-output movement places the overlay on the correct CRTC or falls
@@ -353,7 +353,7 @@ grep -nE 'underlay candidate accepted|video underlay unavailable|video underlay 
 | Pause (untagged RGB) | Pause playback and trigger a fresh assessment after the idle timeout | Underlay disengages and Primary returns to opaque `XRGB` |
 | Resize or move | Drag or resize the video window | Underlay disengages during the change and re-engages only after the geometry settles; no flicker loop |
 | Fallback | A driver that refuses the hole-punched set | One `kms-rejected`/`primary-alpha-unsupported`, then stable composition; never repeated attempts |
-| Overview / switcher / capture / lock | `Super+O`, `Super+Tab`, `tessera display capture`, `Super+L` | Underlay deactivates and each scene renders the video normally |
+| Overview / Reel / capture / lock | `Super+O`, `Super+Tab`, `tessera display capture`, `Super+L` | Underlay deactivates and each scene renders the video normally |
 
 Collect `drm_info` plane state (`zpos` ranges, Primary `pixel blend mode`, and
 alpha formats) for whatever driver you test.

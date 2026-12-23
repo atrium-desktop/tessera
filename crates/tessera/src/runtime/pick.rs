@@ -71,7 +71,7 @@ pub(super) fn vista_pick_mode(
 
 impl CompositorRuntime<'_> {
     /// Apply pick controls from IPC connection threads. Frozen pixel picks
-    /// (`Region`, `Pixel`) arm the freeze snapshot and open `ScreenshotSelector`
+    /// (`Region`, `Pixel`) arm the freeze snapshot and open `Aperture`
     /// once captured. ScreenCast target picks (`Window`, `Output`, `Workspace`)
     /// open live Vista immediately with zero screen freeze.
     pub(super) fn drain_pick_controls(&mut self) {
@@ -107,7 +107,7 @@ impl CompositorRuntime<'_> {
                             self.prompts.pending_pick_open = Some(kind);
                             // Portal pixel/region pickers retain their cursor-free
                             // frozen capture contract.
-                            self.capture.screenshot_freeze.request_open(None);
+                            self.capture.aperture_freeze.request_open(None);
                         }
                     }
                 }
@@ -133,9 +133,9 @@ impl CompositorRuntime<'_> {
             let _ = pick.reply.send(Err(reason.to_owned()));
         }
         self.prompts.pending_pick_open = None;
-        if self.capture.screenshot_freeze.armed {
-            self.capture.screenshot_freeze.disarm();
-            self.shell.set_screenshot_freeze(false);
+        if self.capture.aperture_freeze.armed {
+            self.capture.aperture_freeze.disarm();
+            self.shell.set_aperture_freeze(false);
             self.damage.force_full_redraw = true;
             self.invalidate_all_surface_damage();
         }

@@ -39,7 +39,7 @@ impl Shell {
     /// Replace the host's workspace-global snapshot of live toplevels — every
     /// mapped window across all workspaces, from `server.all_windows()`. Only
     /// components with a workspace-global strip (the dock) consume it; the
-    /// vista, window switcher, and other chrome keep the visible-set
+    /// vista, Reel, and other chrome keep the visible-set
     /// [`Self::set_windows`] snapshot.
     ///
     /// Same contract as [`Self::set_windows`]. The dock's strip draws one icon
@@ -131,11 +131,7 @@ impl Shell {
     /// (ADR-0297).
     pub fn post_notification(&mut self, notification: &tessera_desktop::notify::Notification) {
         self.dirty = true;
-        if self
-            .components
-            .iter()
-            .any(|c| c.notification_center_active())
-        {
+        if self.components.iter().any(|c| c.echo_active()) {
             return;
         }
         for component in self.components.iter_mut() {
@@ -328,9 +324,9 @@ impl Shell {
         // A modal or frozen scene can own the same coordinate. Deliver a
         // cancellation in that case so a stale press cannot survive it.
         let cursor = cursor.filter(|_| {
-            !self.screenshot_freeze
+            !self.aperture_freeze
                 && !self.immersive_elsewhere
-                && !self.window_switcher_active()
+                && !self.reel_active()
                 && !self.exclusive_presentation_active()
                 && !self.components.iter().any(|c| {
                     c.modal_active() || c.vista_active() || c.pivot_active() || c.sheet_active()
@@ -445,33 +441,29 @@ impl Shell {
     }
 
     pub(super) fn dismiss_banners_in_history(&mut self) {
-        if self
-            .components
-            .iter()
-            .any(|c| c.notification_center_active())
-        {
+        if self.components.iter().any(|c| c.echo_active()) {
             for component in &mut self.components {
                 component.update(ChromeUpdate::DismissBanners);
             }
         }
     }
 
-    pub fn open_notifications(&mut self) {
-        self.present_sheet(ChromeCommand::OpenNotifications);
+    pub fn open_echo(&mut self) {
+        self.present_sheet(ChromeCommand::OpenEcho);
     }
 
-    pub fn toggle_notifications(&mut self) {
-        self.present_sheet(ChromeCommand::ToggleNotifications);
+    pub fn toggle_echo(&mut self) {
+        self.present_sheet(ChromeCommand::ToggleEcho);
     }
 
-    pub fn close_notifications(&mut self) {
-        self.broadcast_command(ChromeCommand::CloseNotifications);
+    pub fn close_echo(&mut self) {
+        self.broadcast_command(ChromeCommand::CloseEcho);
     }
 
     /// Dismiss either sheet when another modal takes over.
     pub(super) fn close_sheets(&mut self) {
         self.close_control_center();
-        self.close_notifications();
+        self.close_echo();
     }
 
     pub fn close_control_center(&mut self) {
@@ -502,7 +494,7 @@ impl Shell {
         self.present_sheet(ChromeCommand::ToggleControlCenter);
     }
 
-    /// Whether Control Center or Notifications owns the grab.
+    /// Whether Control Center or Echo owns the grab.
     pub fn sheet_active(&self) -> bool {
         self.components.iter().any(|c| c.sheet_active())
     }
@@ -513,13 +505,13 @@ impl Shell {
     }
 
     /// Open the compositor-owned Super+Tab preview strip.
-    pub fn start_window_switcher(&mut self) {
-        self.broadcast_command(ChromeCommand::StartWindowSwitcher);
+    pub fn start_reel(&mut self) {
+        self.broadcast_command(ChromeCommand::StartReel);
     }
 
-    /// Advance the switcher once and return the exact layout shared by the
+    /// Advance Reel once and return the exact layout shared by the
     /// compositor's live-preview pass and shell chrome.
-    /// Test-only: the window switcher's own animation state.
+    /// Test-only: Reel's own animation state.
     #[cfg(test)]
     pub fn presentation_command_probe(
         &self,
@@ -532,37 +524,38 @@ impl Shell {
     )> {
         self.components
             .iter()
-            .find_map(|component| component.window_switcher_probe())
+            .find_map(|component| component.reel_probe())
     }
 
-    pub fn prepare_window_switcher(
+    pub fn prepare_reel(
         &mut self,
         input: &Input,
         display: tessera_primitives::Rect,
         windows: &[Window],
         order: &[tessera_desktop::window::WindowId],
         selected: Option<tessera_desktop::window::WindowId>,
-    ) -> Option<WindowSwitcherPresentation> {
-        let was_active = self.window_switcher_active();
-        let presentation = self.components.iter_mut().find_map(|component| {
-            component.prepare_window_switcher(input, display, windows, order, selected)
-        });
-        if was_active != self.window_switcher_active() {
+    ) -> Option<ReelPresentation> {
+        let was_active = self.reel_active();
+        let presentation = self
+            .components
+            .iter_mut()
+            .find_map(|component| component.prepare_reel(input, display, windows, order, selected));
+        if was_active != self.reel_active() {
             self.dirty = true;
         }
         presentation
     }
 
     /// Close the preview strip after the held Super modifier is released.
-    pub fn finish_window_switcher(&mut self) {
-        self.broadcast_command(ChromeCommand::FinishWindowSwitcher);
+    pub fn finish_reel(&mut self) {
+        self.broadcast_command(ChromeCommand::FinishReel);
     }
 
     /// Whether the Super+Tab preview strip is active.
-    pub fn window_switcher_active(&self) -> bool {
+    pub fn reel_active(&self) -> bool {
         self.components
             .iter()
-            .any(|component| component.window_switcher_active())
+            .any(|component| component.reel_active())
     }
 
     pub(crate) fn exclusive_presentation_active(&self) -> bool {
@@ -576,14 +569,14 @@ impl Shell {
         self.events.vista_pick.take()
     }
 
-    /// Window clicked in the held-modifier switcher, if any.
-    pub fn take_window_switcher_pick(&mut self) -> Option<tessera_desktop::window::WindowId> {
-        self.events.window_switcher_pick.take()
+    /// Window clicked in Reel, if any.
+    pub fn take_reel_pick(&mut self) -> Option<tessera_desktop::window::WindowId> {
+        self.events.reel_pick.take()
     }
 
-    /// Whether a click-away dismissed the window switcher this frame.
-    pub fn take_window_switcher_cancel(&mut self) -> bool {
-        std::mem::take(&mut self.events.window_switcher_cancel)
+    /// Whether a click-away dismissed Reel this frame.
+    pub fn take_reel_cancel(&mut self) -> bool {
+        std::mem::take(&mut self.events.reel_cancel)
     }
 
     /// Workspace id the vista's rail asked to switch to, if any.
@@ -593,28 +586,28 @@ impl Shell {
 
     /// Open the screenshot region selector. No-op if no selector component is
     /// registered.
-    pub fn start_screenshot(&mut self) {
+    pub fn start_aperture(&mut self) {
         self.broadcast_command(ChromeCommand::OpenBuiltIn(
-            tessera_desktop::app::BuiltInApplication::ScreenshotSelector,
+            tessera_desktop::app::BuiltInApplication::Aperture,
         ));
     }
 
-    /// Create the screen annotation glass or toggle between Editing and Pinned
+    /// Create Ink or toggle between Editing and Pinned
     /// passthrough modes (ADR-0316).
-    pub fn toggle_annotation(&mut self) {
-        self.broadcast_command(ChromeCommand::Annotation(crate::AnnotationAction::Toggle));
+    pub fn toggle_ink(&mut self) {
+        self.broadcast_command(ChromeCommand::Ink(crate::InkAction::Toggle));
     }
 
-    /// Clear all strokes and text notes from the screen annotation glass
+    /// Clear all strokes and text notes from Ink
     /// without destroying it (ADR-0316).
-    pub fn clear_annotation(&mut self) {
-        self.broadcast_command(ChromeCommand::Annotation(crate::AnnotationAction::Clear));
+    pub fn clear_ink(&mut self) {
+        self.broadcast_command(ChromeCommand::Ink(crate::InkAction::Clear));
     }
 
-    /// Destroy the screen annotation glass and release all annotations
+    /// Destroy Ink and release all strokes and notes
     /// (ADR-0316).
-    pub fn destroy_annotation(&mut self) {
-        self.broadcast_command(ChromeCommand::Annotation(crate::AnnotationAction::Destroy));
+    pub fn destroy_ink(&mut self) {
+        self.broadcast_command(ChromeCommand::Ink(crate::InkAction::Destroy));
     }
 
     /// Open an interactive frozen-frame picker session (`Region` or `Pixel`).
@@ -637,9 +630,9 @@ impl Shell {
         self.broadcast_command(ChromeCommand::CancelVistaPick);
     }
 
-    /// Region the screenshot selector asked to capture this frame, if any.
-    pub fn take_screenshot_region(&mut self) -> Option<tessera_primitives::Rect> {
-        self.events.screenshot_region.take()
+    /// Region Aperture asked to capture this frame, if any.
+    pub fn take_aperture_region(&mut self) -> Option<tessera_primitives::Rect> {
+        self.events.aperture_region.take()
     }
 
     /// Point the pixel picker was clicked at this frame, if any (ADR-0054).
@@ -809,17 +802,17 @@ impl Shell {
         self.components.iter().any(|c| c.battery_alert_active())
     }
 
-    /// Whether the screenshot selector is currently active.
-    pub fn screenshot_active(&self) -> bool {
-        self.components.iter().any(|c| c.screenshot_active())
+    /// Whether Aperture is currently active.
+    pub fn aperture_active(&self) -> bool {
+        self.components.iter().any(|c| c.aperture_active())
     }
 
-    /// Hold or release the screenshot freeze. While held, `Chrome::render`
-    /// draws only the screenshot selector; every other component is part of
+    /// Hold or release the Aperture freeze. While held, `Chrome::render`
+    /// draws only Aperture; every other component is part of
     /// the frozen snapshot the compositor presents underneath.
-    pub fn set_screenshot_freeze(&mut self, frozen: bool) {
-        if self.screenshot_freeze != frozen {
-            self.screenshot_freeze = frozen;
+    pub fn set_aperture_freeze(&mut self, frozen: bool) {
+        if self.aperture_freeze != frozen {
+            self.aperture_freeze = frozen;
             self.dirty = true;
         }
     }

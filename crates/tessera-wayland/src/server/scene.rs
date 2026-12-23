@@ -95,7 +95,7 @@ pub struct ClientCursorSurface<'a> {
 pub enum PresentedSurfaces<'a> {
     /// The frame sampled exactly these surface ids. `drew_preview_sources`
     /// means it also drew surfaces outside them (vista thumbnails, the
-    /// window switcher's live cards, the workspace rail's miniatures), so the
+    /// Reel's live cards, the workspace rail's miniatures), so the
     /// caller cannot enumerate the set and the conservative fallback applies.
     Sampled {
         ids: &'a [usize],

@@ -154,13 +154,13 @@ For presentation-plan or KMS plane changes, complete this additional pass:
    the update does not trigger a full compositor frame. Repeat with a setup
    that lacks a usable cursor plane and confirm a visible software cursor
    reports `software-cursor` instead.
-4. Open the window switcher with `Super+Tab`. Confirm
+4. Open Reel with `Super+Tab`. Confirm
    `compositor reclaimed the primary plane` appears on the first successful
-   switcher frame. The old client must retain fullscreen state and keyboard
+   Reel frame. The old client must retain fullscreen state and keyboard
    focus while the selection is only being previewed.
-5. Cancel the switcher and confirm the original client remains focused. Open
+5. Cancel Reel and confirm the original client remains focused. Open
    it again, choose another client, and confirm focus and stacking change only
-   when the switcher closes.
+   when Reel closes.
 6. Trigger a screenshot or output capture while a client is otherwise
    eligible. Confirm composition is selected and the capture contains shell
    and client pixels from the same presented frame.

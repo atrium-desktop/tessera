@@ -23,7 +23,7 @@ pub enum GestureAction {
     /// previous one (ADR-0025).
     WorkspaceSwitch,
     /// Vertical swipe: up focuses the next window on the current workspace,
-    /// down the previous one, through the window switcher held open for the
+    /// down the previous one, through Reel held open for the
     /// gesture's duration.
     WindowCycle,
     /// Vertical swipe: down opens the control center, up closes it
@@ -133,7 +133,9 @@ pub fn gesture_action_from_name(s: &str) -> Option<GestureAction> {
     Some(match s.to_ascii_lowercase().as_str() {
         "none" | "unbind" | "disabled" => GestureAction::None,
         "workspace_switch" | "workspaces" | "workspace" => GestureAction::WorkspaceSwitch,
-        "window_cycle" | "cycle_windows" | "windows" | "switcher" => GestureAction::WindowCycle,
+        "window_cycle" | "cycle_windows" | "windows" | "reel" | "switcher" => {
+            GestureAction::WindowCycle
+        }
         "control_center" | "controlcenter" => GestureAction::ControlCenter,
         "vista" | "window_vista" | "picker" => GestureAction::Vista,
         _ => return None,
@@ -229,6 +231,12 @@ mod tests {
             gesture_action_from_name("window_cycle"),
             Some(GestureAction::WindowCycle)
         );
+        for alias in ["reel", "switcher"] {
+            assert_eq!(
+                gesture_action_from_name(alias),
+                Some(GestureAction::WindowCycle)
+            );
+        }
         assert_eq!(
             gesture_action_from_name("control_center"),
             Some(GestureAction::ControlCenter)

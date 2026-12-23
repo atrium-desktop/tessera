@@ -60,7 +60,7 @@ struct ScreenshotCapture {
     format: optics_gfx::Format,
 }
 
-/// Frozen desktop snapshot shown while the screenshot selector is open.
+/// Frozen desktop snapshot shown while Aperture is open.
 ///
 /// On the trigger frame the whole frame — desktop scene *and* chrome — is
 /// rendered into a full-resolution offscreen image; every later frame
@@ -70,17 +70,17 @@ struct ScreenshotCapture {
 /// as [`BackdropGraphExecutor`]: a slot is rewritten only after `begin_frame`
 /// has waited its fence.
 ///
-/// Session flow: `ScreenshotFreeze::request_open` arms a session and
+/// Session flow: `ApertureFreeze::request_open` arms a session and
 /// defers the selector opening; the capture frame renders the normal frame
 /// into the target (the selector is not open yet, so its scrim stays out
 /// of the snapshot), then the compositor opens the selector over the
-/// frozen image. `ScreenshotFreeze::should_disarm` ends the session
+/// frozen image. `ApertureFreeze::should_disarm` ends the session
 /// once the selector closes.
 /// Cursor state sampled at a capture trigger instant — a pure value owned
 /// by `tessera-composite` (shared by one-shot captures and streams).
 pub(super) use tessera_composite::presentation::CaptureCursorState;
 
-pub(super) struct ScreenshotFreeze {
+pub(super) struct ApertureFreeze {
     captures: Vec<Option<ScreenshotCapture>>,
     active_slot: Option<usize>,
     /// Logical cursor state sampled synchronously with the trigger, before a
@@ -98,7 +98,7 @@ pub(super) struct ScreenshotFreeze {
     pub(super) opened: bool,
 }
 
-impl ScreenshotFreeze {
+impl ApertureFreeze {
     pub(super) fn new() -> Self {
         Self {
             captures: Vec::new(),
@@ -439,11 +439,11 @@ pub(super) fn draw_shell_panel(
 }
 
 /// Render vector strokes, highlighters, arrows, and rectangles from the screen
-/// annotation glass (`ChromeLayer::Annotation`, ADR-0316) natively onto the
+/// annotation glass (`ChromeLayer::Ink`, ADR-0316) natively onto the
 /// Primary canvas with smooth GPU-antialiased paths.
-pub(super) fn draw_annotation_strokes(
+pub(super) fn draw_ink_strokes(
     canvas: &optics_gfx::CanvasCommands<'_>,
-    strokes: &[tessera_shell::AnnotationStroke],
+    strokes: &[tessera_shell::InkStroke],
     scale: f32,
 ) {
     if strokes.is_empty() {
@@ -474,7 +474,7 @@ pub(super) fn draw_annotation_strokes(
             ..Default::default()
         };
         match stroke.tool {
-            tessera_shell::AnnotationTool::Pen | tessera_shell::AnnotationTool::Highlighter => {
+            tessera_shell::InkTool::Pen | tessera_shell::InkTool::Highlighter => {
                 let Ok(path) = optics_gfx::Path::new(&arena) else {
                     continue;
                 };
@@ -495,7 +495,7 @@ pub(super) fn draw_annotation_strokes(
                 }
                 canvas.stroke_path(&path, style, &brush);
             }
-            tessera_shell::AnnotationTool::Arrow => {
+            tessera_shell::InkTool::Arrow => {
                 if stroke.points.len() < 2 {
                     continue;
                 }
@@ -524,7 +524,7 @@ pub(super) fn draw_annotation_strokes(
                 }
                 canvas.stroke_path(&path, style, &brush);
             }
-            tessera_shell::AnnotationTool::Rect => {
+            tessera_shell::InkTool::Rect => {
                 if stroke.points.len() < 2 {
                     continue;
                 }
@@ -538,7 +538,7 @@ pub(super) fn draw_annotation_strokes(
                     canvas.stroke_rrect(rx, ry, rw, rh, 6.0, 6.0, color, stroke.width);
                 }
             }
-            tessera_shell::AnnotationTool::Text => {}
+            tessera_shell::InkTool::Text => {}
         }
     }
     canvas.restore();
@@ -1102,15 +1102,15 @@ fn draw_workspace_rail_tiles(
 /// Super+Tab scene: preserve the live desktop underneath a dim scrim, then
 /// paint every visible window again into the shared horizontal preview strip.
 /// Shell chrome draws labels and the selected-card border over these targets.
-pub(super) fn draw_window_switcher_scrim(
+pub(super) fn draw_reel_scrim(
     canvas: &optics_gfx::CanvasCommands<'_>,
     logical_size: (u32, u32),
     scale: f32,
-    presentation: &tessera_shell::component::WindowSwitcherPresentation,
+    presentation: &tessera_shell::component::ReelPresentation,
     scheme: tessera_desktop::settings::ColorScheme,
 ) {
     let scrim_alpha = (145.0 * presentation.visibility.clamp(0.0, 1.0)).round() as u8;
-    let (scrim_r, scrim_g, scrim_b) = window_switcher_scrim(scheme);
+    let (scrim_r, scrim_g, scrim_b) = reel_scrim(scheme);
     canvas.save();
     canvas.fill_rect(
         0.0,
@@ -1122,14 +1122,14 @@ pub(super) fn draw_window_switcher_scrim(
     canvas.restore();
 }
 
-pub(super) fn draw_window_switcher_cards(
+pub(super) fn draw_reel_cards(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
     windows: &[tessera_desktop::window::Window],
     scale: f32,
-    presentation: &tessera_shell::component::WindowSwitcherPresentation,
+    presentation: &tessera_shell::component::ReelPresentation,
 ) {
     if windows.is_empty() || presentation.visibility <= 0.001 {
         return;

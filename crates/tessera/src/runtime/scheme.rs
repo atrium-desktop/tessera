@@ -24,10 +24,10 @@ pub(super) fn vista_scrim(scheme: ColorScheme) -> (u8, u8, u8) {
     (r, g, b)
 }
 
-/// Base RGB of the window-switcher scrim; the caller scales its alpha by the
-/// switcher's visibility.
-pub(super) fn window_switcher_scrim(scheme: ColorScheme) -> (u8, u8, u8) {
-    let (r, g, b, _) = scene(scheme).window_switcher_scrim.components();
+/// Base RGB of the Reel scrim; the caller scales its alpha by the
+/// Reel's visibility.
+pub(super) fn reel_scrim(scheme: ColorScheme) -> (u8, u8, u8) {
+    let (r, g, b, _) = scene(scheme).reel_scrim.components();
     (r, g, b)
 }
 

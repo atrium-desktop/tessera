@@ -19,7 +19,7 @@ fn focused_preview_content_keeps_one_full_brightness_target() {
 }
 
 #[test]
-fn screenshot_freeze_keeps_the_trigger_cursor_snapshot() {
+fn aperture_freeze_keeps_the_trigger_cursor_snapshot() {
     let trigger = CaptureCursorState {
         position: (42.25, 73.5),
         shape: 7,
@@ -32,7 +32,7 @@ fn screenshot_freeze_keeps_the_trigger_cursor_snapshot() {
         hidden: true,
         client_surface: false,
     };
-    let mut freeze = ScreenshotFreeze::new();
+    let mut freeze = ApertureFreeze::new();
 
     freeze.request_open(Some(trigger));
     freeze.request_open(Some(later));
@@ -43,8 +43,8 @@ fn screenshot_freeze_keeps_the_trigger_cursor_snapshot() {
 }
 
 #[test]
-fn screenshot_freeze_lifecycle_tracks_capture_and_opened_phases() {
-    let mut freeze = ScreenshotFreeze::new();
+fn aperture_freeze_lifecycle_tracks_capture_and_opened_phases() {
+    let mut freeze = ApertureFreeze::new();
     assert!(!freeze.needs_capture());
     assert!(!freeze.active());
     assert!(!freeze.pending_open);

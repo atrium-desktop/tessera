@@ -222,9 +222,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         host.scale()
     );
 
-    // Frozen-frame snapshot behind the screenshot selector: allocated lazily
+    // Frozen-frame snapshot behind Aperture: allocated lazily
     // on the first trigger, reused across later sessions.
-    let screenshot_freeze = ScreenshotFreeze::new();
+    let aperture_freeze = ApertureFreeze::new();
     // A requested presentation frame remains in mapped readback staging until
     // the main loop copies it into an owned CPU buffer.
     let pending_capture: Option<PendingCapture> = None;
@@ -478,7 +478,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         backdrop: backdrop::ChromeBackdrop::default(),
         freeze_backdrop: backdrop::ChromeBackdrop::default(),
         capture: CaptureState {
-            screenshot_freeze,
+            aperture_freeze,
             pending_capture,
             capture_worker,
             streams: OutputStreams::new(),
@@ -526,8 +526,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         nested_completion: Some(Vec::new()),
         secure_presentation: SecurePresentation::default(),
         workspace_glow: workspace_glow::WorkspaceGlowState::new(start),
-        last_annotation_revision: 0,
-        last_annotation_bounds: Vec::new(),
+        last_ink_revision: 0,
+        last_ink_bounds: Vec::new(),
         bypass: BypassState {
             scanout_telemetry: ScanoutTelemetry::new(),
             overlay_telemetry: tessera_composite::presentation::OverlayTelemetry::new(),

@@ -177,8 +177,7 @@ impl ControlCenter {
                                     };
                                     let is_open = self.menu_open_for.as_deref() == Some(&cell.key);
                                     // The pressable owns its plate ([INV-CHROME-06]).
-                                    // The sheet supplies hover feedback. Only an open
-                                    // menu needs a persistent background.
+                                    // Only the item owning an open menu has a background.
                                     let (plate_bg, (plate_border, plate_border_w)) = if is_open {
                                         (hud.selection_surface, hud.tile_border(true))
                                     } else {
@@ -199,12 +198,19 @@ impl ControlCenter {
                                                 plate_radius,
                                             ),
                                             bg: plate_bg,
+                                            style: inline_style(),
                                             border: plate_border,
                                             border_width: plate_border_w,
                                             ..Default::default()
                                         })
                                         .id_label("tessera-hud-tray-item", &title)
                                         .show(|f| {
+                                            // Preserve app-provided colours, including multicolour textures.
+                                            let opacity = f.opacity();
+                                            let state = f.response();
+                                            let strength =
+                                                0.88 + 0.12 * state.hover_t - 0.24 * state.active_t;
+                                            f.set_opacity(opacity * strength);
                                             f.centered(cell_w, TRAY_CELL, |f| {
                                                 if let Some(icon) = texture {
                                                     unsafe { f.image(icon, TRAY_ICON, TRAY_ICON) }
@@ -242,6 +248,7 @@ impl ControlCenter {
                                                     );
                                                 }
                                             });
+                                            f.set_opacity(opacity);
                                         });
                                     // Trust the drawn box when optics-ui resolved
                                     // it; fall back to the pure layout's slot
@@ -401,21 +408,22 @@ impl ControlCenter {
         // click, so the disabled end is an inert box with the same geometry —
         // the lane keeps its length and the cell keeps its hit target.
         let clicked = if enabled {
-            f.row()
-                .with_opts(&LayoutOpts {
+            inline_action(
+                f,
+                id,
+                label,
+                LayoutOpts {
                     width: cell_w,
                     height: TRAY_CELL,
                     cross: Align::Center,
                     corner_radii: optics_ui::CornerRadii::uniform(cell_w * 0.32),
-                    bg: Color::TRANSPARENT,
                     ..Default::default()
-                })
-                .id_label(id, label)
-                .show(|f| {
-                    f.centered(cell_w, TRAY_CELL, |f| f.icon(icon, TRAY_ICON * 0.7));
-                })
-                .0
-                .clicked
+                },
+                hud.text_muted,
+                hud.text,
+                |f| f.centered(cell_w, TRAY_CELL, |f| f.icon(icon, TRAY_ICON * 0.7)),
+            )
+            .clicked
         } else {
             f.push_id(id);
             f.row()

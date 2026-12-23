@@ -695,3 +695,50 @@ fn stepping_the_mock_volume_clamps_to_the_ends() {
     let _ = mock.step_output_volume(-120);
     assert_eq!(mock.snapshot().output_volume, Some(0));
 }
+
+#[test]
+fn unavailable_card_routes_are_hidden_from_both_pickers() {
+    let mut objects = document();
+    for (node, device) in [(1, 0), (2, 3), (4, 5), (5, 4)] {
+        let props = &mut objects[node]["info"]["props"];
+        props["device.id"] = json!("80");
+        props["card.profile.device"] = json!(device);
+        objects[node]["info"]["state"] = json!("suspended");
+    }
+    objects.push(json!({
+        "id": 80, "type": "PipeWire:Interface:Device",
+        "info": { "params": {
+            "Profile": [{"index": 2}],
+            "EnumRoute": [
+                {"direction":"Output", "devices":[0], "available":"no"},
+                {"direction":"Output", "devices":[3], "available":"unknown"},
+                {"direction":"Input", "devices":[4], "available":"no"},
+                {"direction":"Input", "devices":[5], "available":"unknown"},
+                {"direction":"Input", "devices":[4], "profiles":[1], "available":"yes"},
+                {"direction":"Output", "devices":[4], "available":"yes"}
+            ]
+        }}
+    }));
+    objects.push(json!({"id":96, "type":"PipeWire:Interface:Node",
+        "info":{"props":{"media.class":"Stream/Input/Audio"}}}));
+    objects.push(json!({"id":107, "type":"PipeWire:Interface:Link",
+        "info":{"output-node-id":69, "input-node-id":96, "state":"active"}}));
+    let unplugged = LiveGraph::of(&objects).snapshot();
+    assert_eq!(unplugged.outputs.len(), 2);
+    assert!(
+        !unplugged
+            .outputs
+            .iter()
+            .any(|output| output.name == "alsa_output.hdmi1")
+    );
+    assert_eq!(unplugged.inputs.len(), 1);
+    assert_eq!(unplugged.inputs[0].name, "alsa_input.builtin");
+    assert!(unplugged.capturing);
+
+    let routes = &mut objects[6]["info"]["params"]["EnumRoute"];
+    routes[0]["available"] = json!("yes");
+    routes[4]["profiles"] = json!([1, 2]);
+    let plugged = LiveGraph::of(&objects).snapshot();
+    assert_eq!(plugged.outputs.len(), 3);
+    assert_eq!(plugged.inputs.len(), 2);
+}

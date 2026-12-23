@@ -12,18 +12,19 @@ the hosting loop.
 - Host pluggable `Chrome` components in a defined render order.
 - Own the shared chrome contract — `Chrome`, `ChromeCommand`, `ChromeUpdate`,
   `ChromeEvents`, and the `AppCatalog` snapshot — and provide the built-in
-  chrome components (`dock`, `pivot`, and `control_center`) under
+  chrome components (`dock`, `pivot`, `control_center`, and `echo`) under
   `components/`. Persistent settings are not chrome: they live in the
   standalone `tessera-settings` application.
 - Provide the shared live-preview card model, hit-testing, optical focus,
   brightness hierarchy, and foreground materials used by Dock previews and
-  the window switcher.
+  Reel.
 - Provide the shared modal-application layout and material primitive used by
   compositor-owned application components.
 - Re-export the optional `persona` feature wrapping `tessera-avatar`, which
   owns `persona::Profile` and the shared still/VRM portrait, motion, and
   transactional-reload runtime used by the lock screen and Control Center.
-- Draw the launcher, notification toasts, Vista, the Interaction Domain transfer shelf,
+- Draw Pivot, Echo notification banners and history, Vista, Reel, Aperture
+  screen capture, Ink screen annotation, the Interaction Domain transfer shelf,
   and trusted Agent operation feedback.
 - Answer each component's input region (`Chrome::input_region`) for a host
   that routes the pointer by region, and provide the shared application

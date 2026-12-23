@@ -2,9 +2,19 @@
 # Review changes here alongside the owning package manifest.
 
 [tessera]
-normal = ["optics-gfx", "optics-gfx-sys", "tessera-material", "optics-ui", "optics-ui-sys", "libc", "log", "serde", "serde_json", "sha2", "tessera-assets", "tessera-audio", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-network", "tessera-platform", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-telemetry", "tessera-wallpaper", "tessera-wayland", "zeroize"]
+normal = ["optics-gfx", "optics-gfx-sys", "tessera-material", "optics-ui", "optics-ui-sys", "libc", "log", "serde", "serde_json", "sha2", "tessera-assets", "tessera-audio", "tessera-audit", "tessera-authority", "tessera-bluetooth", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-design", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-network", "tessera-platform", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-telemetry", "tessera-wallpaper", "tessera-wayland", "zeroize"]
 build = []
-dev = ["flate2", "tessera-image", "tempfile"]
+dev = ["flate2", "tessera-image", "tempfile", "tessera-test-support"]
+
+[tessera-bluetooth]
+normal = ["libc", "serde", "serde_json", "tessera-desktop"]
+build = []
+dev = []
+
+[tessera-bluetooth-system]
+normal = ["libc", "log", "tessera-bluetooth", "tessera-dbus", "tessera-desktop", "tessera-env"]
+build = []
+dev = ["tempfile", "tessera-test-support"]
 
 [tessera-assets]
 normal = ["flate2", "tessera-image"]

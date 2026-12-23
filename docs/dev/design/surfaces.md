@@ -12,7 +12,7 @@ a scheme-tuned analytic elevation shadow. Components consume roles through
 | Role | When to use |
 |------|-------------|
 | `ProminentPanel` | The panel that owns attention: prompts, the app picker, the pivot |
-| `FloatingPanel` | Panels that carry content: the window switcher, Dock live previews |
+| `FloatingPanel` | Panels that carry content: Reel, Dock live previews |
 | `Menu` | Text-bearing transient surfaces: the app context menu |
 | `Tooltip` | A one-line name bubble anchored to an owner |
 | `Dock` | The Dock bar and its collapsed capsule |
@@ -41,12 +41,12 @@ loupe frames a reading, so it keeps a rounded body.
 | `popover_border` | white, alpha 34, 1 px | Subtle popover rim in `Translucent` / `Frosted` only |
 | `card_surface` | white, alpha 14 | Card and tile fill on panels and the Dock |
 | `shadow_ink` | black, alpha 255 | Analytic elevation shadow beneath a floating body |
-| `radii.panel_lg` | 18 px | Shared outer radius for Dock, Control Center, Pivot, preview, and switcher panels |
+| `radii.panel_lg` | 18 px | Shared outer radius for Dock, Control Center, Pivot, preview, and Reel panels |
 | `selection.hover_tint` | white, alpha 6 | Immediate pointer feedback inside a body |
 | `selection.selected_tint` | white, alpha 3 | Selected-content wash inside the parent body |
 | `preview.inactive_content_brightness` | 0.74 | Opaque brightness for nonfocused preview siblings |
 | `preview.focused` | scale 1.0, lift 0 px | Stationary focus inside an anchored preview panel |
-| `preview.staged` | scale 1.06, lift 7 px | Restrained foreground staging in the window switcher |
+| `preview.staged` | scale 1.06, lift 7 px | Restrained foreground staging in Reel |
 | `ControlCenterColors::background` | rgb(18, 18, 20), alpha 255 | Control Center dark grouped background |
 | `ControlCenterColors::surface` | rgb(30, 30, 34), alpha 255 | Control Center dark elevated cards |
 | `ControlCenterColors::surface_recessed` | rgb(20, 20, 23), alpha 255 | Control Center dark recessed tiles and wells (borderless in normal contrast) |
@@ -70,7 +70,7 @@ is deeper in dark appearance so dark solid surfaces float cleanly off dark windo
 | `Chip` | 0.28 | 0.16 | 6 px | 3 px | Skylight moments and card, `PrivacyIndicator` capsule, loupe |
 | `Tooltip` | 0.26 | 0.16 | 10 px | 5 px | Dock and Control Center hover labels |
 | `Menu` | 0.36 | 0.20 | 18 px | 8 px | Text-bearing transient surfaces: context menus, tray popovers |
-| `FloatingPanel` | 0.36 | 0.20 | 18 px | 8 px | Control Center cards, Dock live previews, window switcher |
+| `FloatingPanel` | 0.36 | 0.20 | 18 px | 8 px | Control Center cards, Dock live previews, Reel |
 | `ProminentPanel` | 0.42 | 0.24 | 22 px | 10 px | Modal prompts, app picker, and Pivot |
 | `Dock` | 0.38 | 0.22 | 18 px | 3 px | The resting Dock; morphing scales blur and offset with its body |
 | `Tile` | 0.00 | 0.00 | — | — | A reading or control cell sitting on a panel or the Dock body |
@@ -87,7 +87,7 @@ The current role-to-component mapping:
 | App context menu | `Menu` |
 | Dock bar and collapsed capsule | `Dock` |
 | Dock hover surface | `Tooltip`, or `FloatingPanel` when it hosts live previews |
-| Window switcher | `FloatingPanel` |
+| Reel | `FloatingPanel` |
 | Skylight (moments & card) and `PrivacyIndicator` | `Chip` |
 | Modal prompts and app picker | `ProminentPanel` |
 | Pivot | `ProminentPanel` |
@@ -120,7 +120,7 @@ Choices use one shared progression across components:
 | Selected | Neutral alpha-3 wash on the parent body; nonfocused preview content stays opaque at 74% brightness |
 | Semantic accent | Reserved for meaning such as a primary action, status, warning, or application identity; never used only to mark the current structural choice |
 
-The Dock live-preview panel and window switcher use this exact contract,
+The Dock live-preview panel and Reel use this exact contract,
 including the shared control and panel radii. Client pixels, subsurfaces, and
 popups belonging to one preview are all composited through the same
 `control`-radius clip, so the content and interaction geometry have one
@@ -141,6 +141,6 @@ preview and label and is the authoritative pointer and selection target. The
 preview rectangle alone clips the live client surface with `radii.control`.
 
 The `Focused` selection treatment leaves card geometry stationary. The `Staged`
-treatment adds the shared scale and upward lift for presentations such as the
-held-modifier window switcher. Both treatments retain the same neutral selected
+treatment adds the shared scale and upward lift for presentations such as
+Reel. Both treatments retain the same neutral selected
 wash and sibling-brightness policy. Staging changes geometry, not the hierarchy.

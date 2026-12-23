@@ -1,10 +1,14 @@
-//! Mock implementation of the Bluetooth backend for headless testing.
+//! Deterministic Bluetooth backend for preview and headless tests.
+//!
+//! Reachable in the service only through the explicit preview entry point
+//! (`--backend mock`); production selection never falls back to it
+//! (`[INV-BT-HONEST-ABSENCE]`, ADR-0175, ADR-0339).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tessera_desktop::system::{BluetoothDevice, BluetoothKind, BluetoothLinkState};
 
-use super::BluetoothBackend;
+use crate::backend::{BackendKind, BluetoothBackend};
 
 /// Controllable mock state. `devices` is the discovered/pairing database and
 /// `enabled`/`connected` overlay the live link, mirroring how BlueZ keeps a
@@ -97,6 +101,10 @@ impl Default for MockBluetoothBackend {
 }
 
 impl BluetoothBackend for MockBluetoothBackend {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Mock
+    }
+
     fn set_enabled(&self, enabled: bool) -> Result<(), String> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.enabled = enabled;
@@ -215,5 +223,83 @@ impl BluetoothBackend for MockBluetoothBackend {
             .unwrap_or_else(|e| e.into_inner())
             .devices
             .clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mock_backend_initial_state() {
+        let mock = MockBluetoothBackend::new();
+        assert_eq!(mock.kind(), BackendKind::Mock);
+        assert_eq!(mock.enabled(), Some(true));
+        assert_eq!(mock.state(), BluetoothLinkState::Idle);
+        let devices = mock.devices();
+        assert_eq!(devices.len(), 3);
+        assert_eq!(devices[0].name, "Sony WH-1000XM5");
+        assert!(devices[0].paired);
+        assert!(!devices[0].connected);
+    }
+
+    #[test]
+    fn mock_backend_connect_disconnect_and_scan() {
+        let mock = MockBluetoothBackend::new();
+        assert!(mock.scan().is_ok());
+        assert_eq!(mock.state(), BluetoothLinkState::Scanning);
+        mock.poll();
+        assert_eq!(mock.state(), BluetoothLinkState::Idle);
+
+        assert!(mock.connect("AC:12:34:56:78:9A").is_ok());
+        assert_eq!(mock.state(), BluetoothLinkState::Connected);
+        let connected = mock
+            .devices()
+            .into_iter()
+            .find(|device| device.connected)
+            .expect("a connected device");
+        assert_eq!(connected.address, "AC:12:34:56:78:9A");
+
+        assert!(mock.disconnect("AC:12:34:56:78:9A").is_ok());
+        assert_eq!(mock.state(), BluetoothLinkState::Idle);
+        assert!(mock.devices().iter().all(|device| !device.connected));
+    }
+
+    #[test]
+    fn mock_backend_rejects_unknown_device_and_disabled_adapter() {
+        let mock = MockBluetoothBackend::new();
+        assert!(mock.connect("00:00:00:00:00:00").is_err());
+        assert!(mock.pair("00:00:00:00:00:00").is_err());
+
+        assert!(mock.set_enabled(false).is_ok());
+        assert_eq!(mock.state(), BluetoothLinkState::Disabled);
+        assert!(mock.scan().is_err());
+        assert!(mock.connect("AC:12:34:56:78:9A").is_err());
+
+        assert!(mock.set_enabled(true).is_ok());
+        assert_eq!(mock.state(), BluetoothLinkState::Idle);
+    }
+
+    #[test]
+    fn mock_backend_pair_and_forget_lifecycle() {
+        let mock = MockBluetoothBackend::new();
+        let unpaired = "F0:11:22:33:44:55";
+        let entry = |mock: &MockBluetoothBackend| {
+            mock.devices()
+                .into_iter()
+                .find(|device| device.address == unpaired)
+                .expect("Pixel Buds")
+        };
+        assert!(!entry(&mock).paired);
+
+        assert!(mock.pair(unpaired).is_ok());
+        assert!(entry(&mock).paired);
+
+        assert!(mock.connect(unpaired).is_ok());
+        assert!(mock.forget(unpaired).is_ok());
+        let forgotten = entry(&mock);
+        assert!(!forgotten.paired);
+        assert!(!forgotten.connected);
+        assert_eq!(mock.state(), BluetoothLinkState::Idle);
     }
 }

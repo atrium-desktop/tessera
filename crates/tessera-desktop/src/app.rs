@@ -48,7 +48,7 @@ pub mod settings_app {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltInApplication {
     /// Interactive screenshot region selector.
-    ScreenshotSelector,
+    Aperture,
 }
 
 /// How activating an application entry is fulfilled.

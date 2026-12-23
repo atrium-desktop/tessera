@@ -52,7 +52,7 @@ impl CompositorRuntime<'_> {
                         .interaction_domains
                         .pending_interaction_domain_capture
                         .is_none()
-                    && !self.capture.screenshot_freeze.armed
+                    && !self.capture.aperture_freeze.armed
                     && !stream_forcing_due
                     && !self.server.point_over_virtual_output(
                         self.input_acc.cursor.0,

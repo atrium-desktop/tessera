@@ -1,4 +1,4 @@
-//! Notification Center owns pagination and dismissal. The host owns the modal grab.
+//! Echo owns pagination and dismissal of retained notifications. The host owns the modal grab.
 
 use super::{
     card::Cards,
@@ -17,14 +17,14 @@ use tessera_desktop::{
 pub(crate) const LIST_HEADER_H: f32 = 56.0;
 pub(crate) const EMPTY_LIST_H: f32 = 64.0;
 
-pub(crate) struct NotificationCenter {
+pub(crate) struct Echo {
     pub(crate) queue: Arc<Mutex<NotificationQueue>>,
     /// Fractional rows accumulate touchpad input between whole-card steps.
     pub(crate) scroll: f32,
     cache: Option<(u64, Arc<Vec<Notification>>)>,
 }
 
-impl NotificationCenter {
+impl Echo {
     pub fn new(queue: Arc<Mutex<NotificationQueue>>) -> Self {
         Self {
             queue,

@@ -10,8 +10,8 @@ pub(super) struct SwipeState {
     pub(super) dx: f32,
     pub(super) dy: f32,
     pub(super) axis: Option<tessera_desktop::gesture::GestureAxis>,
-    /// Whether this swipe opened the window switcher (`WindowCycle`).
-    pub(super) switcher: bool,
+    /// Whether this swipe opened Reel (`WindowCycle`).
+    pub(super) reel: bool,
     /// Whether the Control Center binding already fired (`ControlCenter`);
     /// latches until SwipeEnd so a long swipe cannot oscillate the sheet.
     pub(super) control_center_fired: bool,
@@ -42,7 +42,7 @@ pub(super) struct DamageTracking {
     /// Output revision and clear color of the identical static background
     /// written to every slot of the single startup target.
     pub(super) startup_backdrop: Option<(u64, u32)>,
-    /// (vista, window switcher, keyboard capture, screenshot selector,
+    /// (Vista, Reel, keyboard capture, Aperture,
     /// modal/exclusive active) at the last assessment — modal chrome changes
     /// outside signed paths. Shell-owned surfaces report their own damage.
     pub(super) last_chrome_mode: Option<(bool, bool, bool, bool, bool)>,
@@ -332,7 +332,7 @@ pub(super) struct HostProbes {
 
 /// Screenshot freeze, one-shot capture, and live offscreen/output stream state.
 pub(super) struct CaptureState {
-    pub(super) screenshot_freeze: ScreenshotFreeze,
+    pub(super) aperture_freeze: ApertureFreeze,
     pub(super) pending_capture: Option<PendingCapture>,
     pub(super) capture_worker: CaptureWorker,
     pub(super) streams: OutputStreams,
@@ -403,7 +403,7 @@ pub(super) struct CompositorRuntime<'engine> {
     /// The frosted / liquid-glass backdrop beneath chrome (ADR-0253). Holds
     /// no filter or target while the effective material is painted.
     pub(super) backdrop: super::backdrop::ChromeBackdrop,
-    /// The same, for the screenshot freeze's capture frame: separate images
+    /// The same, for the Aperture freeze's capture frame: separate images
     /// and filter slots from the live one, so neither gains a second writer.
     pub(super) freeze_backdrop: super::backdrop::ChromeBackdrop,
     /// Screenshot freeze, capture worker, and live output/offscreen stream state.
@@ -442,8 +442,8 @@ pub(super) struct CompositorRuntime<'engine> {
     /// Last presented screen-annotation stroke revision and physical bounds,
     /// so stroke clear/undo/destroy always damages the exact erased region
     /// even when no `optics-ui` widgets changed (ADR-0316).
-    pub(super) last_annotation_revision: u64,
-    pub(super) last_annotation_bounds: Vec<tessera_primitives::Rect>,
+    pub(super) last_ink_revision: u64,
+    pub(super) last_ink_bounds: Vec<tessera_primitives::Rect>,
     /// Hardware presentation bypass state (direct scanout, overlay, underlay, VRR).
     pub(super) bypass: BypassState,
     /// Physical outputs with a mode-sized compositor target. A mirror not in

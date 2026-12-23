@@ -475,7 +475,7 @@ impl CompositorRuntime<'_> {
             && self.capture.pending_window_capture.is_none()
             && self.prompts.pending_pick.is_none()
             && !session_locked
-            && !self.capture.screenshot_freeze.armed
+            && !self.capture.aperture_freeze.armed
             && !stream_forcing_due
             && !self.capture.streams.any_output_live()
             && !self.server.lock_confirmation_pending();

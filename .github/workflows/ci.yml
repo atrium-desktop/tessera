@@ -83,17 +83,21 @@ jobs:
       - name: Clippy (native-free crates)
         run: >-
           cargo clippy --locked
-          -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority -p tessera-audit
+          -p xtask -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority -p tessera-audit
           -p tessera-theme -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env
           -p tessera-control -p tessera-mcp -p tessera-idle
+          -p tessera-bluetooth -p tessera-bluetooth-system -p tessera-network -p tessera-network-system
+          -p tessera-dbus -p tessera-i18n -p tessera-wl-client -p tessera-test-support
           -p tessera-wayland-protocols -p tessera-wayland
           --all-targets -- -D warnings
       - name: Doc check (native-free crates)
         run: >-
           cargo doc --locked --no-deps
-          -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority -p tessera-audit
+          -p xtask -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority -p tessera-audit
           -p tessera-theme -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env
           -p tessera-control -p tessera-mcp -p tessera-idle
+          -p tessera-bluetooth -p tessera-bluetooth-system -p tessera-network -p tessera-network-system
+          -p tessera-dbus -p tessera-i18n -p tessera-wl-client -p tessera-test-support
           -p tessera-wayland-protocols -p tessera-wayland
 
   native-free-tests:
@@ -130,7 +134,9 @@ jobs:
             -p xtask -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority \
             -p tessera-audit -p tessera-theme -p tessera-config -p tessera-ipc -p tessera-protocol \
             -p tessera-launch-services -p tessera-env -p tessera-control \
-            -p tessera-mcp -p tessera-idle -p tessera-wayland
+            -p tessera-mcp -p tessera-idle -p tessera-wayland \
+            -p tessera-bluetooth -p tessera-bluetooth-system -p tessera-network -p tessera-network-system \
+            -p tessera-dbus -p tessera-i18n -p tessera-wl-client
           XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
             -p tessera-tests --no-default-features --test integration
           XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
@@ -191,15 +197,20 @@ jobs:
             -E 'test(/^window_pace::/)'
       - name: Build default workspace binaries
         run: cargo build --locked --bins
-      # The fast job lints only native-free crates; this covers the rest,
-      # including the tessera-shell motion rule (ADR-0174, ADR-0240).
-      - name: Clippy (default workspace)
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Test default workspace (including headless desktop automation and MCP E2E)
+      # The fast job lints only native-free crates; this covers the rest of the
+      # workspace (excluding optional Miracast crates), including the
+      # tessera-shell motion rule (ADR-0174, ADR-0240).
+      - name: Clippy (workspace)
+        run: >-
+          cargo clippy --locked --workspace
+          --exclude tessera-cast --exclude tessera-cast-capture
+          --all-targets -- -D warnings
+      - name: Test workspace (including headless desktop automation and MCP E2E)
         run: |
           runtime=$(mktemp -d)
           trap 'rm -rf "$runtime"' EXIT
-          XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked
+          XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
+            --workspace --exclude tessera-cast --exclude tessera-cast-capture
       - name: Run standard offscreen composition benchmark matrix
         run: |
           mkdir -p "$RUNNER_TEMP/perf"
@@ -248,7 +259,6 @@ jobs:
             ${{ runner.temp }}/perf/perf-report.json
       - name: Check optional and selective feature builds
         run: |
-          cargo check --locked -p tessera --features dbus-system
           cargo clippy --locked -p tessera -p tessera-settings -p tessera-tests --features miracast --all-targets -- -D warnings
           cargo clippy --locked -p tessera-cast -p tessera-cast-capture --all-targets -- -D warnings
           cargo nextest run --profile ci --locked -p tessera-cast

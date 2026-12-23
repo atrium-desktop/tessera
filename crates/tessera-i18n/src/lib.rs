@@ -198,6 +198,11 @@ impl Localizer {
         self.text(Message::OsdBluetoothDisabled).to_owned()
     }
 
+    /// A Bluetooth request failed on the worker.
+    pub fn bluetooth_failed(self) -> String {
+        self.text(Message::OsdBluetoothFailed).to_owned()
+    }
+
     /// The transient OSD headline for playback moving to another output
     /// (ADR-0215). The output's own name is the detail, because two outputs
     /// of the same kind (two HDMI ports) differ only by name.

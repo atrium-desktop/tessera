@@ -7,9 +7,9 @@ pub use crate::component::{
     AgentActivity, AppCatalog, AppPickParams, BatteryAlertParams, CapabilityPickParams,
     CapabilityPickResult, Chrome, ChromeCommand, ChromeEvents, ChromeLayer, ChromeUpdate,
     CompositionRequirements, ConfirmAnswer, ConfirmPickParams, CursorShape, Input,
-    InteractionDomainIntent, MirrorMove, OsdKind, OsdParams, PickerMode, PinAction, Reserved,
-    ResourceStats, SecretPromptParams, SystemAction, SystemStatus, WindowAction,
-    WindowSwitcherPresentation,
+    InteractionDomainIntent, MirrorMove, OsdKind, OsdParams, PickerMode, PinAction,
+    ReelPresentation, Reserved, ResourceStats, SecretPromptParams, SystemAction, SystemStatus,
+    WindowAction,
 };
 #[cfg(test)]
 use optics_ui::Frame;
@@ -19,13 +19,12 @@ pub use tessera_i18n::Localizer;
 pub(crate) mod callout;
 mod chrome;
 pub mod clock;
-pub use components::notifications::Toast;
+pub use components::echo::EchoToast;
 
 pub use chrome::{
-    AgentFeedback, AnnotationAction, AnnotationMode, AnnotationStroke, AnnotationText,
-    AnnotationTool, AppPicker, BatteryAlert, CapabilityPrompt, ConfirmPrompt,
-    ControlledWindowGuard, HotZones, PrivacyIndicator, ScreenAnnotation, ScreenshotSelector,
-    SecretPrompt, Skylight, Vista, WindowSwitcher,
+    AgentFeedback, Aperture, AppPicker, BatteryAlert, CapabilityPrompt, ConfirmPrompt,
+    ControlledWindowGuard, HotZones, Ink, InkAction, InkMode, InkStroke, InkText, InkTool,
+    PrivacyIndicator, Reel, SecretPrompt, Skylight, Vista,
 };
 
 pub mod accessibility;
@@ -74,24 +73,24 @@ use tessera_desktop::workspace::WorkspaceSnapshot;
 
 /// Whether one component participates in the current shell pass. Ordinary
 /// modal overlays preserve persistent decorations; an exclusive presentation
-/// temporarily owns the complete chrome band. A held screenshot freeze
+/// temporarily owns the complete chrome band. A held Aperture freeze
 /// outranks every other state: the frozen snapshot already contains the other
 /// components (an open Control Center included), so only the selector itself
 /// may draw and receive input until it closes.
 fn participates_in_shell_pass(
     component: &dyn Chrome,
-    screenshot_freeze: bool,
+    aperture_freeze: bool,
     modal_active: bool,
-    window_switcher_active: bool,
+    reel_active: bool,
     exclusive_presentation_active: bool,
 ) -> bool {
     if component.privacy_indicator() {
         return true;
     }
-    if screenshot_freeze {
-        return component.screenshot_active();
+    if aperture_freeze {
+        return component.aperture_active();
     }
-    (!window_switcher_active || component.window_switcher_active())
+    (!reel_active || component.reel_active())
         && (!exclusive_presentation_active || component.exclusive_presentation_active())
         && (!modal_active || component.visible_during_modal())
 }
@@ -174,10 +173,10 @@ pub struct Shell {
     /// [`Shell::add`] and fanned out as [`ChromeUpdate::Appearance`]. Starts
     /// dark; the compositor pushes the configured scheme after startup.
     design: tessera_design::Design,
-    /// While the screenshot freeze holds the screen, only the selector
+    /// While the Aperture freeze holds the screen, only Aperture
     /// itself renders; every other component is part of the frozen snapshot
     /// and must not draw (or advance its animations) on top of it.
-    screenshot_freeze: bool,
+    aperture_freeze: bool,
     /// The scene `prepare_frame` built this frame, awaiting [`Shell::submit`]
     /// at draw time (ADR-0203).
     ///
@@ -309,7 +308,7 @@ impl Shell {
                 reduced_motion: false,
                 scale: 1.0,
                 design: tessera_design::Design::dark(),
-                screenshot_freeze: false,
+                aperture_freeze: false,
                 pending_scene: None,
                 last_good_scene: None,
                 backdrop_bodies: Vec::new(),
@@ -350,7 +349,7 @@ impl Shell {
             reduced_motion: false,
             scale: 1.0,
             design: tessera_design::Design::dark(),
-            screenshot_freeze: false,
+            aperture_freeze: false,
             pending_scene: None,
             last_good_scene: None,
             backdrop_bodies: Vec::new(),
@@ -376,11 +375,9 @@ impl Shell {
         let i18n = &self.i18n;
         let events = &mut self.events;
         let components = &mut self.components;
-        let freeze = self.screenshot_freeze;
+        let freeze = self.aperture_freeze;
         let modal_active = components.iter().any(|component| component.modal_active());
-        let window_switcher_active = components
-            .iter()
-            .any(|component| component.window_switcher_active());
+        let reel_active = components.iter().any(|component| component.reel_active());
         let exclusive_presentation_active = components
             .iter()
             .any(|component| component.exclusive_presentation_active());
@@ -390,7 +387,7 @@ impl Shell {
                     component.as_ref(),
                     freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 ) {
                     component.render(f, input, windows, workspaces, i18n, events);
@@ -624,10 +621,10 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         let immersive_active = modal_active
-            || window_switcher_active
+            || reel_active
             || self.immersive_elsewhere
             || self.components.iter().any(|component| {
                 component.pivot_active() || component.sheet_active() || component.vista_active()
@@ -641,13 +638,13 @@ impl Shell {
             component.update(ChromeUpdate::LauncherActive(immersive_active));
             component.update(ChromeUpdate::DockExpanded(dock_expanded));
         }
-        let freeze = self.screenshot_freeze;
+        let freeze = self.aperture_freeze;
         for component in &mut self.components {
             if participates_in_shell_pass(
                 component.as_ref(),
                 freeze,
                 modal_active,
-                window_switcher_active,
+                reel_active,
                 exclusive_presentation_active,
             ) {
                 component.prepare_frame(input, &self.windows, &self.workspaces);
@@ -807,16 +804,16 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         self.components
             .iter()
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -825,8 +822,8 @@ impl Shell {
 
     /// Whether any modal or exclusive presentation surface is currently active.
     pub fn modal_or_exclusive_active(&self) -> bool {
-        self.screenshot_freeze
-            || self.window_switcher_active()
+        self.aperture_freeze
+            || self.reel_active()
             || self.exclusive_presentation_active()
             || self
                 .components
@@ -860,16 +857,16 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         self.components
             .iter()
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -948,11 +945,9 @@ impl Shell {
             let i18n = &self.i18n;
             let events = &mut self.events;
             let components = &mut self.components;
-            let freeze = self.screenshot_freeze;
+            let freeze = self.aperture_freeze;
             let modal_active = components.iter().any(|component| component.modal_active());
-            let window_switcher_active = components
-                .iter()
-                .any(|component| component.window_switcher_active());
+            let reel_active = components.iter().any(|component| component.reel_active());
             let exclusive_presentation_active = components
                 .iter()
                 .any(|component| component.exclusive_presentation_active());
@@ -964,7 +959,7 @@ impl Shell {
                         component.as_ref(),
                         freeze,
                         modal_active,
-                        window_switcher_active,
+                        reel_active,
                         exclusive_presentation_active,
                     )
                 })
@@ -976,11 +971,11 @@ impl Shell {
                     total.right += edge.right;
                     total
                 });
-            // Immersive modal surfaces (Pivot, Control Center, Vista, Window Switcher)
+            // Immersive modal surfaces (Pivot, Control Center, Vista, Reel)
             // own the whole output: persistent decorations floating inside the field
             // hide or shed their transient popovers.
             let immersive_active = modal_active
-                || window_switcher_active
+                || reel_active
                 || self.immersive_elsewhere
                 || components.iter().any(|component| {
                     component.pivot_active() || component.sheet_active() || component.vista_active()
@@ -1000,7 +995,7 @@ impl Shell {
                             component.as_ref(),
                             freeze,
                             modal_active,
-                            window_switcher_active,
+                            reel_active,
                             exclusive_presentation_active,
                         ) {
                             component.render(f, input, windows, workspaces, i18n, events);

@@ -45,7 +45,7 @@ pub(super) fn draw_direct_desktop_scene(
     vista: bool,
     vista_progress: f32,
     vista_layout: Option<&tessera_shell::layout::vista::VistaLayout>,
-    window_switcher: Option<&tessera_shell::component::WindowSwitcherPresentation>,
+    reel: Option<&tessera_shell::component::ReelPresentation>,
     scheme: tessera_desktop::settings::ColorScheme,
     shadow_style: tessera_desktop::window::WindowShadowStyle,
     offloaded_layer: Option<OffloadedSceneLayer>,
@@ -78,13 +78,13 @@ pub(super) fn draw_direct_desktop_scene(
             server,
             windows,
             scale,
-            window_switcher.is_some(),
+            reel.is_some(),
             shadow_style,
             offloaded_layer,
             precomputed,
         );
-        if let Some(presentation) = window_switcher {
-            draw_window_switcher_scrim(canvas, logical_size, scale, presentation, scheme);
+        if let Some(presentation) = reel {
+            draw_reel_scrim(canvas, logical_size, scale, presentation, scheme);
         }
     }
     Ok(())

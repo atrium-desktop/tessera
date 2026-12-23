@@ -22,7 +22,7 @@ Follow the four-layer testing ladder in [Verification Standards](../standards/ve
 | Surface kind | Layer 2 mechanism | Reason |
 | :--- | :--- | :--- |
 | **Standalone first-party app** (`tessera-lock`, `tessera-settings`, future apps) | **`<name>-preview` Cargo example** | Keeps mock/fault-injection code out of every shipping artifact and lets the surface run directly on the host Wayland desktop. |
-| **In-process compositor chrome** (Control Center, Dock, Overview, Switcher) | **Debug-gated presentation toggle** (`TESSERA_PREVIEW=...`) inside nested `tessera` | Chrome is rendered inside the compositor's own frame loop; there is no standalone client binary. |
+| **Shell chrome & compositor overlays** (Control Center, Echo, Dock, Skylight, Pivot in supervised `tessera-shell`; Vista, Reel, Aperture, Ink in `tessera`) | **Presentation toggle** (`TESSERA_PREVIEW=...`) inside nested `tessera` | Ordinary chrome runs in the supervised `tessera-shell` companion process ([ADR-0297](../../adr/0297-shell-client-panel-role-and-supervision.md)), while interactive overlays remain compositor-owned; both honor `TESSERA_PREVIEW`. |
 | **Pure logic / state / codecs** | **Layer 1 unit tests** (`cargo nextest`) | Sub-second, zero GPU or Wayland dependency. |
 | **Hardware / PAM / KMS scanout** | **Layer 3 Nested / Layer 4 VT-DRM** | A preview validates presentation and client-side state, never physical scanout or real PAM policy. |
 
@@ -67,7 +67,7 @@ Key options:
 - `--mode`: `live` (default), `read-only`, `reject-stale`, `reject-locked`, `disconnected`
 - `--size WIDTHxHEIGHT`: fixed initial logical size (e.g. `540x720`, `960x680`, `1440x900`)
 - `--ready-fd FD`: writes one byte (`1`) after the first presented frame
-- `[PAGE]`: optional deep-link target (`display`, `input`, `power`, `appearance`, `dock`, `hot-zones`, `accessibility`, `users`, `about`)
+- `[PAGE]`: optional deep-link target (`display`, `input`, `power`, `appearance`, `wallpaper`, `sound`, `dock`, `hot-zones`, `accessibility`, `privacy`, `users`, `about`; plus `cast` when built with `--features miracast`)
 
 ### 2.2 Lock Screen Preview (`lock-preview`)
 

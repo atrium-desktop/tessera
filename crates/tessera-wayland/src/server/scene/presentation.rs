@@ -294,7 +294,7 @@ impl Server {
     /// `sampled` yields the surface resource ids the frame drew or scanned
     /// out, and `drew_preview_sources` reports whether the frame pulled
     /// additional surfaces outside that set (vista thumbnails, the window
-    /// switcher's live cards, or the workspace rail's live miniatures).
+    /// Reel's live cards, or the workspace rail's live miniatures).
     ///
     /// Marking a surface the frame never sampled (hidden workspace, fully
     /// occluded, minimized) would wrongly defer its `wl_buffer` to the next

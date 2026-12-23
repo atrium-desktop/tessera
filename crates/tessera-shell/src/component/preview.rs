@@ -13,7 +13,7 @@ use tessera_desktop::window::WindowId;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PreviewCard {
     pub window: WindowId,
-    pub geometry: crate::layout::window_switcher::Card,
+    pub geometry: crate::layout::reel::Card,
     pub corner_radius: f32,
 }
 
@@ -28,19 +28,19 @@ impl PreviewCard {
     }
 }
 
-/// Shared switcher presentation prepared once per frame.
+/// Shared Reel presentation prepared once per frame.
 ///
 /// The executable uses these exact targets for live client previews and the
 /// shell uses them for focus, labels, hit-testing, and animation. Keeping a
 /// single snapshot prevents the chrome and client scene from drifting apart.
 #[derive(Debug, Clone, PartialEq)]
-pub struct WindowSwitcherPresentation {
-    pub mode: crate::layout::window_switcher::Mode,
+pub struct ReelPresentation {
+    pub mode: crate::layout::reel::Mode,
     pub panel: tessera_primitives::Rect,
     pub cards: Vec<PreviewCard>,
     /// Independently animated focus geometry. In fixed mode this moves
     /// between cards; in carousel mode it remains at the output centre.
-    pub selection_indicator: Option<crate::layout::window_switcher::Card>,
+    pub selection_indicator: Option<crate::layout::reel::Card>,
     pub selected: Option<WindowId>,
     pub inactive_content_brightness: f32,
     pub visibility: f32,
@@ -111,10 +111,10 @@ pub fn content_brightness(focused: Option<WindowId>, candidate: WindowId, inacti
 /// geometry contract.
 #[must_use]
 pub fn selected_geometry(
-    card: crate::layout::window_switcher::Card,
+    card: crate::layout::reel::Card,
     style: PreviewSelectionStyle,
     design: &Design,
-) -> crate::layout::window_switcher::Card {
+) -> crate::layout::reel::Card {
     let selection = design.preview.selection(style);
     if selection.scale == 1.0 && selection.lift == 0.0 {
         return card;
@@ -127,7 +127,7 @@ pub fn selected_geometry(
     let centre_x = card.outer.origin.x + card.outer.size.w / 2;
     let x = centre_x - width / 2;
     let y = card.outer.origin.y - (height - card.outer.size.h) / 2 - selection.lift.round() as i32;
-    crate::layout::window_switcher::Card {
+    crate::layout::reel::Card {
         outer: tessera_primitives::Rect::new(x, y, width, height),
         preview: tessera_primitives::Rect::new(x, y, width, preview_height),
         label: tessera_primitives::Rect::new(x, y + preview_height, width, label_height),
@@ -143,7 +143,7 @@ mod tests {
     fn card(window: u64, x: i32) -> PreviewCard {
         PreviewCard {
             window: WindowId(window),
-            geometry: crate::layout::window_switcher::Card {
+            geometry: crate::layout::reel::Card {
                 outer: tessera_primitives::Rect::new(x, 10, 100, 70),
                 preview: tessera_primitives::Rect::new(x, 10, 100, 50),
                 label: tessera_primitives::Rect::new(x, 60, 100, 20),

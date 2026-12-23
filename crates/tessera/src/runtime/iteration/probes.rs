@@ -46,12 +46,9 @@ impl CompositorRuntime<'_> {
                     .network_interface
                     .clone_from(&self.probes.system_status.network_interface);
             }
-            // The subsystem reports adapter power when a Bluetooth service
-            // answered; when none did, the host's rfkill probe is the fallback
-            // (`enabled()` is stably `None` only in that case, so the two never
-            // alternate between ticks).
+            // Only a usable provider can report a controllable adapter.
             if let Some(bluetooth) = self.probes.bluetooth.try_snapshot() {
-                detected.bluetooth_enabled = bluetooth.enabled.or(detected.bluetooth_enabled);
+                detected.bluetooth_enabled = bluetooth.enabled;
                 detected.bluetooth_state = bluetooth.state;
                 detected.bluetooth_devices = bluetooth.devices;
             } else {
@@ -89,7 +86,7 @@ impl CompositorRuntime<'_> {
                     &self.ipc,
                 );
                 // Status widgets live in the shell panel and commit their own damage.
-                // The screenshot selector's output list is preserved by this probe.
+                // Aperture's output list is preserved by this probe.
                 // The material's power rules (ADR-0252): a plug, a drain past
                 // the low line or a profile change can move what is drawn.
                 // Settings shows the outcome, so a change republishes it; the
@@ -191,15 +188,34 @@ impl CompositorRuntime<'_> {
         // using the same lock-free revision gate + non-blocking `try_snapshot()`.
         let bt_rev = self.probes.bluetooth.revision();
         if bt_rev != self.probes.last_bluetooth_revision
-            && let Some(bluetooth_snap) = self.probes.bluetooth.try_snapshot()
+            && let Some((bluetooth_snap, notice)) = self.probes.bluetooth.try_update()
         {
             self.probes.last_bluetooth_revision = bt_rev;
             if let Some(event) = self.feedback.observe_bluetooth(&bluetooth_snap) {
                 self.feedback_event(event, std::time::Instant::now());
             }
-            let mut bluetooth_changed = false;
-            // Only the subsystem-owned fields reconcile here; `bluetooth_enabled`
-            // comes from the host probe, matching how `wifi_enabled` is owned.
+            if let Some(notice) = notice {
+                use crate::bluetooth::BluetoothNotice;
+                let localizer = self.shell.localizer();
+                let title = match notice {
+                    BluetoothNotice::Power { enabled: true } => localizer.bluetooth_enabled(),
+                    BluetoothNotice::Power { enabled: false } => localizer.bluetooth_disabled(),
+                    BluetoothNotice::Failed => localizer.bluetooth_failed(),
+                };
+                self.server
+                    .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(
+                        tessera_wayland::ShellOsd {
+                            kind: tessera_wayland::ShellOsdKind::Bluetooth,
+                            title,
+                            detail: None,
+                            level: None,
+                            critical: false,
+                        },
+                    ));
+            }
+            let mut bluetooth_changed =
+                self.probes.system_status.bluetooth_enabled != bluetooth_snap.enabled;
+            self.probes.system_status.bluetooth_enabled = bluetooth_snap.enabled;
             if self.probes.system_status.bluetooth_state != bluetooth_snap.state {
                 self.probes.system_status.bluetooth_state = bluetooth_snap.state;
                 bluetooth_changed = true;
@@ -246,7 +262,7 @@ impl CompositorRuntime<'_> {
         // A catalog rescan delivers its icons as decoded bitmaps on a worker
         // thread; the GPU upload for all of them is spread across frames here
         // rather than landing on one. Repaint compositor chrome only if it is
-        // actively composing (AppPicker / Vista / WindowSwitcher).
+        // actively composing (AppPicker / Vista / Reel).
         if self.advance_icon_upload() {
             self.mark_compositor_chrome_dirty();
         }

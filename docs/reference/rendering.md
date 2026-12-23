@@ -40,7 +40,7 @@ using the merged GPU render sync_file and/or KMS `OUT_FENCE_PTR`, with
 Capture, screenshot freeze, active streams, session lock, and an overlay-active
 fallback use one dedicated union composition as their source. That image is
 uploaded into every output target and presented through the target's own KMS
-slot; it is not scanned as a union swapchain. Overview, window switcher, live
+slot; it is not scanned as a union swapchain. Overview, Reel, live
 previews, soft shadows, 3D wallpaper, and workspace slides render per output.
 The union path is also the fallback when a target cannot be built. Every composite image carries a lease
 ([Optics ADR-0168](https://github.com/ming2k/optics/blob/v0.0.88/docs/adr/0168-exported-dmabuf-image-leases.md): exported dma-buf image leases);
@@ -91,7 +91,7 @@ Every condition in this table must hold for the direct plan.
 | Coverage | Buffer dimensions match the physical presentation domain (mode-sized direct scanout geometry, [ADR-0324](../adr/0324-page-flip-receipts-over-crtc-out-fences-and-direct-scanout-geometry.md)) and its origin is `(0, 0)` |
 | Geometry | Buffer transform is normal. An active `wp_viewport` is allowed only as an identity mapping: its source covers the complete physical buffer at `(0, 0)` and its destination equals the complete logical output |
 | Opacity | The format has no alpha channel, or the declared opaque region covers the complete logical surface. The logical surface is the viewport destination where one is set, otherwise the viewport source size, otherwise the buffer dimensions divided by the buffer scale |
-| Shell | No visible shell pixels, `PrivacyIndicator` ([ADR-0313](../adr/0313-privacy-indicator-outranks-every-presentation.md)), `WorkspaceGlowFilter` ([ADR-0315](../adr/0315-minimalist-cool-white-workspace-edge-glow.md)), `ScreenAnnotation` ([ADR-0316](../adr/0316-live-screen-annotation-glass.md)), overview, window switcher, or transition requires composition. Ordinary chrome stands down when a client owns the output (ADR-0183), so a window that fills the output does not block itself. |
+| Shell | No visible shell pixels, `PrivacyIndicator` ([ADR-0313](../adr/0313-privacy-indicator-outranks-every-presentation.md)), `WorkspaceGlowFilter` ([ADR-0315](../adr/0315-minimalist-cool-white-workspace-edge-glow.md)), `Ink` ([ADR-0316](../adr/0316-live-screen-annotation-glass.md)), Vista, Reel, or transition requires composition. Ordinary chrome stands down when a client owns the output (ADR-0183), so a window that fills the output does not block itself. |
 | Capture | No frame capture, screenshot freeze, or Interaction Domain capture is pending |
 | Session | The session is unlocked and the presentation target is active |
 | Cursor | The cursor is hidden or every active output has a compatible hardware cursor plane |
@@ -132,7 +132,7 @@ Direct-scanout rejection telemetry uses the following stable labels.
 | `screenshot-freeze` | A screenshot freeze session owns the visible frame |
 | `surface-transition` | A client-surface transition is active |
 | `vista` | Overview mode is visible |
-| `window-switcher` | The live window switcher is opening, visible, or closing |
+| `window-switcher` | Reel is opening, visible, or closing |
 | `visible-shell-pixels` | Shell chrome contributes pixels to the output |
 | `client-overlay` | A scene overlay (IME popup, drag icon, or client cursor surface) is visible, not a KMS overlay plane |
 | `software-cursor` | A visible cursor must be drawn into the compositor frame |
@@ -267,7 +267,7 @@ The candidate contract is deliberately narrow (ADR-0235): at most one overlay
 per output, and it must be a topmost, single-surface, fully opaque dma-buf
 toplevel whose buffer mapping a plane can express, inside one output, not overlapped by
 chrome or a software cursor, and free of color conversions, transitions,
-attention or modal feedback, captures, streams, overview, window-switcher, and
+attention or modal feedback, captures, streams, overview, Reel, and
 session-lock state.
 
 A floating window that casts a compositor shadow is still a candidate
@@ -455,22 +455,22 @@ The only cross-frame reuse is of the *filter objects* and the capture image
 itself, keyed by `(output, frame slot)` and reallocated only when the capture
 size changes — not of their contents.
 
-## Window-Switcher Transition
+## Reel Transition
 
-The window-switcher action uses this sequence:
+Reel opens and closes in the following sequence.
 
-1. Mark the switcher as a composition requirement before planning the frame.
+1. Mark Reel as a composition requirement before planning the frame.
 2. Reject direct scanout with `window-switcher`.
-3. Render a full compositor frame containing the current client scene and the
-   switcher.
+3. Render a full compositor frame containing the current client scene and
+   Reel.
 4. Reclaim the primary plane after the compositor atomic commit succeeds.
 5. Keep the existing client's fullscreen state and Wayland keyboard focus
    unchanged while previewing candidates.
-6. Raise and focus the selected window when the switcher closes.
+6. Raise and focus the selected window when Reel closes.
 7. Re-enter direct scanout on a later frame only if the resulting scene passes
    every eligibility condition again.
 
-Canceling the switcher retains the original focus. It does not send a
+Canceling Reel retains the original focus. It does not send a
 fullscreen configure round trip merely to display compositor chrome.
 
 ## Diagnostic Messages

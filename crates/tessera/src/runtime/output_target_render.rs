@@ -108,7 +108,7 @@ impl CompositorRuntime<'_> {
 
     /// Whether the normal frame can use the per-output target path.
     ///
-    /// Capture, screenshot freeze, streams, and session lock still compose into
+    /// Capture, Aperture freeze, streams, and session lock still compose into
     /// the union surface before presenting through targets. Active KMS overlay
     /// offload runs natively on per-output targets (ADR-0268).
     pub(super) fn can_render_output_targets(&self) -> bool {
@@ -116,8 +116,8 @@ impl CompositorRuntime<'_> {
             return false;
         }
         if self.server.session_locked()
-            || self.capture.screenshot_freeze.armed
-            || self.capture.screenshot_freeze.active()
+            || self.capture.aperture_freeze.armed
+            || self.capture.aperture_freeze.active()
             || self.capture.pending_capture.is_some()
             || self
                 .interaction_domains
@@ -231,7 +231,7 @@ impl CompositorRuntime<'_> {
         last_committed_hotspot: (u32, u32),
         last_committed_sprite_size: (u32, u32),
         mirror_cursor_dirty: bool,
-        window_switcher: Option<&tessera_shell::component::WindowSwitcherPresentation>,
+        reel: Option<&tessera_shell::component::ReelPresentation>,
     ) -> Result<PresentationOutcome, Box<dyn std::error::Error>> {
         let active_overlays = self.active_overlay_dmabufs();
         if active_overlays.len() != self.bypass.plane_state.aux_count() {
@@ -300,7 +300,7 @@ impl CompositorRuntime<'_> {
                 .as_ref()
                 .is_some_and(wallpaper::Wallpaper::has_model);
         let drew_preview_sources =
-            vista_active || window_switcher.is_some() || self.server.workspace_slide_pending();
+            vista_active || reel.is_some() || self.server.workspace_slide_pending();
         let special_full = drew_preview_sources || model_active;
         let shell_composes = self.shell.requires_composition();
         let software_cursor = self.uses_software_cursor();
@@ -365,7 +365,7 @@ impl CompositorRuntime<'_> {
                 client_cursor_on_hw_plane,
                 mirror_cursor_dirty,
                 changed_overlay_surfaces,
-                window_switcher,
+                reel,
                 acquire_timeout_ns,
                 groups: &groups,
                 primary: primary.as_deref(),

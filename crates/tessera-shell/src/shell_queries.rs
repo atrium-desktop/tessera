@@ -14,14 +14,14 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         self.components.iter().rposition(|component| {
             participates_in_shell_pass(
                 component.as_ref(),
-                self.screenshot_freeze,
+                self.aperture_freeze,
                 modal_active,
-                window_switcher_active,
+                reel_active,
                 exclusive_presentation_active,
             ) && component.captures_keyboard()
         })
@@ -46,16 +46,16 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         self.components
             .iter()
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -70,16 +70,16 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         self.components
             .iter()
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -115,15 +115,15 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         let mut regions: Vec<tessera_primitives::Rect> = Vec::new();
         for component in self.components.iter().filter(|component| {
             participates_in_shell_pass(
                 component.as_ref(),
-                self.screenshot_freeze,
+                self.aperture_freeze,
                 modal_active,
-                window_switcher_active,
+                reel_active,
                 exclusive_presentation_active,
             )
         }) {
@@ -166,7 +166,7 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         self.components
             .iter()
@@ -174,9 +174,9 @@ impl Shell {
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -226,10 +226,10 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         let immersive_active = modal_active
-            || window_switcher_active
+            || reel_active
             || self.immersive_elsewhere
             || self.components.iter().any(|component| {
                 component.pivot_active() || component.sheet_active() || component.vista_active()
@@ -243,14 +243,14 @@ impl Shell {
             component.update(ChromeUpdate::LauncherActive(immersive_active));
             component.update(ChromeUpdate::DockExpanded(dock_expanded));
         }
-        let freeze = self.screenshot_freeze;
+        let freeze = self.aperture_freeze;
         let events = &mut self.events;
         for component in self.components.iter_mut() {
             if participates_in_shell_pass(
                 component.as_ref(),
                 freeze,
                 modal_active,
-                window_switcher_active,
+                reel_active,
                 exclusive_presentation_active,
             ) {
                 component.key_char(&kc, events);
@@ -304,7 +304,7 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         if self
             .components
@@ -312,9 +312,9 @@ impl Shell {
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -335,16 +335,16 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         self.components
             .iter()
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -400,7 +400,7 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         // Rectangles stay disjoint. Unioning them into one bounding box is what
         // makes a regional repaint worthless in practice: the HUD sits at the top
@@ -414,9 +414,9 @@ impl Shell {
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -499,16 +499,16 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         self.components
             .iter()
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -537,18 +537,14 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         let immersive_active = self.immersive_elsewhere
             || self
                 .components
                 .iter()
                 .any(|c| c.pivot_active() || c.sheet_active() || c.vista_active());
-        if modal_active
-            || window_switcher_active
-            || exclusive_presentation_active
-            || immersive_active
-        {
+        if modal_active || reel_active || exclusive_presentation_active || immersive_active {
             return true;
         }
         // Any chrome that is not a persistent decoration owns arbitrary pixels
@@ -634,15 +630,15 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         let mut requirements = CompositionRequirements::default();
         for component in self.components.iter().filter(|component| {
             participates_in_shell_pass(
                 component.as_ref(),
-                self.screenshot_freeze,
+                self.aperture_freeze,
                 modal_active,
-                window_switcher_active,
+                reel_active,
                 exclusive_presentation_active,
             )
         }) {
@@ -686,7 +682,7 @@ impl Shell {
             .components
             .iter()
             .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
+        let reel_active = self.reel_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
         let component_deadline = self
             .components
@@ -694,9 +690,9 @@ impl Shell {
             .filter(|component| {
                 participates_in_shell_pass(
                     component.as_ref(),
-                    self.screenshot_freeze,
+                    self.aperture_freeze,
                     modal_active,
-                    window_switcher_active,
+                    reel_active,
                     exclusive_presentation_active,
                 )
             })
@@ -711,26 +707,26 @@ impl Shell {
         }
     }
 
-    /// Whether the screen annotation glass is active (`Editing` or `Pinned`,
+    /// Whether Ink is active (`Editing` or `Pinned`,
     /// ADR-0316).
-    pub fn annotation_active(&self) -> bool {
-        self.components.iter().any(|c| c.annotation_active())
+    pub fn ink_active(&self) -> bool {
+        self.components.iter().any(|c| c.ink_active())
     }
 
-    /// Combined stroke revision across registered annotation components,
+    /// Combined stroke revision across registered Ink components,
     /// bumped on every stroke mutation (draw, undo, redo, clear, destroy).
-    pub fn annotation_revision(&self) -> u64 {
+    pub fn ink_revision(&self) -> u64 {
         self.components
             .iter()
-            .fold(0u64, |acc, c| acc.wrapping_add(c.annotation_revision()))
+            .fold(0u64, |acc, c| acc.wrapping_add(c.ink_revision()))
     }
 
-    /// Vector strokes currently visible on the screen annotation glass for
+    /// Vector strokes currently visible on Ink for
     /// compositor-native path rendering (ADR-0316).
-    pub fn annotation_strokes(&self) -> Vec<crate::AnnotationStroke> {
+    pub fn ink_strokes(&self) -> Vec<crate::InkStroke> {
         self.components
             .iter()
-            .flat_map(|c| c.annotation_strokes())
+            .flat_map(|c| c.ink_strokes())
             .collect()
     }
 }

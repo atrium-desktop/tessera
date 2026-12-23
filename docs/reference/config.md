@@ -72,7 +72,7 @@ not written back to TOML.
 | `TESSERA_BACKEND` | `auto` | Presentation backend target: `auto`, `drm`, `nested`, or `headless`. When `auto`, automatically selects `nested` if `$WAYLAND_DISPLAY` is present, or `drm` on bare-metal virtual terminals. `headless` runs an offscreen virtual output (`VIRTUAL-headless`) with full Vulkan rendering and IPC capture for automated testing and CI. |
 | `TESSERA_HEADLESS_OUTPUT` | `1280x720@60@1.0` | Virtual output geometry, refresh rate, and scale (`WxH[@Hz[@scale]]`) when `TESSERA_BACKEND=headless`. |
 | `TESSERA_IPC_SOCKET` | `$XDG_RUNTIME_DIR/tessera.sock` | Session IPC socket path. The compositor binds it, and `tessera-shell`, `tessera-idle`, the `tessera` CLI, `tessera-settings` and `tessera-mcp` connect to it when no `--socket` flag is given. It must be an absolute path: the compositor refuses to start on an empty or relative value, and clients refuse to connect. It selects only the endpoint: scope executable checks and lock-screen refusal still apply. The compositor passes it on to the applications it launches. See [IPC](ipc.md). |
-| `TESSERA_PREVIEW` | unset | Direct component preview routing: `pivot`, `control-center` (or `control_center`), `skylight`, `vista`, or `switcher`. Opens directly into the requested surface on startup and isolates state in a temporary disposable sandbox directory. |
+| `TESSERA_PREVIEW` | unset | Direct component preview routing: `pivot`, `control-center` (or `control_center`), `skylight`, `vista`, or `reel` (also accepts `switcher`). Opens directly into the requested surface on startup and isolates state in a temporary disposable sandbox directory. |
 | `TESSERA_PRESENTATION_MODE` | `auto` | Unified hardware presentation bypass policy (ADR-0291): `auto` (default, enables Direct Scanout -> Overlay -> Underlay with atomic `TEST_ONLY` proof and fail-closed GPU composition) or `composite` (forces GPU composition on Primary for diagnostics). Replaces the legacy `TESSERA_OVERLAY_OFFLOAD` and `TESSERA_UNDERLAY_OFFLOAD` gates. |
 | `TESSERA_COLOR_SCHEME` | `[appearance] color_scheme`, then `system` | Process-start appearance scheme override: `dark`, `light`, or `system`. Overrides persistent configuration for the session and exports to toolkit portals without mutating configuration. Also accepts `TESSERA_THEME` as an alias. |
 | `TESSERA_AVATAR_DEBUG_ASSETS` | unset | Set to `1` in debug builds to prepend `crates/tessera-avatar/assets/debug/` to avatar discovery before system stills. Ignored in release builds. |
@@ -715,8 +715,8 @@ survives without any privilege.
 
 ## Screenshots
 
-The `[screenshot]` table controls where the interactive screenshot selector
-writes PNG files and whether saved screenshots include the cursor. Changes
+The `[screenshot]` table controls where Aperture (the interactive screenshot
+selector) writes PNG files and whether saved screenshots include the cursor. Changes
 apply on live reload. After a successful interactive capture, the compositor
 also publishes `image/png` and `text/uri-list` to the physical human seat's
 clipboard. IPC and Interaction Domain captures do not modify that clipboard.
@@ -1029,7 +1029,7 @@ Each `[[hot_zones.binding]]` entry specifies **either** `edge` (with optional
 | `skylight` | any | `click` | Mounts Skylight: its moments appear at the mount, and a click opens or closes its card (time, workspace, battery). |
 | `vista` | any | `click` | Toggles the Vista (window and workspace view). |
 | `control-center` | any | `click` | Opens Control Center. |
-| `notifications` | any | `click` | Opens notification history. |
+| `notifications` | any | `click` | Opens Echo (notification history). |
 | `show-desktop` | any | `click` | Shows the desktop. |
 | `pivot` | any | `click` | Toggles Pivot. |
 
@@ -1318,7 +1318,7 @@ Letters (`a`–`z`, lowercased), digits (`0`–`9`), and the common controls:
 | `skylight` | `toggleskylight`, `show_skylight` | Show or toggle Skylight |
 | `vista` | `togglevista` | Open or close the Vista (window and workspace view) |
 | `control_center` | `controlcenter` | Open or close the Control Center (quick controls, detail pages, tray) |
-| `notifications` | — | Open or close notification history |
+| `echo` | `toggleecho`, `toggle_echo`, `notifications` | Open or close Echo (notification history) |
 | `close` | `closefocused` | Close the focused toplevel |
 | `cycle` | `next` | Move focus to the next toplevel; while `Super` remains held, show the live preview strip |
 | `prev` | `previous`, `cycleback` | Move focus to the previous toplevel; while `Super` remains held, show the live preview strip |
@@ -1326,10 +1326,10 @@ Letters (`a`–`z`, lowercased), digits (`0`–`9`), and the common controls:
 | `workspace_prev` | `prev_workspace`, `ws_prev` | Switch to the previous workspace |
 | `fullscreen` | `toggle_fullscreen`, `togglefullscreen` | Toggle the focused toplevel between fullscreen and its prior state |
 | `always_on_top` | `alwaysontop`, `toggle_always_on_top`, `pin_window` | Keep the focused toplevel above ordinary windows, or release it |
-| `screenshot` | `snapshot`, `prtsc` | Open the interactive screenshot region selector |
-| `annotation` | `annotate`, `toggle_annotation` | Toggle the screen annotation overlay |
-| `clear_annotation` | `annotation_clear` | Clear all strokes from the screen annotation overlay |
-| `destroy_annotation` | `annotation_destroy`, `close_annotation` | Close and destroy the screen annotation overlay |
+| `aperture` | `screenshot`, `snapshot`, `prtsc` | Open Aperture (interactive screenshot region selector) |
+| `ink` | `toggle_ink`, `toggleink`, `annotation`, `annotate`, `toggle_annotation` | Toggle Ink (screen annotation overlay) |
+| `clear_ink` | `ink_clear`, `clear_annotation`, `annotation_clear` | Clear all strokes and notes from Ink |
+| `destroy_ink` | `ink_destroy`, `close_ink`, `destroy_annotation`, `annotation_destroy`, `close_annotation` | Close and destroy Ink |
 | `lock` | `lockscreen`, `lock_screen` | Secure the session with the first-party lock screen |
 | `quit` | `exit` | Quit the compositor |
 
@@ -1348,17 +1348,17 @@ configured:
 | `Super+Space` | `pivot` |
 | `Super+O` | `vista` |
 | `Super+S` | `control_center` |
-| `Super+N` | `notifications` |
+| `Super+N` | `echo` |
 | `Super+Q` | `close` |
 | `Super+Right` | `workspace_next` |
 | `Super+Left` | `workspace_prev` |
 | `Super+F11` | `fullscreen` |
 | `Super+Shift+T` | `always_on_top` |
 | `Super+L` | `lock` |
-| `Print` | `screenshot` |
-| `Super+Shift+A` | `annotation` |
-| `Super+Shift+Backspace` | `clear_annotation` |
-| `Super+Ctrl+Shift+A` | `destroy_annotation` |
+| `Print` | `aperture` |
+| `Super+Shift+A` | `ink` |
+| `Super+Shift+Backspace` | `clear_ink` |
+| `Super+Ctrl+Shift+A` | `destroy_ink` |
 | `Super+Ctrl+Q` | `quit` |
 | `Super+Shift+Return` | `quit` |
 
@@ -1422,7 +1422,7 @@ swipe's dominant direction selects the direction inside the action.
 | Name | Aliases | Effect |
 |------|---------|--------|
 | `workspace_switch` | `workspaces`, `workspace` | Horizontal: swipe left switches to the next workspace, right to the previous one |
-| `window_cycle` | `cycle_windows`, `windows`, `switcher` | Vertical: swipe up focuses the next toplevel on the current workspace, down the previous one; the live switcher stays open until the gesture ends |
+| `window_cycle` | `cycle_windows`, `windows`, `reel`, `switcher` | Vertical: swipe up or down to preview the next or previous window in Reel. End the gesture to focus it |
 | `control_center` | `controlcenter` | Vertical: swipe down opens the Control Center, up closes it; fires once per gesture |
 | `vista` | `window_vista`, `picker` | Vertical swipes move Vista with your fingers. Swipe up to open or down to close. Reversing before halfway or cancelling restores the initial state. |
 | `none` | `unbind`, `disabled` | Consume the swipe without acting; shadows the built-in default on this axis |

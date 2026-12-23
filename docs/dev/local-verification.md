@@ -68,7 +68,7 @@ when locating a session from another terminal.
 ```
 
 Nested sessions open the Control Center by default. Set `TESSERA_PREVIEW=`
-to disable it, or to `skylight`, `pivot`, `vista` or `switcher` to open that
+to disable it, or to `skylight`, `pivot`, `vista` or `reel` to open that
 surface instead. DRM uses a private D-Bus session when `dbus-run-session`
 is available. Set `TESSERA_DEV_DBUS_RUN_SESSION=0` to keep the host bus.
 
@@ -130,7 +130,7 @@ and the system-granted `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` / `LimitRTTI
 
 The script builds `tessera` together with its default supervised siblings
 (`tessera-shell`, `tessera-idle`, `tessera-lock`, `tessera-settings`,
-`tessera-networkd`, `tessera-mcp`) in one profile, writes
+`tessera-networkd`, `tessera-bluetoothd`, `tessera-mcp`) in one profile, writes
 `~/.config/systemd/user/tessera.service.d/99-tessera-dev.conf` with an empty
 leading `ExecStart=` followed by the checkout's `tessera` binary, and runs
 `systemctl --user daemon-reload`.
@@ -244,6 +244,7 @@ process, build only its package, in the same profile as the running compositor:
 | `tessera-idle` | `tessera-idle` | `cargo build --locked --profile release-fast -p tessera-idle` |
 | `tessera-lock` | `tessera-lock` | `cargo build --locked --profile release-fast -p tessera-lock` |
 | `tessera-networkd` | `tessera-network-system` | `cargo build --locked --profile release-fast -p tessera-network-system` |
+| `tessera-bluetoothd` | `tessera-bluetooth-system` | `cargo build --locked --profile release-fast -p tessera-bluetooth-system` |
 | `tessera-castd` *(optional)* | `tessera-cast` | `cargo build --locked --profile release-fast -p tessera-cast` |
 | `tessera-settings` | `tessera-settings` | `cargo build --locked --profile release-fast -p tessera-settings` |
 | `tessera-mcp` | `tessera-mcp` | `cargo build --locked --profile release-fast -p tessera-mcp` |
@@ -430,7 +431,7 @@ XDG_DATA_HOME=/tmp/tessera-dev/data \
 ```
 
 `TESSERA_PREVIEW` accepts `control-center` (or `control_center`), `skylight`,
-`vista`, `pivot`, and `switcher`. For repeated overlay work, add a non-`Super` binding to the
+`vista`, `pivot`, and `reel`. For repeated overlay work, add a non-`Super` binding to the
 development `config.toml`:
 
 ```toml

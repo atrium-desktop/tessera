@@ -25,9 +25,8 @@ The source of SIGKILL was never captured.
 A separate scheduling investigation reproduced a failure to drop realtime
 priority after capability removal. Clearing `SCHED_RESET_ON_FORK` returned
 `EPERM`. With isolated 20 ms soft and 80 ms hard limits the original
-handler led to SIGKILL and the corrected handler survived. The
-[watchdog change](../../../crates/tessera/src/runtime/sched/realtime.rs)
-is in the working tree. Deployment to the affected desktop was not verified.
+handler led to SIGKILL and the corrected handler survived in the
+[watchdog implementation](../../../crates/tessera/src/runtime/sched/realtime.rs).
 The reproduction establishes a plausible mechanism, not attribution for PID 1910.
 
 Selected fields with the separate host pressure window supplied via `--evidence`
@@ -69,11 +68,11 @@ Selected fields with the separate host pressure window supplied via `--evidence`
   bytes in a temporary state directory. This short measurement covers
   client overhead only. The ring test writes 305 samples, verifies the
   300-slot limit, and reads 299 intact samples after truncating one slot.
-- The installed compositor speaks IPC 49 and the workspace client speaks
-  IPC 50. Live regression tests used a matching loopback server. The
-  historical command and recorder ran against the actual host. Deployment,
-  [privileged trace capture](../../how-to/bare-metal-drm.md#investigate-a-compositor-killed-by-signal-9)
-  and driver-specific GPU messages on affected hardware remain unverified.
+- Live regression tests used a matching loopback server, and the historical
+  command and recorder ran against the host journal.
+  [Privileged trace capture](../../how-to/bare-metal-drm.md#investigate-a-compositor-killed-by-signal-9)
+  and driver-specific GPU messages on affected hardware remain to be collected
+  during future incidents.
 
 ## Attribution rules
 

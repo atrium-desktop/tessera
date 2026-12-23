@@ -1,0 +1,18 @@
+[package]
+name = "tessera-bluetooth"
+description = "Backend-neutral Bluetooth snapshots, service protocol, and daemon-neutral backend contract (ADR-0339)"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tessera-desktop.workspace = true
+
+[lints]
+workspace = true

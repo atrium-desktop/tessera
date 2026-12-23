@@ -1,7 +1,7 @@
-//! Held-Super window switcher chrome.
+//! Reel shows live window previews while Super is held or a swipe is active.
 //!
 //! The compositor renderer paints each live window into the preview rects
-//! from `crate::layout::window_switcher`; this component adds the glass panel,
+//! from `crate::layout::reel`; this component adds the glass panel,
 //! selection focus, icons, labels, shared carousel animation, and pointer
 //! hit-testing. Releasing Super or clicking a card closes the strip.
 
@@ -14,7 +14,7 @@ use tessera_design::{Design, PreviewSelectionStyle};
 use crate::component::preview;
 use crate::component::{
     Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, IconSet, Localizer, Message, PreviewCard,
-    WindowSwitcherPresentation, ellipsize, window_title,
+    ReelPresentation, ellipsize, window_title,
 };
 use tessera_desktop::window::Window;
 use tessera_desktop::window::WindowId;
@@ -33,7 +33,7 @@ fn wrapped_slot(slot: f32, ring: f32) -> f32 {
     slot - ring * (slot / ring + 0.5).floor()
 }
 
-pub struct WindowSwitcher {
+pub struct Reel {
     open: bool,
     visibility: f32,
     anim_active: bool,
@@ -48,7 +48,7 @@ pub struct WindowSwitcher {
     /// Frozen at session start so a count change cannot swap a fixed strip for
     /// a carousel (or back) while the user is looking at it.
     mode_locked: bool,
-    mode: crate::layout::window_switcher::Mode,
+    mode: crate::layout::reel::Mode,
     animated_cards: HashMap<WindowId, AnimCard>,
     /// Fractional slot per window, kept within half a turn of the centre.
     /// Adjacent copies preserve visual continuity across the seam.
@@ -61,27 +61,27 @@ pub struct WindowSwitcher {
     /// one before it. Kept as the union through a transition so the vacated
     /// edge is repainted even while the body shrinks.
     damage_panel: Option<tessera_primitives::Rect>,
-    presentation: Option<WindowSwitcherPresentation>,
+    presentation: Option<ReelPresentation>,
     hovered: Option<WindowId>,
     /// Whether the card under the pointer changed on the frame most recently
     /// prepared. Damage assessment runs after preparation, so it must be able
     /// to repaint the wash the previous frame left behind even though the new
     /// hover is already `None`.
     hover_dirty: bool,
-    /// The design snapshot the switcher paints from, from
+    /// The design snapshot Reel paints from, from
     /// [`ChromeUpdate::Appearance`]. Seeded on registration by
     /// [`crate::Shell::add`] and refreshed when the desktop color scheme
     /// changes; defaults to the dark appearance until the first update arrives.
     design: Design,
 }
 
-impl Default for WindowSwitcher {
+impl Default for Reel {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl WindowSwitcher {
+impl Reel {
     pub fn new() -> Self {
         Self {
             open: false,
@@ -92,7 +92,7 @@ impl WindowSwitcher {
             order: Vec::new(),
             layout_key: None,
             mode_locked: false,
-            mode: crate::layout::window_switcher::Mode::Fixed,
+            mode: crate::layout::reel::Mode::Fixed,
             animated_cards: HashMap::new(),
             animated_slots: HashMap::new(),
             animated_selection: None,
@@ -105,7 +105,7 @@ impl WindowSwitcher {
         }
     }
 
-    fn start_window_switcher(&mut self) {
+    fn start_reel(&mut self) {
         if !self.open {
             self.order.clear();
             self.layout_key = None;
@@ -132,7 +132,7 @@ impl WindowSwitcher {
         self.mode_locked = false;
     }
 
-    fn finish_window_switcher(&mut self) {
+    fn finish_reel(&mut self) {
         if self.open {
             self.open = false;
             if self.visibility > 0.002 {
@@ -169,7 +169,7 @@ impl WindowSwitcher {
         windows: &[Window],
         session_order: &[WindowId],
         selected: Option<WindowId>,
-    ) -> Option<WindowSwitcherPresentation> {
+    ) -> Option<ReelPresentation> {
         let dt = input.dt().max(0.0);
         self.advance_visibility(dt);
         if self.visibility <= 0.001 && !self.open {
@@ -182,7 +182,7 @@ impl WindowSwitcher {
         if self.open {
             // The compositor owns the frozen eligible set. Replacing from its
             // snapshot removes closed windows but deliberately ignores newly
-            // mapped windows until the next switcher session.
+            // mapped windows until the next Reel session.
             self.order = session_order
                 .iter()
                 .copied()
@@ -218,7 +218,7 @@ impl WindowSwitcher {
         if self.layout_key != Some(display_key) || !self.mode_locked {
             // A display change re-derives the model so it still fits; only a
             // count change inside one session leaves the locked model alone.
-            self.mode = crate::layout::window_switcher::mode(display, self.order.len());
+            self.mode = crate::layout::reel::mode(display, self.order.len());
             self.layout_key = Some(display_key);
             self.animated_cards.clear();
             self.animated_slots.clear();
@@ -230,7 +230,7 @@ impl WindowSwitcher {
             self.mode_locked = true;
         }
 
-        let target = crate::layout::window_switcher::layout_for_mode(
+        let target = crate::layout::reel::layout_for_mode(
             display,
             self.order.len(),
             selected_index,
@@ -269,7 +269,7 @@ impl WindowSwitcher {
         let mut selection_moving = false;
 
         match self.mode {
-            crate::layout::window_switcher::Mode::Fixed => {
+            crate::layout::reel::Mode::Fixed => {
                 let target_cards = target
                     .cards
                     .iter()
@@ -306,7 +306,7 @@ impl WindowSwitcher {
                     false
                 };
             }
-            crate::layout::window_switcher::Mode::Carousel => {
+            crate::layout::reel::Mode::Carousel => {
                 // Animate one continuous slot scalar per window. A card crossing
                 // the ring seam moves exactly one slot like every other card;
                 // its equivalent copy one ring away supplies the visible card
@@ -336,8 +336,7 @@ impl WindowSwitcher {
                     *current = wrapped_slot(*current, ring);
                     for lane in -1..=1 {
                         let slot = *current + lane as f32 * ring;
-                        let card =
-                            crate::layout::window_switcher::carousel_card(display, count, slot);
+                        let card = crate::layout::reel::carousel_card(display, count, slot);
                         if !intersects(panel, card.outer) {
                             continue;
                         }
@@ -369,7 +368,7 @@ impl WindowSwitcher {
 
                 self.animated_selection = (count > 0).then(|| {
                     AnimCard::from_card(preview::selected_geometry(
-                        crate::layout::window_switcher::carousel_card(display, count, 0.0),
+                        crate::layout::reel::carousel_card(display, count, 0.0),
                         PreviewSelectionStyle::Staged,
                         &design,
                     ))
@@ -396,7 +395,7 @@ impl WindowSwitcher {
             self.anim_active = (self.visibility - if self.open { 1.0 } else { 0.0 }).abs() > 0.002;
         }
 
-        let presentation = WindowSwitcherPresentation {
+        let presentation = ReelPresentation {
             mode: self.mode,
             panel,
             cards,
@@ -409,10 +408,10 @@ impl WindowSwitcher {
         Some(presentation)
     }
 
-    /// The output region the settled switcher may repaint.
+    /// The output region Reel may repaint once settled.
     ///
     /// While the scrim is fading the whole output is live, so there is no
-    /// narrower answer. Once the fade has resolved, every pixel the switcher
+    /// narrower answer. Once the fade has resolved, every pixel Reel
     /// owns is inside the floating panel's body and its painted elevation halo;
     /// the live previews and labels are clipped to that same body. Reporting
     /// this band keeps a settling card, a hover change, or an animated panel
@@ -448,7 +447,7 @@ impl WindowSwitcher {
     }
 }
 
-impl Chrome for WindowSwitcher {
+impl Chrome for Reel {
     fn layer(&self) -> crate::ChromeLayer {
         crate::ChromeLayer::Exclusive
     }
@@ -483,11 +482,11 @@ impl Chrome for WindowSwitcher {
                     .find(|window| window.id == id)
                     .is_some_and(|window| !window.read_only)
             {
-                out.window_switcher_pick = Some(id);
+                out.reel_pick = Some(id);
             } else {
-                out.window_switcher_cancel = true;
+                out.reel_cancel = true;
             }
-            self.finish_window_switcher();
+            self.finish_reel();
         }
 
         // The whole strip fades through the optics-ui opacity switch; per-item
@@ -498,7 +497,7 @@ impl Chrome for WindowSwitcher {
         let panel_material = preview::panel_material(&design);
         tessera_design::materials::place_floating(
             frame,
-            "tessera-window-switcher-panel",
+            "tessera-reel-panel",
             tessera_design::SurfaceRole::FloatingPanel,
             &design,
             panel,
@@ -529,7 +528,7 @@ impl Chrome for WindowSwitcher {
         {
             let selection = to_ui(visible);
             frame.place(
-                "tessera-window-switcher-selection",
+                "tessera-reel-selection",
                 &chrome_place(
                     selection,
                     preview::card_material(
@@ -569,7 +568,7 @@ impl Chrome for WindowSwitcher {
             {
                 let outer = to_ui(visible);
                 frame.place(
-                    &format!("tessera-window-switcher-card-{index}"),
+                    &format!("tessera-reel-card-{index}"),
                     &chrome_place(
                         outer,
                         preview::card_material(
@@ -613,7 +612,7 @@ impl Chrome for WindowSwitcher {
                 (label_rect.w - occupied_width).max(0.0),
             );
             frame.place(
-                &format!("tessera-window-switcher-label-{index}"),
+                &format!("tessera-reel-label-{index}"),
                 &chrome_place(
                     label_rect,
                     LayoutOpts {
@@ -659,14 +658,14 @@ impl Chrome for WindowSwitcher {
         frame.set_opacity(1.0);
     }
 
-    fn prepare_window_switcher(
+    fn prepare_reel(
         &mut self,
         input: &Input,
         display: tessera_primitives::Rect,
         windows: &[Window],
         order: &[WindowId],
         selected: Option<WindowId>,
-    ) -> Option<WindowSwitcherPresentation> {
+    ) -> Option<ReelPresentation> {
         self.prepare(input, display, windows, order, selected)
     }
 
@@ -676,8 +675,8 @@ impl Chrome for WindowSwitcher {
 
     fn key_char(&mut self, key: &KeyChar, out: &mut ChromeEvents) {
         if self.open && matches!(key_action(key.keysym, key.ch), KeyAction::Escape) {
-            out.window_switcher_cancel = true;
-            self.finish_window_switcher();
+            out.reel_cancel = true;
+            self.finish_reel();
         }
     }
 
@@ -732,7 +731,7 @@ impl Chrome for WindowSwitcher {
     }
 
     #[cfg(test)]
-    fn window_switcher_probe(
+    fn reel_probe(
         &self,
     ) -> Option<(
         bool,
@@ -765,13 +764,13 @@ impl Chrome for WindowSwitcher {
 
     fn command(&mut self, command: &ChromeCommand<'_>, _out: &mut ChromeEvents) {
         match command {
-            ChromeCommand::StartWindowSwitcher => self.start_window_switcher(),
-            ChromeCommand::FinishWindowSwitcher => self.finish_window_switcher(),
+            ChromeCommand::StartReel => self.start_reel(),
+            ChromeCommand::FinishReel => self.finish_reel(),
             _ => {}
         }
     }
 
-    fn window_switcher_active(&self) -> bool {
+    fn reel_active(&self) -> bool {
         self.open || self.visibility > 0.01
     }
 }
@@ -806,7 +805,7 @@ fn push_card(
     cards: &mut Vec<PreviewCard>,
     panel: tessera_primitives::Rect,
     window: WindowId,
-    geometry: crate::layout::window_switcher::Card,
+    geometry: crate::layout::reel::Card,
     design: &Design,
 ) {
     if intersects(panel, geometry.outer) {
@@ -839,7 +838,7 @@ fn visible_rect(
 /// be inside the panel: shifting a left-clipped label to the panel edge would
 /// paint a title that is not actually there.
 fn clipped_label_rect(
-    card: crate::layout::window_switcher::Card,
+    card: crate::layout::reel::Card,
     panel: tessera_primitives::Rect,
 ) -> Option<tessera_primitives::Rect> {
     let label = card.label;
@@ -867,7 +866,7 @@ fn clipped_label_rect(
 /// every frame had a fixed point one pixel away from its target and never
 /// reached it: the blend resolved anything inside 0.75 px to the target, the
 /// next step landed on `target ± 1`, and "still moving" stayed true forever. The
-/// switcher consequently reported an animation in flight on every frame it was
+/// Reel consequently reported an animation in flight on every frame it was
 /// open — a full-output repaint, plus a re-composite of every card's live client
 /// surface, at the panel refresh rate, for a strip that was not moving.
 ///
@@ -882,7 +881,7 @@ struct AnimCard {
 }
 
 impl AnimCard {
-    fn from_card(card: crate::layout::window_switcher::Card) -> Self {
+    fn from_card(card: crate::layout::reel::Card) -> Self {
         Self {
             outer: AnimRect::from_rect(card.outer),
             preview: AnimRect::from_rect(card.preview),
@@ -891,8 +890,8 @@ impl AnimCard {
     }
 
     /// The settled layout card this presents as.
-    fn to_card(self) -> crate::layout::window_switcher::Card {
-        crate::layout::window_switcher::Card {
+    fn to_card(self) -> crate::layout::reel::Card {
+        crate::layout::reel::Card {
             outer: self.outer.to_rect(),
             preview: self.preview.to_rect(),
             label: self.label.to_rect(),
@@ -978,7 +977,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switcher_hierarchy_breadcrumb_resolves_nested_chain() {
+    fn reel_hierarchy_breadcrumb_resolves_nested_chain() {
         let parent = Window {
             id: WindowId(1),
             title: Some("GIMP".into()),
@@ -1010,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn switcher_hierarchy_indicates_suspended_modal_state() {
+    fn reel_hierarchy_indicates_suspended_modal_state() {
         let parent = Window {
             id: WindowId(1),
             title: Some("Settings".into()),
@@ -1028,41 +1027,41 @@ mod tests {
     }
 
     #[test]
-    fn held_switcher_opens_and_modifier_release_closes_it() {
-        let mut switcher = WindowSwitcher::new();
+    fn held_reel_opens_and_modifier_release_closes_it() {
+        let mut reel = Reel::new();
         // Immediate release before any visible frame must not spin `anim_pending`.
-        switcher.start_window_switcher();
-        assert!(switcher.window_switcher_active());
-        switcher.finish_window_switcher();
-        assert!(!switcher.open);
-        assert!(!switcher.anim_pending());
-        assert!(!switcher.window_switcher_active());
+        reel.start_reel();
+        assert!(reel.reel_active());
+        reel.finish_reel();
+        assert!(!reel.open);
+        assert!(!reel.anim_pending());
+        assert!(!reel.reel_active());
 
         // Once visible, releasing the modifier starts the fade-out animation.
         let (windows, order) = windows(2);
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
-        switcher.start_window_switcher();
-        switcher.prepare(
+        reel.start_reel();
+        reel.prepare(
             &Input::new((1920.0, 1080.0), 0.016),
             display,
             &windows,
             &order,
             Some(order[0]),
         );
-        assert!(switcher.visibility > 0.002);
-        switcher.finish_window_switcher();
-        assert!(!switcher.open);
-        assert!(switcher.anim_pending());
+        assert!(reel.visibility > 0.002);
+        reel.finish_reel();
+        assert!(!reel.open);
+        assert!(reel.anim_pending());
     }
 
     #[test]
     fn card_animation_converges_without_overshoot() {
-        let from = crate::layout::window_switcher::Card {
+        let from = crate::layout::reel::Card {
             outer: tessera_primitives::Rect::new(0, 10, 100, 80),
             preview: tessera_primitives::Rect::new(0, 10, 100, 50),
             label: tessera_primitives::Rect::new(0, 60, 100, 30),
         };
-        let to = crate::layout::window_switcher::Card {
+        let to = crate::layout::reel::Card {
             outer: tessera_primitives::Rect::new(200, 10, 100, 80),
             preview: tessera_primitives::Rect::new(200, 10, 100, 50),
             label: tessera_primitives::Rect::new(200, 60, 100, 30),
@@ -1075,7 +1074,7 @@ mod tests {
     /// The eased geometry is floating point, so it converges on its target
     /// exactly instead of stalling one pixel short of it.
     ///
-    /// Quantising the animation state every frame gave the switcher a stable
+    /// Quantising the animation state every frame gave Reel a stable
     /// fixed point one pixel away from the layout target: `lerp` resolved
     /// anything inside 0.75 px to the target, the next blend landed on
     /// `target ± 1`, and the pair was a cycle. Every open frame then reported an
@@ -1084,12 +1083,12 @@ mod tests {
     /// was standing still.
     #[test]
     fn animated_card_geometry_reaches_its_target_exactly() {
-        let target = crate::layout::window_switcher::Card {
+        let target = crate::layout::reel::Card {
             outer: tessera_primitives::Rect::new(457, 445, 238, 190),
             preview: tessera_primitives::Rect::new(457, 445, 238, 152),
             label: tessera_primitives::Rect::new(457, 597, 238, 38),
         };
-        let from = AnimCard::from_card(crate::layout::window_switcher::Card {
+        let from = AnimCard::from_card(crate::layout::reel::Card {
             outer: tessera_primitives::Rect::new(453, 441, 242, 194),
             preview: tessera_primitives::Rect::new(453, 441, 242, 156),
             label: tessera_primitives::Rect::new(453, 595, 242, 38),
@@ -1104,7 +1103,7 @@ mod tests {
         }
         assert!(
             frames < 600,
-            "the eased card must converge, or the switcher animates forever"
+            "the eased card must converge, or Reel animates forever"
         );
         assert!(!current.is_moving(target_anim));
         assert_eq!(
@@ -1116,22 +1115,22 @@ mod tests {
 
     #[test]
     fn fixed_mode_stages_only_the_selected_card() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.set_reduced_motion(true);
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.set_reduced_motion(true);
+        reel.start_reel();
         let input = Input::default();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let (windows, order) = windows(4);
 
-        let first = switcher
+        let first = reel
             .prepare(&input, display, &windows, &order, Some(order[0]))
             .unwrap();
-        let last = switcher
+        let last = reel
             .prepare(&input, display, &windows, &order, Some(order[3]))
             .unwrap();
-        let base = crate::layout::window_switcher::fixed_layout(display, order.len());
+        let base = crate::layout::reel::fixed_layout(display, order.len());
 
-        assert_eq!(first.mode, crate::layout::window_switcher::Mode::Fixed);
+        assert_eq!(first.mode, crate::layout::reel::Mode::Fixed);
         let first_selected = first
             .cards
             .iter()
@@ -1171,17 +1170,17 @@ mod tests {
 
     #[test]
     fn carousel_wraps_through_the_adjacent_slot_with_a_centred_indicator() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.set_reduced_motion(true);
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.set_reduced_motion(true);
+        reel.start_reel();
         let input = Input::default();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let (windows, order) = windows(5);
 
-        let before = switcher
+        let before = reel
             .prepare(&input, display, &windows, &order, Some(order[4]))
             .unwrap();
-        let after = switcher
+        let after = reel
             .prepare(&input, display, &windows, &order, Some(order[0]))
             .unwrap();
         let centre = display.size.w / 2;
@@ -1200,7 +1199,7 @@ mod tests {
             .geometry
             .outer;
 
-        assert_eq!(after.mode, crate::layout::window_switcher::Mode::Carousel);
+        assert_eq!(after.mode, crate::layout::reel::Mode::Carousel);
         assert!(incoming_before.origin.x + incoming_before.size.w / 2 > centre);
         assert_eq!(incoming_after.origin.x + incoming_after.size.w / 2, centre);
         let indicator = after.selection_indicator.unwrap().outer;
@@ -1214,15 +1213,15 @@ mod tests {
         for count in [5, 6] {
             let (windows, order) = windows(count);
             for reduced in [false, true] {
-                let mut switcher = WindowSwitcher::new();
-                switcher.set_reduced_motion(reduced);
-                switcher.start_window_switcher();
+                let mut reel = Reel::new();
+                reel.set_reduced_motion(reduced);
+                reel.start_reel();
                 let laps = order.iter().cycle().take(4 * order.len());
                 let back = order.iter().rev().cycle().take(8 * order.len());
                 for (step, &selected) in laps.chain(back).enumerate() {
                     // Ten key repeats per second at 60 Hz.
                     for _ in 0..6 {
-                        let frame = switcher
+                        let frame = reel
                             .prepare(&input, display, &windows, &order, Some(selected))
                             .unwrap();
                         let centre = frame.selection_indicator.unwrap().outer;
@@ -1241,10 +1240,10 @@ mod tests {
 
     #[test]
     fn escape_requests_cancellation_without_selecting_a_window() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.start_reel();
         let mut out = ChromeEvents::default();
-        switcher.key_char(
+        reel.key_char(
             &KeyChar {
                 keysym: tessera_primitives::input::XKB_KEY_Escape,
                 ch: None,
@@ -1253,16 +1252,16 @@ mod tests {
             &mut out,
         );
 
-        assert!(out.window_switcher_cancel);
-        assert!(out.window_switcher_pick.is_none());
-        assert!(!switcher.open);
+        assert!(out.reel_cancel);
+        assert!(out.reel_pick.is_none());
+        assert!(!reel.open);
     }
 
     #[test]
-    fn the_visible_switcher_panel_is_one_painted_body() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.presentation = Some(WindowSwitcherPresentation {
-            mode: crate::layout::window_switcher::Mode::Fixed,
+    fn the_visible_reel_panel_is_one_painted_body() {
+        let mut reel = Reel::new();
+        reel.presentation = Some(ReelPresentation {
+            mode: crate::layout::reel::Mode::Fixed,
             panel: tessera_primitives::Rect::new(200, 160, 640, 240),
             cards: Vec::new(),
             selection_indicator: None,
@@ -1287,19 +1286,18 @@ mod tests {
 
     #[test]
     fn batched_half_turn_keeps_carousel_cards_one_slot_apart() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.start_reel();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let (windows, order) = windows(6);
         let input = Input::new((1920., 1080.), 1. / 60.);
         // Several key repeats can arrive before a single redraw.
         for index in [0, 3, 0, 5, 2, 5] {
-            switcher
-                .prepare(&input, display, &windows, &order, Some(order[index]))
+            reel.prepare(&input, display, &windows, &order, Some(order[index]))
                 .unwrap();
             for pair in order.windows(2) {
-                let gap = (switcher.animated_slots[&pair[1]] - switcher.animated_slots[&pair[0]])
-                    .rem_euclid(6.);
+                let gap =
+                    (reel.animated_slots[&pair[1]] - reel.animated_slots[&pair[0]]).rem_euclid(6.);
                 assert!((gap - 1.).abs() < 0.001, "index={index}, gap={gap}");
             }
         }
@@ -1307,24 +1305,24 @@ mod tests {
 
     #[test]
     fn carousel_animation_carries_the_seam_card_by_one_slot() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.start_reel();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let (windows, order) = windows(5);
         let input = Input::new((1920.0, 1080.0), 1.0 / 60.0);
 
-        let before = switcher
+        let before = reel
             .prepare(&input, display, &windows, &order, Some(order[4]))
             .unwrap();
-        assert_eq!(before.mode, crate::layout::window_switcher::Mode::Carousel);
+        assert_eq!(before.mode, crate::layout::reel::Mode::Carousel);
         let seam = order[2];
-        let seam_before = switcher.animated_slots[&seam];
+        let seam_before = reel.animated_slots[&seam];
         assert_eq!(seam_before, -2.0);
 
-        let after = switcher
+        let after = reel
             .prepare(&input, display, &windows, &order, Some(order[0]))
             .unwrap();
-        let seam_after = switcher.animated_slots[&seam];
+        let seam_after = reel.animated_slots[&seam];
         assert!(
             seam_after < seam_before,
             "the seam card moves with the strip instead of jumping to +2"
@@ -1345,23 +1343,23 @@ mod tests {
 
     #[test]
     fn the_spatial_mode_is_frozen_for_the_session() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.set_reduced_motion(true);
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.set_reduced_motion(true);
+        reel.start_reel();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let input = Input::default();
         let (windows, order) = windows(5);
 
-        let first = switcher
+        let first = reel
             .prepare(&input, display, &windows, &order, Some(order[0]))
             .unwrap();
-        assert_eq!(first.mode, crate::layout::window_switcher::Mode::Carousel);
+        assert_eq!(first.mode, crate::layout::reel::Mode::Carousel);
 
         // A window closing mid-session retargets the remaining cards, but the
         // carousel model stays put; it must not swap to a fixed strip.
         let remaining = &order[..3];
         let remaining_windows = &windows[..3];
-        let after = switcher
+        let after = reel
             .prepare(
                 &input,
                 display,
@@ -1370,13 +1368,9 @@ mod tests {
                 Some(remaining[0]),
             )
             .unwrap();
-        assert_eq!(after.mode, crate::layout::window_switcher::Mode::Carousel);
+        assert_eq!(after.mode, crate::layout::reel::Mode::Carousel);
         assert_eq!(
-            switcher
-                .animated_slots
-                .keys()
-                .copied()
-                .collect::<HashSet<_>>(),
+            reel.animated_slots.keys().copied().collect::<HashSet<_>>(),
             remaining.iter().copied().collect::<HashSet<_>>(),
             "surviving cards keep their animation state"
         );
@@ -1385,7 +1379,7 @@ mod tests {
     #[test]
     fn labels_are_confined_to_the_panel_edge() {
         let panel = tessera_primitives::Rect::new(100, 100, 200, 100);
-        let card = |x: i32| crate::layout::window_switcher::Card {
+        let card = |x: i32| crate::layout::reel::Card {
             outer: tessera_primitives::Rect::new(x, 120, 100, 60),
             preview: tessera_primitives::Rect::new(x, 120, 100, 22),
             label: tessera_primitives::Rect::new(x, 142, 100, 38),
@@ -1402,7 +1396,7 @@ mod tests {
         // Fully inside is unchanged.
         assert_eq!(clipped_label_rect(card(150), panel), Some(card(150).label));
         // Vertically outside the panel is not visible.
-        let below = crate::layout::window_switcher::Card {
+        let below = crate::layout::reel::Card {
             outer: tessera_primitives::Rect::new(150, 220, 100, 60),
             preview: tessera_primitives::Rect::new(150, 220, 100, 22),
             label: tessera_primitives::Rect::new(150, 242, 100, 38),
@@ -1412,12 +1406,12 @@ mod tests {
 
     #[test]
     fn hover_is_resolved_before_damage_and_inside_the_panel() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.set_reduced_motion(true);
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.set_reduced_motion(true);
+        reel.start_reel();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let (windows, order) = windows(5);
-        let first = switcher
+        let first = reel
             .prepare(&Input::default(), display, &windows, &order, Some(order[0]))
             .unwrap();
         let selected = first
@@ -1433,24 +1427,22 @@ mod tests {
             (selected.origin.x + selected.size.w / 2) as f32,
             (selected.origin.y + selected.size.h / 2) as f32,
         );
-        switcher
-            .prepare(&input, display, &windows, &order, Some(order[0]))
+        reel.prepare(&input, display, &windows, &order, Some(order[0]))
             .unwrap();
-        assert_eq!(switcher.hovered, Some(order[0]));
-        assert!(switcher.anim_pending());
+        assert_eq!(reel.hovered, Some(order[0]));
+        assert!(reel.anim_pending());
 
         // A pointer outside the panel is not a card hit even when an off-panel
         // copy of a card happens to contain that point.
         input.set_cursor((display.size.w + 40) as f32, (display.size.h / 2) as f32);
-        switcher
-            .prepare(&input, display, &windows, &order, Some(order[0]))
+        reel.prepare(&input, display, &windows, &order, Some(order[0]))
             .unwrap();
-        assert_eq!(switcher.hovered, None);
+        assert_eq!(reel.hovered, None);
         // The wash the previous frame painted must still be damaged even
         // though the new hover is already `None`.
-        assert!(switcher.hover_dirty);
+        assert!(reel.hover_dirty);
         assert!(
-            !switcher
+            !reel
                 .pointer_damage_regions(
                     (display.size.w + 40) as f32,
                     (display.size.h / 2) as f32,
@@ -1465,34 +1457,32 @@ mod tests {
         );
 
         // A second move in the same empty region changes nothing.
-        switcher
-            .prepare(&input, display, &windows, &order, Some(order[0]))
+        reel.prepare(&input, display, &windows, &order, Some(order[0]))
             .unwrap();
-        assert!(!switcher.hover_dirty);
+        assert!(!reel.hover_dirty);
         assert!(
-            switcher
-                .pointer_damage_regions(
-                    (display.size.w + 40) as f32,
-                    (display.size.h / 2) as f32,
-                    (display.size.w as f32, display.size.h as f32),
-                    &windows,
-                    &WorkspaceSnapshot {
-                        outputs: Vec::new()
-                    },
-                )
-                .unwrap()
-                .is_empty()
+            reel.pointer_damage_regions(
+                (display.size.w + 40) as f32,
+                (display.size.h / 2) as f32,
+                (display.size.w as f32, display.size.h as f32),
+                &windows,
+                &WorkspaceSnapshot {
+                    outputs: Vec::new()
+                },
+            )
+            .unwrap()
+            .is_empty()
         );
     }
 
     #[test]
     fn the_selected_card_is_presented_last_for_both_passes() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.set_reduced_motion(true);
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.set_reduced_motion(true);
+        reel.start_reel();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let (windows, order) = windows(5);
-        let presentation = switcher
+        let presentation = reel
             .prepare(&Input::default(), display, &windows, &order, Some(order[0]))
             .unwrap();
         assert_eq!(presentation.cards.last().unwrap().window, order[0]);
@@ -1500,19 +1490,19 @@ mod tests {
 
     #[test]
     fn a_closing_window_animates_the_panel_body_with_the_cards() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.start_reel();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let input = Input::new((1920.0, 1080.0), 1.0 / 60.0);
         let (windows, order) = windows(4);
 
-        let before = switcher
+        let before = reel
             .prepare(&input, display, &windows, &order, Some(order[0]))
             .unwrap();
-        assert_eq!(before.mode, crate::layout::window_switcher::Mode::Fixed);
+        assert_eq!(before.mode, crate::layout::reel::Mode::Fixed);
 
         let remaining = &order[..3];
-        let after = switcher
+        let after = reel
             .prepare(
                 &input,
                 display,
@@ -1521,30 +1511,27 @@ mod tests {
                 Some(remaining[0]),
             )
             .unwrap();
-        let target = crate::layout::window_switcher::fixed_layout(display, 3)
-            .panel
-            .size
-            .w;
+        let target = crate::layout::reel::fixed_layout(display, 3).panel.size.w;
         assert!(after.panel.size.w < before.panel.size.w);
         assert!(
             after.panel.size.w > target,
             "the body eases toward the narrower target instead of snapping"
         );
-        assert!(switcher.anim_pending());
+        assert!(reel.anim_pending());
     }
 
     #[test]
-    fn a_settled_switcher_reports_only_its_panel_band() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.set_reduced_motion(true);
-        switcher.start_window_switcher();
+    fn a_settled_reel_reports_only_its_panel_band() {
+        let mut reel = Reel::new();
+        reel.set_reduced_motion(true);
+        reel.start_reel();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let (windows, order) = windows(4);
-        let presentation = switcher
+        let presentation = reel
             .prepare(&Input::default(), display, &windows, &order, Some(order[0]))
             .unwrap();
 
-        let regions = switcher.damage_regions(&windows, (1920.0, 1080.0)).unwrap();
+        let regions = reel.damage_regions(&windows, (1920.0, 1080.0)).unwrap();
         assert_eq!(regions.len(), 1);
         let region = regions[0];
         assert!(region.w < 1920.0 && region.h < 1080.0);
@@ -1556,27 +1543,23 @@ mod tests {
 
         // The closing fade keeps the full-output scrim live, so no narrower
         // answer is honest.
-        switcher.finish_window_switcher();
-        assert!(
-            switcher
-                .damage_regions(&windows, (1920.0, 1080.0))
-                .is_none()
-        );
+        reel.finish_reel();
+        assert!(reel.damage_regions(&windows, (1920.0, 1080.0)).is_none());
     }
 
     #[test]
     fn pointer_damage_is_empty_outside_the_panel_and_non_empty_inside() {
-        let mut switcher = WindowSwitcher::new();
-        switcher.set_reduced_motion(true);
-        switcher.start_window_switcher();
+        let mut reel = Reel::new();
+        reel.set_reduced_motion(true);
+        reel.start_reel();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let (windows, order) = windows(4);
-        let presentation = switcher
+        let presentation = reel
             .prepare(&Input::default(), display, &windows, &order, Some(order[0]))
             .unwrap();
         let panel = presentation.panel;
 
-        let outside = switcher
+        let outside = reel
             .pointer_damage_regions(
                 -20.0,
                 panel.origin.y as f32 + 10.0,
@@ -1589,7 +1572,7 @@ mod tests {
             .unwrap();
         assert!(outside.is_empty());
 
-        let inside = switcher
+        let inside = reel
             .pointer_damage_regions(
                 (panel.origin.x + panel.size.w / 2) as f32,
                 (panel.origin.y + panel.size.h / 2) as f32,
@@ -1605,9 +1588,9 @@ mod tests {
     }
 
     #[test]
-    fn the_selected_switcher_card_reads_through_a_painted_wash() {
+    fn the_selected_reel_card_reads_through_a_painted_wash() {
         let selected = WindowId(7);
-        let card = crate::layout::window_switcher::Card {
+        let card = crate::layout::reel::Card {
             outer: tessera_primitives::Rect::new(240, 182, 220, 170),
             preview: tessera_primitives::Rect::new(240, 182, 220, 132),
             label: tessera_primitives::Rect::new(240, 314, 220, 38),
@@ -1628,33 +1611,32 @@ mod tests {
     }
 
     #[test]
-    fn switcher_dismisses_when_there_are_no_windows() {
-        let mut switcher = WindowSwitcher::new();
+    fn reel_dismisses_when_there_are_no_windows() {
+        let mut reel = Reel::new();
         let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
         let input = Input::new((1920.0, 1080.0), 0.016);
 
-        switcher.start_window_switcher();
-        let presentation = switcher.prepare(&input, display, &[], &[], None);
+        reel.start_reel();
+        let presentation = reel.prepare(&input, display, &[], &[], None);
         assert!(presentation.is_none());
-        assert!(!switcher.window_switcher_active());
-        assert!(!switcher.captures_keyboard());
-        assert!(!switcher.anim_pending());
+        assert!(!reel.reel_active());
+        assert!(!reel.captures_keyboard());
+        assert!(!reel.anim_pending());
 
         // Closing the last window mid-session also dismisses the strip instead
         // of presenting an empty panel.
         let (windows, order) = windows(1);
-        switcher.start_window_switcher();
+        reel.start_reel();
         assert!(
-            switcher
-                .prepare(&input, display, &windows, &order, Some(order[0]))
+            reel.prepare(&input, display, &windows, &order, Some(order[0]))
                 .is_some()
         );
-        assert!(switcher.window_switcher_active());
+        assert!(reel.reel_active());
 
-        let after_close = switcher.prepare(&input, display, &[], &[], None);
+        let after_close = reel.prepare(&input, display, &[], &[], None);
         assert!(after_close.is_none());
-        assert!(!switcher.window_switcher_active());
-        assert!(!switcher.captures_keyboard());
-        assert!(!switcher.anim_pending());
+        assert!(!reel.reel_active());
+        assert!(!reel.captures_keyboard());
+        assert!(!reel.anim_pending());
     }
 }

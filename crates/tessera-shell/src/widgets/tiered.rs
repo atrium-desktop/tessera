@@ -184,6 +184,32 @@ pub(crate) fn tiered_level(
     tiered(f, id, tiers, active, indicator, hud, None, size)
 }
 
+/// Peak hover lift for an unselected compact level mark, interpolated smoothly
+/// along Optics' `hover_t` (which also covers keyboard focus).
+const LEVEL_HOVER_LIFT: f32 = 0.16;
+
+/// Peak press lift for an unselected compact level mark while held,
+/// interpolated along Optics' `active_t`.
+const LEVEL_PRESS_LIFT: f32 = 0.28;
+
+/// Compute the fill color of one compact level mark from its spring proximity
+/// (`selected` in `0.0..=1.0`) and Optics' smooth pointer/focus feedback.
+fn level_mark_color(
+    hud: ControlCenterColors,
+    selected: f32,
+    enabled: bool,
+    hover_t: f32,
+    active_t: f32,
+) -> Color {
+    let selected = selected.clamp(0.0, 1.0);
+    if !enabled {
+        return hud.control_track.lerp(hud.text, selected);
+    }
+    let lift = (LEVEL_HOVER_LIFT * hover_t.clamp(0.0, 1.0))
+        .max(LEVEL_PRESS_LIFT * active_t.clamp(0.0, 1.0));
+    hud.control_track.lerp(hud.text, selected.max(lift))
+}
+
 fn tiered(
     f: &mut Frame,
     id: &str,
@@ -198,6 +224,7 @@ fn tiered(
     if tiers.is_empty() || size.0 <= 1.0 || size.1 <= 1.0 {
         return outcome;
     }
+    let original = f.theme();
     let inset = if label_size.is_some() { 4.0 } else { 0.0 };
     let inner_w = (size.0 - inset * 2.0).max(1.0);
     let inner_h = (size.1 - inset * 2.0).max(1.0);
@@ -276,7 +303,8 @@ fn tiered(
                             hud.text_muted
                         };
                         // Keep the full pointer target and keyboard focus ring. For
-                        // hardware levels only the six-pixel mark responds to hover.
+                        // hardware levels only the six-pixel mark responds, easing
+                        // smoothly along Optics' `hover_t` / `active_t`.
                         let style = if label_size.is_none() {
                             optics_ui::Style::new()
                                 .with_bg_hover(Color::TRANSPARENT)
@@ -299,9 +327,24 @@ fn tiered(
                             })
                             .id_label(id, &tier.label)
                             .show(|f| {
-                                let hovered = f.response().hovered && tier.enabled;
+                                // Read the pressable's response before any child
+                                // replaces the last response.
+                                let state = f.response();
+                                let hover_t = if tier.enabled { state.hover_t } else { 0.0 };
+                                let active_t = if tier.enabled { state.active_t } else { 0.0 };
                                 f.centered(seg_w, inner_h, |f| {
                                     if let Some(label_size) = label_size {
+                                        let label_fg = if tier.enabled && !is_active {
+                                            let ink = hud.text_muted.lerp(hud.text, hover_t);
+                                            let alpha = (f32::from(ink.a())
+                                                * (1.0 - 0.18 * active_t))
+                                                .round()
+                                                as u8;
+                                            ink.with_alpha(alpha)
+                                        } else {
+                                            fg
+                                        };
+                                        f.set_theme(themes::hud(&hud).with_fg(label_fg));
                                         f.label_with(
                                             &tier.label,
                                             &optics_ui::LabelOpts {
@@ -318,13 +361,12 @@ fn tiered(
                                                 width: (seg_w - 3.0).max(1.0),
                                                 height: 6.0,
                                                 corner_radii: optics_ui::CornerRadii::uniform(3.0),
-                                                bg: hud.control_track.lerp(
-                                                    hud.text,
-                                                    if hovered {
-                                                        selected.max(0.14)
-                                                    } else {
-                                                        selected
-                                                    },
+                                                bg: level_mark_color(
+                                                    hud,
+                                                    selected,
+                                                    tier.enabled,
+                                                    hover_t,
+                                                    active_t,
                                                 ),
                                                 ..Default::default()
                                             })
@@ -349,6 +391,7 @@ fn tiered(
             });
     });
 
+    f.set_theme(original);
     outcome.clicked = selected;
     outcome
 }
@@ -437,5 +480,78 @@ mod tests {
             );
         });
         assert_eq!(outcome, TieredOutcome::default());
+    }
+
+    #[test]
+    fn level_mark_color_interpolates_smoothly_for_hover_press_and_disabled() {
+        for hud in [ControlCenterColors::dark(), ControlCenterColors::light()] {
+            let rest = level_mark_color(hud, 0.0, true, 0.0, 0.0);
+            let mid_hover = level_mark_color(hud, 0.0, true, 0.5, 0.0);
+            let full_hover = level_mark_color(hud, 0.0, true, 1.0, 0.0);
+            let full_press = level_mark_color(hud, 0.0, true, 1.0, 1.0);
+            let active = level_mark_color(hud, 1.0, true, 1.0, 1.0);
+            let disabled = level_mark_color(hud, 0.0, false, 1.0, 1.0);
+
+            assert_eq!(rest, hud.control_track);
+            assert_eq!(
+                mid_hover,
+                hud.control_track.lerp(hud.text, LEVEL_HOVER_LIFT * 0.5)
+            );
+            assert_eq!(
+                full_hover,
+                hud.control_track.lerp(hud.text, LEVEL_HOVER_LIFT)
+            );
+            assert_eq!(
+                full_press,
+                hud.control_track.lerp(hud.text, LEVEL_PRESS_LIFT)
+            );
+            assert_ne!(rest, mid_hover);
+            assert_ne!(mid_hover, full_hover);
+            assert_ne!(full_hover, full_press);
+            assert_eq!(active, hud.text);
+            assert_eq!(disabled, hud.control_track);
+        }
+    }
+
+    #[cfg(feature = "chrome-control-center")]
+    #[test]
+    fn tiered_level_restores_parent_theme_and_reports_hover_and_click() {
+        let mut ui = Ui::headless().unwrap();
+        let indicator = TieredIndicator::at(0);
+        let hud = ControlCenterColors::dark();
+        let mut run = |input: &Input| {
+            let mut outcome = TieredOutcome::default();
+            ui.frame(input, |f| {
+                let base = themes::hud(&hud).with_fg(hud.accent);
+                f.set_theme(base);
+                outcome = tiered_level(f, "kbd", &tiers(), 0, &indicator, hud, (180.0, 28.0));
+                assert_eq!(f.theme().fg(), base.fg());
+            });
+            let snap = ui.snapshot().unwrap();
+            ui.activate(&snap).unwrap();
+            outcome
+        };
+
+        // First frame resolves geometry; cursor outside keeps hover empty.
+        let mut input = Input::new((200.0, 40.0), 0.016);
+        input.set_cursor(199.0, 39.0);
+        assert_eq!(run(&input).hovered, None);
+
+        // Moving onto segment 1 reports hover immediately while Optics eases hover_t.
+        input.set_cursor(90.0, 14.0);
+        let hovered = run(&input);
+        assert_eq!(hovered.hovered, Some(1));
+
+        // Pressing and releasing segment 1 commits the selection.
+        input.set_mouse_down(MouseButton::Left, true);
+        input.set_mouse_pressed(MouseButton::Left, true);
+        let pressed = run(&input);
+        assert!(pressed.dragging);
+        input.set_mouse_down(MouseButton::Left, false);
+        input.set_mouse_pressed(MouseButton::Left, false);
+        input.set_mouse_released(MouseButton::Left, true);
+        let released = run(&input);
+        assert_eq!(released.clicked, Some(1));
+        assert!(!released.dragging);
     }
 }

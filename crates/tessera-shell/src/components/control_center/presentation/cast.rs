@@ -5,8 +5,10 @@
 //! is or is not castable. Chrome never infers a session from a `connected` flag.
 
 use super::detail::{
-    DETAIL_BADGE_SIZE, DETAIL_ROW_H, DETAIL_ROW_PAD_X, DETAIL_ROW_PADDING, DetailHeaderOpts,
-    render_action_pill, render_detail_header, render_leading_badge, render_section_heading,
+    ColumnMeasure, DETAIL_BADGE_SIZE, DETAIL_HEADER_H, DETAIL_LIST_GAP, DETAIL_ROW_H,
+    DETAIL_ROW_PAD_X, DETAIL_ROW_PADDING, DETAIL_SECTION_GAP, DETAIL_SECTION_HEADING_H,
+    DETAIL_SECTION_SPACER, DetailHeaderOpts, render_action_pill, render_detail_header,
+    render_leading_badge, render_section_heading,
 };
 use super::*;
 use tessera_design::icons::Glyph;
@@ -14,8 +16,33 @@ use tessera_desktop::system::{CastCapability, CastDiscovery, CastServiceState, C
 
 const STOP_PILL_W: f32 = 64.0;
 const CONNECT_PILL_W: f32 = 72.0;
+const CAST_NOTE_H: f32 = 96.0;
 
 impl ControlCenter {
+    /// Measure the exact inner height of the Cast detail page (excluding outer
+    /// card padding) so the sheet auto-collapses to fit its live discovery list.
+    pub(in crate::components::control_center) fn cast_content_height(&self) -> f32 {
+        let mut col = ColumnMeasure::default();
+        col.push(DETAIL_ROW_H, DETAIL_LIST_GAP);
+        if !self.status.cast.sessions.is_empty() {
+            col.push(DETAIL_SECTION_SPACER, DETAIL_LIST_GAP);
+            col.push(DETAIL_SECTION_HEADING_H, DETAIL_LIST_GAP);
+            for _ in &self.status.cast.sessions {
+                col.push(DETAIL_ROW_H, DETAIL_LIST_GAP);
+            }
+        }
+        col.push(DETAIL_SECTION_SPACER, DETAIL_LIST_GAP);
+        col.push(DETAIL_SECTION_HEADING_H, DETAIL_LIST_GAP);
+        if self.status.cast.sinks.is_empty() {
+            col.push(CAST_NOTE_H, DETAIL_LIST_GAP);
+        } else {
+            for _ in &self.status.cast.sinks {
+                col.push(DETAIL_ROW_H, DETAIL_LIST_GAP);
+            }
+        }
+        DETAIL_HEADER_H + DETAIL_SECTION_GAP + col.total()
+    }
+
     /// Expanded Cast detail view.
     pub(crate) fn render_cast_detail_view(
         &mut self,
@@ -28,11 +55,9 @@ impl ControlCenter {
         let type_scale = self.design.typography;
         let original = f.theme();
         let status = self.status.clone();
-        if status.cast.discovery != CastDiscovery::Scanning {
-            self.cast_scanning = false;
-        }
-        let is_scanning = status.cast.discovery == CastDiscovery::Scanning || self.cast_scanning;
         let service_available = status.cast.service == CastServiceState::Available;
+        let scan = self.scan_button(f, "tessera-cast-refresh-btn", service_available);
+        let is_scanning = scan.scanning;
 
         f.set_theme(themes::hud(&hud));
         f.place(
@@ -43,7 +68,7 @@ impl ControlCenter {
                     .with_opts(&LayoutOpts {
                         width: area.w,
                         height: area.h,
-                        gap: 10.0,
+                        gap: DETAIL_SECTION_GAP,
                         cross: Align::Stretch,
                         ..Default::default()
                     })
@@ -55,7 +80,7 @@ impl ControlCenter {
                                 back_id: "tessera-cast-back-btn",
                                 back_label: i18n.text(Message::Back),
                                 title: i18n.text(Message::Cast),
-                                refresh: Some(("tessera-cast-refresh-btn", is_scanning)),
+                                refresh: Some(scan),
                                 power: None,
                             },
                             &hud,
@@ -65,17 +90,20 @@ impl ControlCenter {
                             self.show_page(Page::Main, out);
                         }
                         if header.refresh_clicked {
-                            self.cast_scanning = true;
                             out.system_actions.push(SystemAction::ScanCast);
                         }
 
-                        f.flex(1.0);
-                        let list_w = (area.w - SCROLL_GUTTER).max(1.0);
-                        f.scroll("tessera-cast-scroll", |f| {
+                        let scrolls = self.page_scrolls(self.cast_content_height());
+                        let list_w = if scrolls {
+                            (area.w - SCROLL_GUTTER).max(1.0)
+                        } else {
+                            area.w
+                        };
+                        let mut render_list = |f: &mut Frame| {
                             f.column()
                                 .with_opts(&LayoutOpts {
                                     width: list_w,
-                                    gap: 6.0,
+                                    gap: DETAIL_LIST_GAP,
                                     cross: Align::Stretch,
                                     ..Default::default()
                                 })
@@ -91,7 +119,7 @@ impl ControlCenter {
                                     );
 
                                     if !status.cast.sessions.is_empty() {
-                                        f.spacer(4.0);
+                                        f.spacer(DETAIL_SECTION_SPACER);
                                         render_section_heading(
                                             f,
                                             list_w,
@@ -104,13 +132,13 @@ impl ControlCenter {
                                             |session| session.id,
                                             |f, session| {
                                                 render_cast_session_row(
-                                                    f, list_w, session, &hud, type_scale, out,
+                                                    f, list_w, session, &hud, type_scale, i18n, out,
                                                 );
                                             },
                                         );
                                     }
 
-                                    f.spacer(4.0);
+                                    f.spacer(DETAIL_SECTION_SPACER);
                                     render_section_heading(
                                         f,
                                         list_w,
@@ -123,7 +151,7 @@ impl ControlCenter {
                                         render_cast_note_card(
                                             f,
                                             list_w,
-                                            Glyph::RefreshCw.id(),
+                                            Glyph::Monitor.id(),
                                             "Searching for displays…",
                                             "Advertising Miracast source over Wi-Fi Direct.",
                                             &hud,
@@ -151,13 +179,20 @@ impl ControlCenter {
                                                     service_available,
                                                     &hud,
                                                     type_scale,
+                                                    i18n,
                                                     out,
                                                 );
                                             },
                                         );
                                     }
                                 });
-                        });
+                        };
+                        f.flex(1.0);
+                        if scrolls {
+                            f.scroll("tessera-cast-scroll", render_list);
+                        } else {
+                            render_list(f);
+                        }
                     });
             },
         );
@@ -233,6 +268,7 @@ fn render_cast_session_row(
     session: &tessera_desktop::system::CastSession,
     hud: &ControlCenterColors,
     type_scale: TypeScale,
+    i18n: &Localizer,
     out: &mut ChromeEvents,
 ) {
     let can_stop = session.state != CastSessionState::Failed;
@@ -294,7 +330,7 @@ fn render_cast_session_row(
                 && render_action_pill(
                     f,
                     "tessera-cast-stop",
-                    "Stop",
+                    i18n.text(Message::Stop),
                     STOP_PILL_W,
                     hud.surface,
                     hud.text,
@@ -316,6 +352,7 @@ fn render_cast_sink_row(
     service_available: bool,
     hud: &ControlCenterColors,
     type_scale: TypeScale,
+    i18n: &Localizer,
     out: &mut ChromeEvents,
 ) {
     let castable = sink.blocker.is_none() && service_available;
@@ -382,7 +419,7 @@ fn render_cast_sink_row(
                 && render_action_pill(
                     f,
                     "tessera-cast-connect-sink",
-                    "Connect",
+                    i18n.text(Message::Connect),
                     CONNECT_PILL_W,
                     hud.accent,
                     hud.accent_foreground,
@@ -416,6 +453,7 @@ fn render_cast_note_card(
     f.column()
         .with_opts(&LayoutOpts {
             width,
+            height: CAST_NOTE_H,
             padding: optics_ui::Insets::all(14.0),
             corner_radii: optics_ui::CornerRadii::uniform(12.0),
             bg: hud.surface_recessed,
@@ -426,12 +464,16 @@ fn render_cast_note_card(
             ..Default::default()
         })
         .show(|f| {
+            f.flex(1.0);
+            f.spacer(0.0);
             f.set_theme(themes::hud(hud).with_fg(hud.text_muted));
             f.icon(icon, 22.0);
             f.set_theme(themes::hud(hud).with_fg(hud.text));
             display_label(f, &title_text, type_scale.body);
             f.set_theme(themes::hud(hud).with_fg(hud.text_muted));
             secondary_label(f, &detail_text, type_scale.footnote);
+            f.flex(1.0);
+            f.spacer(0.0);
         });
 }
 

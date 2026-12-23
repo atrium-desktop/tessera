@@ -14,8 +14,8 @@
 //! fuse seamlessly into the expanded body.
 //!
 //! The compositor draws it, above every other chrome, in every presentation:
-//! over fullscreen windows, modal prompts, the window switcher, the Vista
-//! and the screenshot freeze. An indicator that steps aside is a promise the
+//! over fullscreen windows, modal prompts, Reel, the Vista
+//! and the Aperture freeze. An indicator that steps aside is a promise the
 //! desktop cannot keep, so while it is visible it vetoes direct scanout, and
 //! it is part of captured frames.
 //!
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn it_participates_in_every_presentation_state() {
         let on = indicator(&live(true, 0));
-        for (freeze, modal, switcher, exclusive) in [
+        for (freeze, modal, reel, exclusive) in [
             (true, false, false, false),
             (false, true, false, false),
             (false, false, true, false),
@@ -321,7 +321,7 @@ mod tests {
             (true, true, true, true),
         ] {
             assert!(crate::participates_in_shell_pass(
-                &on, freeze, modal, switcher, exclusive
+                &on, freeze, modal, reel, exclusive
             ));
         }
     }

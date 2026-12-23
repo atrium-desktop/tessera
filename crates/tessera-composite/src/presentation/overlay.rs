@@ -29,12 +29,12 @@ use tessera_primitives::SurfaceDmabuf;
 pub enum OverlayRejectReason {
     SessionLocked,
     CapturePending,
-    ScreenshotFreeze,
+    ApertureFreeze,
     SurfaceTransition,
     Vista,
-    WindowSwitcher,
+    Reel,
     WorkspaceGlow,
-    Annotation,
+    Ink,
     NoCandidate,
     CandidateMismatch,
     NotTopmost,
@@ -58,12 +58,12 @@ impl OverlayRejectReason {
         match self {
             Self::SessionLocked => "session-locked",
             Self::CapturePending => "capture-pending",
-            Self::ScreenshotFreeze => "screenshot-freeze",
+            Self::ApertureFreeze => "aperture-freeze",
             Self::SurfaceTransition => "surface-transition",
             Self::Vista => "vista",
-            Self::WindowSwitcher => "window-switcher",
+            Self::Reel => "window-switcher",
             Self::WorkspaceGlow => "workspace-glow",
-            Self::Annotation => "annotation",
+            Self::Ink => "ink",
             Self::NoCandidate => "no-candidate",
             Self::CandidateMismatch => "candidate-mismatch",
             Self::NotTopmost => "not-topmost",
@@ -99,12 +99,12 @@ impl std::fmt::Display for OverlayRejectReason {
 pub struct OverlaySceneFacts {
     pub session_locked: bool,
     pub capture_pending: bool,
-    pub screenshot_freeze: bool,
+    pub aperture_freeze: bool,
     pub transition_pending: bool,
     pub vista_active: bool,
-    pub window_switcher_active: bool,
+    pub reel_active: bool,
     pub workspace_glow_active: bool,
-    pub annotation_active: bool,
+    pub ink_active: bool,
     pub candidate_is_topmost: bool,
     pub dma_buf_surfaces_for_window: usize,
     pub shm_surfaces_for_window: usize,
@@ -408,8 +408,8 @@ pub fn plan_overlay(
     if scene.capture_pending {
         return OverlayPlan::composite(OverlayRejectReason::CapturePending, plausible_candidate);
     }
-    if scene.screenshot_freeze {
-        return OverlayPlan::composite(OverlayRejectReason::ScreenshotFreeze, plausible_candidate);
+    if scene.aperture_freeze {
+        return OverlayPlan::composite(OverlayRejectReason::ApertureFreeze, plausible_candidate);
     }
     if scene.transition_pending {
         return OverlayPlan::composite(OverlayRejectReason::SurfaceTransition, plausible_candidate);
@@ -417,14 +417,14 @@ pub fn plan_overlay(
     if scene.vista_active {
         return OverlayPlan::composite(OverlayRejectReason::Vista, plausible_candidate);
     }
-    if scene.window_switcher_active {
-        return OverlayPlan::composite(OverlayRejectReason::WindowSwitcher, plausible_candidate);
+    if scene.reel_active {
+        return OverlayPlan::composite(OverlayRejectReason::Reel, plausible_candidate);
     }
     if scene.workspace_glow_active {
         return OverlayPlan::composite(OverlayRejectReason::WorkspaceGlow, plausible_candidate);
     }
-    if scene.annotation_active {
-        return OverlayPlan::composite(OverlayRejectReason::Annotation, plausible_candidate);
+    if scene.ink_active {
+        return OverlayPlan::composite(OverlayRejectReason::Ink, plausible_candidate);
     }
     let Some(surface) = surface else {
         return OverlayPlan::composite(OverlayRejectReason::NoCandidate, false);

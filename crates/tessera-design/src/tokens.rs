@@ -369,7 +369,7 @@ impl BodyAlpha {
 pub struct Radii {
     pub menu_item: f32,
     pub popover: f32,
-    /// The corner radius of a large content panel: the dock bar, the switcher
+    /// The corner radius of a large content panel: the dock bar, Reel
     /// strip, a live-preview popover, a modal body, the pixel loupe.
     ///
     /// Named for what it is. It carried the name `glass_panel` while chrome was
@@ -433,7 +433,7 @@ pub enum SurfaceRole {
     Menu,
     /// Edge-anchored sheets and notification cards, including stacked banners.
     Sheet,
-    /// Floating panels that carry content: the switcher, live previews.
+    /// Floating panels that carry content: Reel, live previews.
     FloatingPanel,
     /// The panel that owns attention: prompts, pickers, the pivot.
     ProminentPanel,
@@ -673,7 +673,7 @@ pub struct Preview {
     pub inactive_content_brightness: f32,
     /// Quiet selection used inside an anchored preview panel.
     pub focused: PreviewSelection,
-    /// Foreground staging used by the held-modifier window switcher.
+    /// Foreground staging used by Reel.
     pub staged: PreviewSelection,
 }
 

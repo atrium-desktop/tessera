@@ -1,4 +1,4 @@
-//! Interactive screenshot region selector and pixel colour picker.
+//! Aperture — interactive screenshot region selector and pixel colour picker.
 //!
 //! A modal, full-screen overlay activated by the Print key or by a frozen-frame
 //! portal pick (`PickerMode::Region`, `PickerMode::Pixel`, ADR-0054). ScreenCast
@@ -32,7 +32,7 @@ use tessera_primitives::input::key_action;
 const MIN_DRAG: f32 = 8.0;
 
 /// Optical character of the pixel-picking loupe — the only picker body
-/// body left. It uses the same full-strength blur as the window switcher
+/// body left. It uses the same full-strength blur as Reel
 /// without introducing another component-local material.
 const PIXEL_LENS_SIZE: f32 = 48.0;
 /// Selection border weight: thin enough to read as a marquee, thick enough
@@ -57,7 +57,7 @@ struct CornerBand {
 }
 
 /// The screenshot region selector / portal picker chrome component.
-pub struct ScreenshotSelector {
+pub struct Aperture {
     active: bool,
     /// Current interaction; `Region` outside picker sessions.
     mode: PickerMode,
@@ -79,13 +79,13 @@ pub struct ScreenshotSelector {
     design: Design,
 }
 
-impl Default for ScreenshotSelector {
+impl Default for Aperture {
     fn default() -> Self {
-        ScreenshotSelector::new()
+        Aperture::new()
     }
 }
 
-impl ScreenshotSelector {
+impl Aperture {
     pub fn new() -> Self {
         Self {
             active: false,
@@ -183,7 +183,7 @@ impl ScreenshotSelector {
             && rect.size.w > 0
             && rect.size.h > 0
         {
-            out.screenshot_region = Some(rect);
+            out.aperture_region = Some(rect);
         } else if self.picker {
             out.pick_cancelled = true;
         }
@@ -264,7 +264,7 @@ impl ScreenshotSelector {
                 continue;
             }
             frame.place(
-                &format!("tessera-screenshot-scrim-{index}"),
+                &format!("tessera-aperture-scrim-{index}"),
                 &materials::chrome_place(rect, scrim),
                 |_| {},
             );
@@ -355,7 +355,7 @@ impl ScreenshotSelector {
             ..materials::surface_layout()
         };
         frame.place(
-            "tessera-screenshot-selection",
+            "tessera-aperture-selection",
             &materials::chrome_place(body_rect, border),
             |_| {},
         );
@@ -368,14 +368,14 @@ impl ScreenshotSelector {
             let status = if self.confirmed.is_some() {
                 format!(
                     "{dimensions}  —  {}",
-                    i18n.text(Message::ScreenshotConfirmHint)
+                    i18n.text(Message::ApertureConfirmHint)
                 )
             } else {
                 dimensions
             };
             Self::render_status_pill(
                 frame,
-                "tessera-screenshot-status",
+                "tessera-aperture-status",
                 &status,
                 body_rect,
                 display,
@@ -541,7 +541,7 @@ fn render_rounded_scrim_corners(frame: &mut Frame, hole: UiRect, radius: f32, co
         ..materials::surface_layout()
     };
     frame.place(
-        "tessera-screenshot-scrim-rounded-corners",
+        "tessera-aperture-scrim-rounded-corners",
         &materials::chrome_place(hole, layer),
         |frame| {
             frame
@@ -599,7 +599,7 @@ fn render_scrim_corner_band(frame: &mut Frame, width: f32, band: CornerBand, col
         });
 }
 
-impl Chrome for ScreenshotSelector {
+impl Chrome for Aperture {
     fn layer(&self) -> crate::ChromeLayer {
         crate::ChromeLayer::Exclusive
     }
@@ -697,7 +697,7 @@ impl Chrome for ScreenshotSelector {
         true
     }
 
-    fn screenshot_active(&self) -> bool {
+    fn aperture_active(&self) -> bool {
         self.active
     }
 
@@ -720,7 +720,7 @@ impl Chrome for ScreenshotSelector {
 
     fn command(&mut self, command: &ChromeCommand<'_>, _out: &mut ChromeEvents) {
         match command {
-            ChromeCommand::OpenBuiltIn(BuiltInApplication::ScreenshotSelector) => self.start(),
+            ChromeCommand::OpenBuiltIn(BuiltInApplication::Aperture) => self.start(),
             ChromeCommand::StartPick(mode) => self.start_pick(*mode),
             ChromeCommand::CancelPick => self.cancel_pick(),
             _ => {}

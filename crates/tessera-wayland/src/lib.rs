@@ -1659,7 +1659,7 @@ struct ClientDestroyRecord {
 /// Frozen MRU order while the physical user holds Super for window cycling.
 /// Selection is compositor-local until the session is committed, so browsing
 /// never raises windows or transfers keyboard focus underneath the overlay.
-struct WindowSwitcherSession {
+struct ReelSession {
     order: Vec<tessera_desktop::window::WindowId>,
     selected: usize,
     last_forward: bool,
@@ -1899,31 +1899,32 @@ pub(crate) struct ShowDesktopState {
 }
 
 impl ShowDesktopState {
-    /// Current reveal progress in `0.0..=1.0` at `now_ms`.
-    pub(crate) fn progress_at(&self, now_ms: u64) -> f32 {
-        if !self.is_animating_at(now_ms) {
-            return self.spring.target.clamp(0.0, 1.0);
-        }
-        self.spring.sample(now_ms).0.clamp(0.0, 1.0)
-    }
-
-    /// Whether the corner-flight spring is currently in motion.
-    pub(crate) fn is_animating_at(&self, now_ms: u64) -> bool {
-        !self.spring.is_settled_at(
+    fn sample(&self, now_ms: u64) -> (f32, f32) {
+        self.spring.sample_bounded(
             now_ms,
-            tessera_desktop::transition::SHOW_DESKTOP_VALUE_EPS,
-            tessera_desktop::transition::SHOW_DESKTOP_VELOCITY_EPS,
+            tessera_desktop::transition::SHOW_DESKTOP_DURATION_MS,
         )
     }
 
-    /// Seamlessly retarget the spring (`active = true` -> `1.0`, `false` -> `0.0`),
-    /// preserving current position and velocity.
+    /// Current reveal progress in `0.0..=1.0` at `now_ms`.
+    pub(crate) fn progress_at(&self, now_ms: u64) -> f32 {
+        self.sample(now_ms).0.clamp(0.0, 1.0)
+    }
+
+    pub(crate) fn is_animating_at(&self, now_ms: u64) -> bool {
+        let (value, velocity) = self.sample(now_ms);
+        value != self.spring.target || velocity != 0.0
+    }
+
+    /// Reverse from the displayed position and velocity, including the envelope.
     pub(crate) fn retarget(&mut self, active: bool, now_ms: u64, reduced_motion: bool) {
+        let (value, velocity) = self.sample(now_ms);
         self.active = active;
         self.settled_notified = false;
-        let target = if active { 1.0 } else { 0.0 };
-        self.spring.retarget(
-            target,
+        self.spring = tessera_desktop::transition::AnalyticSpring::new(
+            value,
+            velocity,
+            if active { 1.0 } else { 0.0 },
             tessera_desktop::transition::SHOW_DESKTOP_SPRING_STIFFNESS,
             now_ms,
             reduced_motion,
@@ -1967,10 +1968,15 @@ impl ShowDesktopState {
             return None;
         }
         let p = self.progress_at(now_ms);
-        if p <= 0.0 {
+        // Keep overlapping windows solid until they have separated. Fade
+        // the last part of the flight as the output clips their edges.
+        const FADE_START: f32 = 0.45;
+        if p <= FADE_START {
             return None;
         }
-        Some(1.0 - p)
+        Some(tessera_desktop::transition::smoothstep(
+            (1.0 - p) / (1.0 - FADE_START),
+        ))
     }
 
     /// Whether `id` is currently participating in Show Desktop displacement.
@@ -2074,7 +2080,7 @@ pub(crate) struct State {
     /// driven at the output refresh rate (which otherwise lets a covered
     /// browser/video keep producing buffers and waking the compositor).
     last_background_frame_callback_ms: u32,
-    window_switcher: Option<WindowSwitcherSession>,
+    reel: Option<ReelSession>,
     workspace_slide: Option<WorkspaceSlide>,
     /// Monotonic millisecond timestamps when an attention pulse was triggered for a window.
     pub(crate) attention_pulses: std::collections::HashMap<tessera_desktop::window::WindowId, u64>,

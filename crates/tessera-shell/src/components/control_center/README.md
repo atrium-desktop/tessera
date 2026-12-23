@@ -1,8 +1,8 @@
 # Control Center Component (`tessera-shell::components::control_center`)
 
-Control Center hosts the shared modal grab. The sibling `notifications`
-module owns history and transient banners. Each sheet opens independently
-at its configured edge ([ADR-0308](../../../../../docs/adr/0308-adaptive-hot-zones-and-notification-placement.md)).
+Control Center hosts the shared modal grab. The sibling `echo`
+module owns notification history and transient banners. Each sheet opens
+independently at its configured edge ([ADR-0326](../../../../../docs/adr/0326-flexible-hot-zone-placement-and-overview-preview.md)).
 
 ## Scope
 
@@ -21,6 +21,28 @@ color scheme is a daily control, so the tile commits a complete
 desktop-preferences transaction built from the last settings snapshot, and
 does nothing before that snapshot arrives.
 
+## Interaction feedback
+
+Button-like tonal controls (quick-toggle tiles, detail power switches, action
+pills, and session strip buttons) keep their tonal surface still on hover
+(`tile_still_style`), responding purely with smooth foreground ink or knob
+wake-up along Optics' `hover_t` while retaining inherited pressed feedback and
+keyboard focus rings. List rows own their whisper-quiet background hover tint
+and press feedback via `themes::control_center_feedback`. Use `inline_action`
+for plateless icon
+actions (header actions, back, scan, disclosure chevrons, mute buttons,
+secondary media transport) — it suppresses background hover/press washes
+(`inline_style()`) while keeping the full hit area, independent keyboard focus
+ring, and smooth foreground ink interpolation along Optics' `hover_t` /
+`active_t`. Never wrap static readings (such as slider percentages) inside an
+adjacent chevron's `inline_action`. Tray textures use the same plateless style
+and vary opacity. Persistent colours communicate state, including microphone
+capture.
+
+Wi-Fi, Bluetooth and Cast share one scan indicator. The service snapshot
+controls the scanning state. Only the visible detail page requests animation
+frames, and reduced motion keeps the accent with a stationary arrow.
+
 ## Layout
 
 Each sheet is up to 396 px wide and sized to its own content within the
@@ -34,7 +56,8 @@ reserved edges. Only the active sheet contributes a body to the frame.
   Suspend, Restart, Power off — and every action leaves through the
   system-level confirmation.
 - **Toggles** — Wi-Fi and Bluetooth (with disclosures to their pages), Cast
-  (opens the receiver list), Power profile (session picker), Do Not Disturb, and Dark Mode.
+  (opens the receiver list; shown when built with `--features miracast` or active,
+  ADR-0338), Power profile (session picker), Do Not Disturb, and Dark Mode.
 - **Faders** show an icon, a track and one percentage on the same line.
   The microphone icon highlights live capture. Stepped backlights get
   one mark per level and a named reading (ADR-0168). Display and keyboard brightness share a row unless the
@@ -48,21 +71,29 @@ reserved edges. Only the active sheet contributes a body to the frame.
   when they overflow (ADR-0221); right-click opens the dbusmenu popover above
   the icon.
 
-Wi-Fi, Bluetooth, Sound, and Cast replace everything below the header with a
-detail page that has a Back button. Entering a page starts its scan; leaving
-Cast stops discovery; leaving Wi-Fi drops a half-typed passphrase.
+Detail pages replace the whole main page, including the account header,
+with their own navigation bar and content. Sound lists playback devices. Microphone
+lists capture devices and shows the live capture banner. Each row offers a
+picker only when its own inventory contains multiple devices. Only a constrained list reserves a
+scrollbar gutter. Wi-Fi and Cast start discovery on entry. Bluetooth
+requests one scan on entry only when the provider reports a powered adapter.
+The power switch and device rows follow confirmed snapshots. An unavailable
+adapter has no power switch. See the
+[Bluetooth regression checks](../../../../tessera/README.md#bluetooth-regression-checks)
+for provider, protocol and UI coverage.
+Leaving Cast stops discovery. Leaving Wi-Fi drops a half-typed passphrase.
 
-**Notifications** opens a toolbar beside the newest messages. The shared
-`notifications` module draws the same app icon, sender, summary and first body
+**Echo (Notifications)** opens a toolbar beside the newest messages. The shared
+`echo` module draws the same app icon, sender, summary and first body
 line for banners and history. It fits up to five cards and two inset backs
 within the reserved edges. Scroll or use the arrows to reach older messages.
 The × on each card dismisses one message. **Clear all** includes hidden entries.
 
 ## Interaction
 
-`Super+S` toggles Control Center and `Super+N` toggles Notifications.
-The top edge's right-of-center (`after`) slot opens Control Center on left-click and Notifications on
-right-click. The sliders button in Notifications returns to Control Center.
+`Super+S` toggles Control Center and `Super+N` toggles Echo (Notifications).
+The top edge's right-of-center (`after`) slot opens Control Center on left-click and Echo on
+right-click. The sliders button in Echo returns to Control Center.
 Switching resets detail pages, tray popovers and session controls.
 A four-finger swipe down opens controls. A swipe up, a press outside the
 sheet or the active binding closes it. Escape dismisses the innermost layer
@@ -71,9 +102,13 @@ first. The tray and media workers wake the shell when their snapshots change.
 ## Rendering
 
 The active sheet uses the shell material and a critically damped fade with
-a 24 px slide. Damage includes its body, elevation halo and slide, plus any
-open tray popover. A four-frame retirement window repairs the vacated pixels
-after the reveal settles (ADR-0227).
+a 24 px slide. Every page sizes to its live content within the reserved edges
+and transitions height, directional page navigation, detail power switches, and
+the session strip on the same critically damped spring (clipped to the card's
+inner bounds; snapped under reduced motion). Damage includes its body,
+elevation halo and slide, any shrunk footprint retired across swapchain slots,
+plus any open tray popover. A four-frame retirement window repairs the vacated
+pixels after motion settles (ADR-0227).
 
 ## Boundaries
 

@@ -505,48 +505,13 @@ pub(super) fn apply_system_action(
                 }
             }
         }
-        SystemAction::SetBluetooth { enabled } => {
-            // Parity with `SetWifi`: the write goes only through the subsystem
-            // (BlueZ owns the adapter's rfkill soft-block itself), never a
-            // forked host command.
-            bluetooth.set_enabled(enabled);
-            status.bluetooth_enabled = Some(enabled);
-            if !enabled {
-                status.bluetooth_state = tessera_desktop::system::BluetoothLinkState::Disabled;
-                for device in &mut status.bluetooth_devices {
-                    device.connected = false;
-                }
-            } else if status.bluetooth_state
-                == tessera_desktop::system::BluetoothLinkState::Disabled
-            {
-                status.bluetooth_state = tessera_desktop::system::BluetoothLinkState::Idle;
-            }
-        }
-        SystemAction::ScanBluetooth => {
-            bluetooth.request_scan();
-            status.bluetooth_state = tessera_desktop::system::BluetoothLinkState::Scanning;
-        }
-        SystemAction::PairBluetooth { address } => {
-            bluetooth.pair(address);
-        }
-        SystemAction::ConnectBluetooth { address } => {
-            bluetooth.connect(address);
-        }
-        SystemAction::DisconnectBluetooth { address } => {
-            bluetooth.disconnect(address.clone());
-            for device in &mut status.bluetooth_devices {
-                if device.address == address {
-                    device.connected = false;
-                }
-            }
-            status.bluetooth_state = tessera_desktop::system::BluetoothLinkState::Idle;
-        }
-        SystemAction::ForgetBluetooth { address } => {
-            bluetooth.forget(address.clone());
-            status
-                .bluetooth_devices
-                .retain(|device| device.address != address);
-        }
+        // Publish only provider-confirmed changes via the probe revision.
+        SystemAction::SetBluetooth { enabled } => bluetooth.set_enabled(enabled),
+        SystemAction::ScanBluetooth => bluetooth.request_scan(),
+        SystemAction::PairBluetooth { address } => bluetooth.pair(address),
+        SystemAction::ConnectBluetooth { address } => bluetooth.connect(address),
+        SystemAction::DisconnectBluetooth { address } => bluetooth.disconnect(address),
+        SystemAction::ForgetBluetooth { address } => bluetooth.forget(address),
         SystemAction::ScanCast => {
             if !casting.is_enabled() {
                 return Err(MIRACAST_DISABLED_ERROR.to_owned());
@@ -666,17 +631,7 @@ pub(super) fn osd_for_action(
             level: None,
             critical: false,
         }),
-        SystemAction::SetBluetooth { enabled } => Some(OsdParams {
-            kind: OsdKind::Bluetooth,
-            title: if *enabled {
-                localizer.bluetooth_enabled()
-            } else {
-                localizer.bluetooth_disabled()
-            },
-            detail: None,
-            level: None,
-            critical: false,
-        }),
+        SystemAction::SetBluetooth { .. } => None,
         // The output picker sits inside the panel, and the panel's own marker is
         // the acknowledgement: it moves only when the sound server reports the
         // new default. A reading raised here would fire *before* that — the
@@ -859,6 +814,15 @@ mod tests {
             &[],
             "alsa_input.pci-builtin"
         ));
+    }
+
+    #[test]
+    fn bluetooth_power_dispatch_waits_for_provider_confirmation() {
+        for enabled in [true, false] {
+            let action = SystemAction::SetBluetooth { enabled };
+            assert!(!action_uses_host_service(&action));
+            assert!(osd_for_action(&action, &Default::default(), Default::default()).is_none());
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::Server;
 /// This test runs the real `wl-copy`/`wl-paste` against the real server and
 /// asserts both halves of that contract: the copy/paste round-trip succeeds,
 /// and no "wl-clipboard" window ever appears in the window list — so neither
-/// the window switcher nor the first-map focus policy can see it.
+/// Reel nor the first-map focus policy can see it.
 #[test]
 #[ignore = "requires wl-clipboard with ext-data-control support"]
 fn wl_clipboard_roundtrips_without_creating_a_window() {

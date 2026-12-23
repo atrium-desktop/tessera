@@ -1,17 +1,17 @@
-//! Native BlueZ (`org.bluez`) backend over the system D-Bus.
+//! Native BlueZ (`org.bluez`) backend over the system D-Bus (ADR-0175, ADR-0339).
 //!
-//! A worker thread owns the blocking `tessera-dbus` connection and a cached
-//! projection of the daemon's managed objects. Each `refresh` recomputes the
-//! cache off the render thread. No BlueZ object path or
-//! interface name escapes the cache ([`INV-NET-DAEMON-NEUTRAL`]).
+//! Runs inside `tessera-bluetoothd` on its worker thread, owning the blocking
+//! `tessera-dbus` connection and a cached projection of the daemon's managed
+//! objects. No BlueZ object path or interface name escapes the cache
+//! (`[INV-BT-DAEMON-NEUTRAL]`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use tessera_bluetooth::{BackendKind, BluetoothBackend};
 use tessera_dbus::{Connection, FromArgs, OwnedObjectPath, Value};
 use tessera_desktop::system::{BluetoothDevice, BluetoothKind, BluetoothLinkState};
-
-use super::BluetoothBackend;
 
 const BLUEZ_SERVICE: &str = "org.bluez";
 const OBJECT_MANAGER_IFACE: &str = "org.freedesktop.DBus.ObjectManager";
@@ -20,13 +20,12 @@ const ADAPTER_IFACE: &str = "org.bluez.Adapter1";
 const DEVICE_IFACE: &str = "org.bluez.Device1";
 
 /// Discovery auto-stop window. BlueZ keeps `Discovering` latched until asked
-/// to stop, so the subsystem bounds a scan rather than leaving the adapter
-/// broadcasting indefinitely.
+/// to stop, so the service bounds a scan rather than leaving the adapter
+/// broadcasting indefinitely (`[INV-BT-BOUNDED-DISCOVERY]`).
 const DISCOVERY_WINDOW: Duration = Duration::from_secs(20);
 
-/// How often the worker's `poll` re-reads managed objects. `poll` runs on
-/// every worker wakeup (every 500 ms), so this gate keeps the D-Bus round
-/// trip off that cadence while discovery is idle.
+/// How often the worker's `poll` re-reads managed objects while discovery is
+/// idle.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 fn get_str<'a>(props: &'a HashMap<String, Value>, key: &str) -> Option<&'a str> {
@@ -99,30 +98,27 @@ struct BluezCache {
     /// Instant of the last managed-object refresh, for the `poll` gate.
     last_refresh: Option<Instant>,
     devices: Vec<BluetoothDevice>,
+    paths: HashMap<String, String>,
+    failed_refreshes: u8,
 }
 
 impl BluezBackend {
     /// Connect to the system bus, probe for a BlueZ adapter, and cache it.
     ///
     /// Fails when the bus is unreachable, BlueZ is not running, or the host
-    /// has no adapter — the caller then reports Bluetooth as unavailable
+    /// has no adapter — the service then reports Bluetooth as unavailable
     /// rather than fabricating a radio.
     pub fn open() -> Result<Self, String> {
         let conn = Connection::system().map_err(|e| format!("system bus unavailable: {e}"))?;
+        Self::from_connection(conn)
+    }
+
+    fn from_connection(conn: Connection) -> Result<Self, String> {
         let backend = Self {
             conn,
             cache: Arc::new(Mutex::new(BluezCache::default())),
         };
         backend.refresh()?;
-        if backend
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .adapter_path
-            .is_none()
-        {
-            return Err("no bluetooth adapter found".to_string());
-        }
         Ok(backend)
     }
 
@@ -143,22 +139,31 @@ impl BluezBackend {
         let objects: ManagedObjects = FromArgs::from_args(reply.body)
             .map_err(|e| format!("failed to parse bluez managed objects: {e}"))?;
 
-        let mut adapter_path = None;
-        let mut powered = false;
-        let mut discovering = false;
+        // Stay on the same adapter while it exists. ObjectManager returns
+        // unordered maps and each radio has its own device namespace.
+        let previous = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .adapter_path
+            .clone();
+        let Some((adapter, props)) = objects
+            .iter()
+            .filter_map(|(path, interfaces)| Some((path.as_str(), interfaces.get(ADAPTER_IFACE)?)))
+            .min_by_key(|(path, _)| (Some(*path) != previous.as_deref(), *path))
+        else {
+            *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = BluezCache::default();
+            return Err("no bluetooth adapter found".into());
+        };
+        let powered = get_bool(props, "Powered").unwrap_or(false);
+        let discovering = get_bool(props, "Discovering").unwrap_or(false);
         let mut devices = Vec::new();
-
+        let mut paths = HashMap::new();
+        let prefix = format!("{adapter}/");
         for (path, ifaces) in &objects {
-            if let Some(props) = ifaces.get(ADAPTER_IFACE) {
-                // One adapter is the session's radio; a second is ignored,
-                // matching the single-adapter presentation chrome assumes.
-                if adapter_path.is_none() {
-                    adapter_path = Some(path.as_str().to_string());
-                    powered = get_bool(props, "Powered").unwrap_or(false);
-                    discovering = get_bool(props, "Discovering").unwrap_or(false);
-                }
+            if !path.as_str().starts_with(&prefix) {
+                continue;
             }
-
             if let Some(props) = ifaces.get(DEVICE_IFACE) {
                 let address = get_str(props, "Address").unwrap_or("").to_string();
                 if address.is_empty() {
@@ -168,6 +173,7 @@ impl BluezBackend {
                     .or_else(|| get_str(props, "Name"))
                     .unwrap_or("")
                     .to_string();
+                paths.insert(address.to_ascii_uppercase(), path.as_str().to_owned());
                 devices.push(BluetoothDevice {
                     address,
                     name,
@@ -182,7 +188,12 @@ impl BluezBackend {
         sort_devices(&mut devices);
 
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.adapter_path = adapter_path;
+        if !powered || !discovering || previous.as_deref() != Some(adapter) {
+            cache.discovery_deadline = None;
+        }
+        cache.paths = paths;
+        cache.failed_refreshes = 0;
+        cache.adapter_path = Some(adapter.to_owned());
         cache.powered = powered;
         cache.discovering = discovering;
         cache.devices = devices;
@@ -200,11 +211,13 @@ impl BluezBackend {
     }
 
     fn device_path(&self, address: &str) -> Result<String, String> {
-        let adapter = self.adapter_path()?;
-        // BlueZ device object paths are the adapter path plus `dev_` and the
-        // address with colons replaced by underscores.
-        let suffix = address.replace(':', "_");
-        Ok(format!("{adapter}/dev_{suffix}"))
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .paths
+            .get(&address.to_ascii_uppercase())
+            .cloned()
+            .ok_or_else(|| "unknown Bluetooth device".into())
     }
 
     fn set_property(
@@ -247,6 +260,10 @@ fn sort_devices(devices: &mut [BluetoothDevice]) {
 }
 
 impl BluetoothBackend for BluezBackend {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Bluez
+    }
+
     fn set_enabled(&self, enabled: bool) -> Result<(), String> {
         let adapter = self.adapter_path()?;
         self.set_property(&adapter, ADAPTER_IFACE, "Powered", Value::Bool(enabled))?;
@@ -254,20 +271,25 @@ impl BluetoothBackend for BluezBackend {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.discovery_deadline = None;
         }
-        let _ = self.refresh();
+        self.refresh()?;
+        if self.enabled() != Some(enabled) {
+            return Err("adapter did not confirm power change".into());
+        }
         Ok(())
     }
 
     fn scan(&self) -> Result<(), String> {
         let adapter = self.adapter_path()?;
-        let (powered, discovering) = {
+        let (powered, own_session) = {
             let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            (cache.powered, cache.discovering)
+            (cache.powered, cache.discovery_deadline.is_some())
         };
         if !powered {
             return Err("bluetooth adapter is powered off".to_string());
         }
-        if !discovering {
+        // Discovery is shared. Acquire our own session even when another
+        // client has already started one, and release only our session.
+        if !own_session {
             self.conn
                 .call_method(
                     Some(BLUEZ_SERVICE),
@@ -284,8 +306,7 @@ impl BluetoothBackend for BluezBackend {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .discovery_deadline = Some(Instant::now() + DISCOVERY_WINDOW);
-        let _ = self.refresh();
-        Ok(())
+        self.refresh()
     }
 
     fn pair(&self, address: &str) -> Result<(), String> {
@@ -302,9 +323,8 @@ impl BluetoothBackend for BluezBackend {
         // Pair alone leaves the peer untrusted; trusting it lets BlueZ
         // reconnect on proximity, which is what "connected" means to a user
         // who just paired a headset or keyboard.
-        let _ = self.set_property(&path, DEVICE_IFACE, "Trusted", Value::Bool(true));
-        let _ = self.refresh();
-        Ok(())
+        self.set_property(&path, DEVICE_IFACE, "Trusted", Value::Bool(true))?;
+        self.refresh()
     }
 
     fn connect(&self, address: &str) -> Result<(), String> {
@@ -318,8 +338,7 @@ impl BluetoothBackend for BluezBackend {
                 &(),
             )
             .map_err(|e| format!("bluez Connect failed: {e}"))?;
-        let _ = self.refresh();
-        Ok(())
+        self.refresh()
     }
 
     fn disconnect(&self, address: &str) -> Result<(), String> {
@@ -333,8 +352,7 @@ impl BluetoothBackend for BluezBackend {
                 &(),
             )
             .map_err(|e| format!("bluez Disconnect failed: {e}"))?;
-        let _ = self.refresh();
-        Ok(())
+        self.refresh()
     }
 
     fn forget(&self, address: &str) -> Result<(), String> {
@@ -349,30 +367,35 @@ impl BluetoothBackend for BluezBackend {
                     .map_err(|e| format!("invalid device path: {e}"))?,),
             )
             .map_err(|e| format!("bluez RemoveDevice failed: {e}"))?;
-        let _ = self.refresh();
-        Ok(())
+        self.refresh()
     }
 
     fn poll(&self) {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         // Close an expired discovery window before refreshing, so the read
         // below observes `Discovering = false` again.
+        let mut stopped = false;
         if let Some(deadline) = cache.discovery_deadline
             && Instant::now() >= deadline
         {
             if let Some(adapter) = cache.adapter_path.clone() {
-                // The call is bounded and off the render thread; a failure
-                // only means the adapter is gone, and the refresh below
-                // reconciles that anyway.
-                let _ = self.conn.call_method(
-                    Some(BLUEZ_SERVICE),
-                    adapter.as_str(),
-                    Some(ADAPTER_IFACE),
-                    "StopDiscovery",
-                    &(),
-                );
+                // Keep the expired deadline on failure so a transient refusal
+                // cannot orphan our discovery session. A refresh clears it if
+                // the daemon already stopped or the adapter disappeared.
+                stopped = self
+                    .conn
+                    .call_method(
+                        Some(BLUEZ_SERVICE),
+                        adapter.as_str(),
+                        Some(ADAPTER_IFACE),
+                        "StopDiscovery",
+                        &(),
+                    )
+                    .is_ok();
             }
-            cache.discovery_deadline = None;
+            if stopped {
+                cache.discovery_deadline = None;
+            }
         }
         let scanning = cache.discovery_deadline.is_some() || cache.discovering;
         let due = cache
@@ -380,17 +403,21 @@ impl BluetoothBackend for BluezBackend {
             .map(|last| last.elapsed() >= REFRESH_INTERVAL)
             .unwrap_or(true);
         drop(cache);
-        if scanning || due {
-            let _ = self.refresh();
+        if (stopped || scanning || due)
+            && let Err(error) = self.refresh()
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.failed_refreshes += 1;
+            cache.last_refresh = Some(Instant::now());
+            if cache.failed_refreshes >= 3 {
+                log::warn!("Bluetooth provider lost: {error}");
+                *cache = BluezCache::default();
+            }
         }
     }
 
     fn enabled(&self) -> Option<bool> {
         let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        // Stable once an adapter has been seen: `refresh` only rewrites the
-        // cache on success, so a transient bus failure yields the last known
-        // power state rather than a `None` that would make the runtime's
-        // rfkill fallback and this value fight and oscillate.
         cache.adapter_path.as_ref().map(|_| cache.powered)
     }
 
@@ -399,14 +426,14 @@ impl BluetoothBackend for BluezBackend {
         if cache.adapter_path.is_none() {
             return BluetoothLinkState::Unavailable;
         }
-        if cache.devices.iter().any(|device| device.connected) {
-            return BluetoothLinkState::Connected;
+        if !cache.powered {
+            return BluetoothLinkState::Disabled;
         }
         if cache.discovery_deadline.is_some() || cache.discovering {
             return BluetoothLinkState::Scanning;
         }
-        if !cache.powered {
-            return BluetoothLinkState::Disabled;
+        if cache.devices.iter().any(|device| device.connected) {
+            return BluetoothLinkState::Connected;
         }
         BluetoothLinkState::Idle
     }
@@ -419,3 +446,27 @@ impl BluetoothBackend for BluezBackend {
             .clone()
     }
 }
+
+impl Drop for BluezBackend {
+    fn drop(&mut self) {
+        let adapter = {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache
+                .discovery_deadline
+                .take()
+                .and_then(|_| cache.adapter_path.clone())
+        };
+        if let Some(adapter) = adapter {
+            let _ = self.conn.call_method(
+                Some(BLUEZ_SERVICE),
+                adapter.as_str(),
+                Some(ADAPTER_IFACE),
+                "StopDiscovery",
+                &(),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

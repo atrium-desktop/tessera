@@ -23,14 +23,19 @@ uses no space and has no hit targets.
 - The header pairs account information with a read-only battery gauge, Settings,
   Lock and Power. On narrow sheets the gauge takes the account's second line.
   Hosts without a battery leave that space to the account.
-- Wi-Fi and Bluetooth lead. Cast shares the second row with Power profile,
-  Do Not Disturb (crescent moon) and appearance (half-filled circle). When space is tight, the Cast tile moves
-  its status into a tooltip. Detail pages replace the controls below the header.
+- Wi-Fi and Bluetooth lead. Cast (shown when built with `--features miracast` or
+  while a cast/virtual-display session is active; ADR-0338) shares the second row
+  with Power profile, Do Not Disturb (crescent moon) and appearance (half-filled
+  circle). When space is tight, the Cast tile moves its status into a tooltip.
+  Detail pages replace the main page and its account header.
 - Each slider sits between its icon and a fixed-width percentage. The
   microphone icon highlights live capture. Display and keyboard brightness
   share a row when both controls fit. A stepped keyboard backlight shows
   the name of its current hardware step. Its reading aligns with the audio
-  percentage above it. The audio reading and chevron open the same picker.
+  percentage above it. The speaker's trailing chevron opens Sound for
+  playback devices. The microphone's trailing chevron opens Microphone for
+  capture devices. Each picker appears only when its own inventory offers a
+  choice.
 - Now playing follows available sliders. Only the centered tray stays pinned
   below the scroll area, with app names on hover and paging on overflow.
 - Right-click the top edge's right-side (`at = 0.85`) zone for Notifications.
@@ -43,7 +48,7 @@ uses no space and has no hit targets.
 
 ## Visual Language
 
-- Control Center, notification history and banners use the sheet role.
+- Control Center and Echo (notification history and banners) use the sheet role.
   It keeps the shell material and halves the floating panel shadow opacity.
   The 12 px blur and 3 px offset keep the shadow close to each card.
 - A percentage ending a slider row sits 16 px inside the curved edge.
@@ -59,20 +64,34 @@ chrome symbols in `tessera_design::icons` so every sheet uses the same geometry.
 
 | Role | Glyph | Surface and interaction |
 | --- | --- | --- |
-| Header action | 18 px | 36 px circle |
+| Header action | 18 px | 36 px plateless circular hit target; ink-only hover/press |
 | Compact switch | 22 px | Rounded tile with a persistent accent when on |
-| Audio mute | 19 px | 30 px circular target, transparent at rest |
+| Audio mute | 19 px | 30 px plateless circular hit target; ink-only hover/press |
+| Trailing disclosure | 16 px | 26 px plateless hit target on the chevron only (never wraps static readings) |
 | Backlight step | 6 px high mark | Full row hit target per step, highlight confined to the mark |
-| Previous and next | 19 px | 36 px circle, muted and inert when unavailable |
+| Previous and next | 19 px | 36 px plateless circular hit target; ink-only hover/press, inert when unavailable |
 | Play or pause | 22 px | 40 px accent circle, show the available action |
 
 - Draw line symbols on a 24 px grid with a 2 px stroke. Give open cuts round
   ends. A mute diagonal stays within the silhouette's optical bounds, with
   a visible gap to both halves. Use solid rounded shapes for transport controls
   to keep their direction legible at small sizes.
-- Hover adds a light neutral tint inside the control's contour. Press deepens
-  the tint. Keep the glyph's semantic color, especially for live capture and
-  selected switches. Keyboard focus retains its independent ring.
+- **Restrained hover & press feedback**: Button-like tonal surfaces
+  (quick-toggle tiles, detail power switches, action pills such as Cancel and
+  Connect, and session strip buttons) keep their tonal surface **still on
+  hover** (no fill wash or transient hover border), waking only their
+  foreground glyph, label, or knob smoothly along `hover_t` and deepening on
+  press. List rows apply a whisper-quiet neutral tint inside their contour on
+  hover and deepen on press (`themes::control_center_feedback`). Inline icon
+  actions (header actions, back, scan, disclosure chevrons, mute buttons,
+  secondary transport controls, tray icons) **stay plateless** — transparent
+  background at rest, hover, and press — communicating state purely through
+  smooth foreground ink and opacity interpolation. Keep the glyph's semantic
+  color, especially for live capture and selected switches. Keyboard focus
+  retains its independent ring on every control.
+- **Strict hit-target binding**: Bind click targets only to the actionable
+  element itself; static readings (such as slider percentages) stay inert and
+  separate from adjacent disclosure chevrons.
 - Show the selected power profile in the tooltip and mark it in the session picker.
 - Reserve 48 px for player artwork. Preserve the original colors of the cover
   or desktop icon. Keep the title on one line and the artist and player on
@@ -86,6 +105,20 @@ chrome symbols in `tessera_design::icons` so every sheet uses the same geometry.
   via `ChromeUpdate::HotZones` ([ADR-0327](../../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md)).
 - The reveal is a critically damped spring (no overshoot) driving opacity
   and a 24 px slide inward from the bound edge. Reduced motion snaps it.
+- Every page sizes to its live content and clamps to the available height above
+  the Dock, mounting a scroll viewport only when content overflows. Height
+  changes across pages and live discovery updates animate on the same
+  critically damped spring, clipped to the card's inner bounds, with vacated
+  pixels retired across the swapchain window. Reduced motion snaps height.
+- Navigating between the main page and detail pages plays a directional
+  cross-fade and 14 px slide inside the clipped card bounds. Detail power
+  switches slide their thumb and cross-fade their track on live toggles while
+  snapping on page entry. The power session strip fades in as space opens.
+- Hovering quick-toggle tiles, detail switches, action pills, and session
+  buttons keeps their tonal surface still and smoothly wakes the resting glyph,
+  label, or knob while preserving semantic accent colors; hovering list rows
+  lifts their contour with a whisper-quiet neutral tint; press deepens the
+  surface. Inline icon actions stay plateless and animate ink color.
 - Keyboard steps cross-fade their highlight along the indicator spring.
 - Tooltips appear after a 0.45 s dwell and leave at once.
 

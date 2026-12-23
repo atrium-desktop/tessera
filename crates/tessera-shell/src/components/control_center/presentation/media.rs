@@ -133,29 +133,36 @@ impl ControlCenter {
                         for (id, command, message, glyph, enabled) in actions {
                             let primary = command == MediaCommand::PlayPause;
                             let size = if primary { MEDIA_PLAY } else { 36.0 };
-                            let (bg, fg) = match (enabled, primary) {
-                                (false, _) => (Color::TRANSPARENT, hud.text_muted),
-                                (true, true) => (hud.accent, hud.accent_foreground),
-                                (true, false) => (hud.surface, hud.text),
+                            let (bg, fg, hover) = match (enabled, primary) {
+                                (false, _) => (Color::TRANSPARENT, hud.text_muted, hud.text_muted),
+                                (true, true) => (
+                                    hud.accent,
+                                    hud.accent_foreground,
+                                    hud.accent_foreground.lerp(hud.accent, 0.16),
+                                ),
+                                (true, false) => (Color::TRANSPARENT, hud.text, hud.accent_text),
                             };
-                            f.set_theme(base.with_fg(fg));
-                            let response = f
-                                .row()
-                                .with_opts(&LayoutOpts {
+                            f.set_theme(base);
+                            let response = inline_action(
+                                f,
+                                &format!("tessera-hud-media-{id}"),
+                                i18n.text(message),
+                                LayoutOpts {
                                     width: size,
                                     height: size,
                                     bg,
                                     disabled: !enabled,
                                     corner_radii: optics_ui::CornerRadii::uniform(size * 0.5),
                                     ..Default::default()
-                                })
-                                .id_label(&format!("tessera-hud-media-{id}"), i18n.text(message))
-                                .show(|f| {
+                                },
+                                fg,
+                                hover,
+                                |f| {
                                     f.centered(size, size, |f| {
                                         f.icon(glyph.id(), if primary { 22.0 } else { 19.0 })
-                                    });
-                                })
-                                .0;
+                                    })
+                                },
+                            );
                             if enabled && response.hovered {
                                 hovered = Some((Tip::Media(message), response.rect));
                             }

@@ -312,6 +312,47 @@ impl<'a> LiveGraph<'a> {
             .filter_map(move |object| Node::of(object, wanted))
     }
 
+    /// A card can publish nodes for unplugged jacks. Hide a node only when
+    /// every matching route is explicitly unavailable. Built-in speakers and
+    /// microphones often report "unknown", and idle nodes can be suspended.
+    fn selectable(&self, node: &Node<'_>, direction: &str) -> bool {
+        let props = &node.info["props"];
+        let (Some(card), Some(device)) = (
+            numeric_id(&props["device.id"]),
+            numeric_id(&props["card.profile.device"]),
+        ) else {
+            return true;
+        };
+        let Some(params) = self
+            .objects
+            .iter()
+            .find(|object| object["id"] == card && object["type"] == "PipeWire:Interface:Device")
+            .map(|object| &object["info"]["params"])
+        else {
+            return true;
+        };
+        let profile = numeric_id(&params["Profile"][0]["index"]);
+        let mut matched = false;
+        for route in params["EnumRoute"].as_array().into_iter().flatten() {
+            if route["direction"] != direction || !contains_id(&route["devices"], device) {
+                continue;
+            }
+            if let Some(index) = profile
+                && route["profiles"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
+                && !contains_id(&route["profiles"], index)
+            {
+                continue;
+            }
+            matched = true;
+            if route["available"] != "no" {
+                return true;
+            }
+        }
+        !matched
+    }
+
     /// The node name the `default` metadata object currently routes to `key`.
     fn default_name(&self, key: &str) -> Option<String> {
         self.objects
@@ -370,8 +411,16 @@ impl<'a> LiveGraph<'a> {
         let default_sink = self.default_name(DEFAULT_SINK_KEY);
         let default_source = self.default_name(DEFAULT_SOURCE_KEY);
 
-        let outputs = sorted_outputs(self.nodes("Audio/Sink"), default_sink.as_deref());
-        let inputs = sorted_inputs(self.nodes("Audio/Source"), default_source.as_deref());
+        let outputs = sorted_outputs(
+            self.nodes("Audio/Sink")
+                .filter(|node| self.selectable(node, "Output")),
+            default_sink.as_deref(),
+        );
+        let inputs = sorted_inputs(
+            self.nodes("Audio/Source")
+                .filter(|node| self.selectable(node, "Input")),
+            default_source.as_deref(),
+        );
 
         // Volume and mute are read off the *node*, because that is where the
         // server keeps them, and both are reported as absent when the default
@@ -405,6 +454,16 @@ impl<'a> LiveGraph<'a> {
             .find(|node| node.name == Some(name))?;
         node.volume()
     }
+}
+
+fn numeric_id(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn contains_id(values: &Value, id: u64) -> bool {
+    values
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|value| numeric_id(value) == Some(id)))
 }
 
 /// One `Audio/Sink` or `Audio/Source` node from a `pw-dump` document.

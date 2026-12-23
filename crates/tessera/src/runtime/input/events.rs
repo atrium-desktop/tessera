@@ -378,9 +378,9 @@ impl CompositorRuntime<'_> {
                             // A small explicit set of compositor controls
                             // remains reachable while modal chrome owns
                             // new key sequences.
-                            let switcher_action = self
+                            let reel_action = self
                                 .shell
-                                .window_switcher_active()
+                                .reel_active()
                                 .then(|| self.keymap.match_key(kc.mods, kc.keysym))
                                 .flatten()
                                 .filter(|action| {
@@ -390,7 +390,7 @@ impl CompositorRuntime<'_> {
                                             | tessera_desktop::keybind::Action::CycleFocusBack
                                     )
                                 });
-                            if let Some(action) = switcher_action.or_else(|| {
+                            if let Some(action) = reel_action.or_else(|| {
                                 self.keymap
                                     .match_key_during_keyboard_capture(kc.mods, kc.keysym)
                             }) {
@@ -495,9 +495,9 @@ impl CompositorRuntime<'_> {
                     }
                     // Escape cancels instead of committing when the later
                     // Super release from this batch is observed.
-                    if self.shell.take_window_switcher_cancel() {
-                        self.server.cancel_window_switcher();
-                        self.shell.finish_window_switcher();
+                    if self.shell.take_reel_cancel() {
+                        self.server.cancel_reel();
+                        self.shell.finish_reel();
                     }
                     let super_held_at_event = prepared_key_events[event_index]
                         .and_then(|prepared| prepared.key_char())
@@ -510,7 +510,7 @@ impl CompositorRuntime<'_> {
                         )
                         && !super_held_at_event
                     {
-                        self.finish_keyboard_switcher_if_released(false);
+                        self.finish_keyboard_reel_if_released(false);
                     }
                 }
                 Key { code, state } => {
@@ -554,7 +554,7 @@ impl CompositorRuntime<'_> {
                         );
                     }
                     if super_released {
-                        self.finish_keyboard_switcher_if_released(false);
+                        self.finish_keyboard_reel_if_released(false);
                     }
                 }
                 PointerMotion { x, y, .. } => {
@@ -689,15 +689,15 @@ impl CompositorRuntime<'_> {
         );
         // Safety net for a chrome implementation that raises cancellation
         // outside the key path above.
-        if self.shell.take_window_switcher_cancel() {
-            self.server.cancel_window_switcher();
-            self.shell.finish_window_switcher();
+        if self.shell.take_reel_cancel() {
+            self.server.cancel_reel();
+            self.shell.finish_reel();
         }
         let super_held = self
             .server
             .depressed_modifiers()
             .has(tessera_primitives::input::Mods::SUPER);
-        self.finish_keyboard_switcher_if_released(super_held);
+        self.finish_keyboard_reel_if_released(super_held);
         // Ctrl+Alt+Fn: the compositor performs console VT switches itself
         // through libseat (the kernel never sees the key once libinput
         // owns evdev). No-op on the nested backend.

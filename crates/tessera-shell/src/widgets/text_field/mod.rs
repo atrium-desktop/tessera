@@ -44,6 +44,41 @@ impl TextField {
         &self.text
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
+        self.anchor = 0;
+        self.preedit = None;
+        self.scroll = 0.0;
+        self.dragging = false;
+        self.caret = None;
+    }
+
+    pub fn take_text(&mut self) -> String {
+        let taken = std::mem::take(&mut self.text);
+        self.cursor = 0;
+        self.anchor = 0;
+        self.preedit = None;
+        self.scroll = 0.0;
+        self.dragging = false;
+        self.caret = None;
+        taken
+    }
+
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        let len = self.text.len();
+        self.cursor = len;
+        self.anchor = len;
+        self.preedit = None;
+        self.scroll = 0.0;
+        self.dragging = false;
+    }
+
     pub fn composing(&self) -> bool {
         self.preedit.is_some()
     }
@@ -57,6 +92,33 @@ impl TextField {
 
     pub fn cursor_byte(&self) -> usize {
         self.cursor
+    }
+
+    pub fn selection_range(&self) -> Range<usize> {
+        self.selection()
+    }
+
+    pub fn set_cursor(&mut self, pos: usize, extend: bool) {
+        let mut valid = pos.min(self.text.len());
+        while valid > 0 && !self.text.is_char_boundary(valid) {
+            valid -= 1;
+        }
+        self.preedit = None;
+        self.move_to(valid, extend);
+    }
+
+    pub fn select_all(&mut self) {
+        self.preedit = None;
+        self.anchor = 0;
+        self.cursor = self.text.len();
+    }
+
+    pub fn clear_preedit(&mut self) {
+        self.preedit = None;
+    }
+
+    pub fn set_caret_rect(&mut self, rect: Option<(i32, i32, i32, i32)>) {
+        self.caret = rect;
     }
 
     fn selection(&self) -> Range<usize> {

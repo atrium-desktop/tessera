@@ -45,7 +45,7 @@ pub struct ProductColors {
     /// ([`crate::Design::with_material`]) sets its alpha.
     pub popover_surface: Color,
     pub popover_border: Color,
-    /// Body of a floating chrome panel (dialogs, the switcher, the pivot,
+    /// Body of a floating chrome panel (dialogs, Reel, the pivot,
     /// live previews, the Control Center, notifications).
     pub panel_surface: Color,
     /// Hairline boundary of a floating chrome panel (used by translucent and
@@ -176,6 +176,7 @@ impl ProductColors {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct ControlCenterColors {
+    pub pressed_overlay: Color,
     pub scheme: ColorScheme,
     pub background: Color,
     pub surface: Color,
@@ -209,6 +210,7 @@ impl ControlCenterColors {
         let c = design.colors;
         Self {
             scheme: design.scheme,
+            pressed_overlay: Color::rgba(0, 0, 0, 22),
             background: c.application_surface,
             surface: opaque(s.surface),
             surface_recessed: opaque(s.control),
@@ -454,7 +456,7 @@ pub fn image_opacity(alpha: u8) -> Color {
 pub struct SceneColors {
     pub clear_color: Color,
     pub vista_scrim: Color,
-    pub window_switcher_scrim: Color,
+    pub reel_scrim: Color,
     pub interaction_domain_clear: Color,
 }
 
@@ -527,7 +529,7 @@ pub(crate) fn dark_appearance() -> AppearanceColors {
         scene: SceneColors {
             clear_color: Color::rgba(30, 30, 46, 255),
             vista_scrim: Color::rgba(8, 10, 20, 255),
-            window_switcher_scrim: Color::rgba(5, 7, 12, 255),
+            reel_scrim: Color::rgba(5, 7, 12, 255),
             interaction_domain_clear: Color::rgba(17, 20, 27, 255),
         },
     }
@@ -554,7 +556,7 @@ pub(crate) fn light_appearance() -> AppearanceColors {
         scene: SceneColors {
             clear_color: Color::rgba(243, 245, 249, 255),
             vista_scrim: Color::rgba(243, 245, 249, 255),
-            window_switcher_scrim: Color::rgba(243, 245, 249, 255),
+            reel_scrim: Color::rgba(243, 245, 249, 255),
             interaction_domain_clear: Color::rgba(243, 245, 249, 255),
         },
     }

@@ -26,8 +26,8 @@ pub enum Action {
     ToggleVista,
     /// Open or close the modal control center (ADR-0080).
     ToggleControlCenter,
-    /// Open or close notification history.
-    ToggleNotifications,
+    /// Open or close Echo (notification history).
+    ToggleEcho,
     /// Close the currently focused toplevel.
     CloseFocused,
     /// Move keyboard focus to the next mapped toplevel (forward).
@@ -52,17 +52,16 @@ pub enum Action {
     ToggleAlwaysOnTop,
     /// Open or close the Skylight HUD's card (ADR-0312).
     ToggleSkylight,
-    /// Open the interactive screenshot region selector.
-    Screenshot,
-    /// Create the screen annotation canvas or toggle between Editing and Pinned
-    /// passthrough modes (ADR-0316).
-    ToggleAnnotation,
-    /// Clear all strokes and text from the screen annotation canvas without
-    /// destroying it (ADR-0316).
-    ClearAnnotation,
-    /// Destroy the screen annotation canvas and release all annotations
+    /// Open Aperture, the interactive screenshot region selector and pixel picker.
+    Aperture,
+    /// Create the Ink screen annotation canvas or toggle between Editing and
+    /// Pinned passthrough modes (ADR-0316).
+    ToggleInk,
+    /// Clear all strokes and text from the Ink canvas without destroying it
     /// (ADR-0316).
-    DestroyAnnotation,
+    ClearInk,
+    /// Destroy the Ink canvas and release all strokes and notes (ADR-0316).
+    DestroyInk,
     /// Secure the current session with the trusted lock client.
     Lock,
     /// Quit the compositor.
@@ -75,7 +74,7 @@ impl Action {
     ///
     /// Modal chrome still receives ordinary navigation and text input, and
     /// actions that mutate obscured desktop state stay suppressed. The
-    /// Pivot intent surface, control-center toggles, the screenshot selector, and
+    /// Pivot intent surface, control-center toggles, Aperture, and
     /// the emergency quit path are compositor-level controls that must
     /// remain reachable.
     const fn allowed_during_keyboard_capture(self) -> bool {
@@ -83,12 +82,12 @@ impl Action {
             self,
             Action::TogglePivot
                 | Action::ToggleControlCenter
-                | Action::ToggleNotifications
+                | Action::ToggleEcho
                 | Action::ToggleSkylight
-                | Action::Screenshot
-                | Action::ToggleAnnotation
-                | Action::ClearAnnotation
-                | Action::DestroyAnnotation
+                | Action::Aperture
+                | Action::ToggleInk
+                | Action::ClearInk
+                | Action::DestroyInk
                 | Action::Lock
                 | Action::Quit
         )
@@ -123,7 +122,7 @@ impl Keymap {
                 kb(Mods::SUPER, b' ' as u32, Action::TogglePivot),
                 kb(Mods::SUPER, 0x6f, Action::ToggleVista), /* 'o' */
                 kb(Mods::SUPER, 0x73, Action::ToggleControlCenter), /* 's' */
-                kb(Mods::SUPER, b'n' as u32, Action::ToggleNotifications),
+                kb(Mods::SUPER, b'n' as u32, Action::ToggleEcho),
                 kb(Mods::SUPER, 0x71, Action::CloseFocused), /* 'q' */
                 kb(Mods::SUPER, 0xff53, Action::WorkspaceNext), /* Right */
                 kb(Mods::SUPER, 0xff51, Action::WorkspacePrev), /* Left */
@@ -134,21 +133,17 @@ impl Keymap {
                     Action::ToggleAlwaysOnTop,
                 ),
                 kb(Mods::SUPER, b'l' as u32, Action::Lock),
-                kb(Mods::NONE, XKB_KEY_Print, Action::Screenshot), /* Print Screen */
-                kb(
-                    Mods::SUPER | Mods::SHIFT,
-                    b'a' as u32,
-                    Action::ToggleAnnotation,
-                ),
+                kb(Mods::NONE, XKB_KEY_Print, Action::Aperture), /* Print Screen */
+                kb(Mods::SUPER | Mods::SHIFT, b'a' as u32, Action::ToggleInk),
                 kb(
                     Mods::SUPER | Mods::SHIFT,
                     XKB_KEY_BackSpace,
-                    Action::ClearAnnotation,
+                    Action::ClearInk,
                 ),
                 kb(
                     Mods::SUPER | Mods::CTRL | Mods::SHIFT,
                     b'a' as u32,
-                    Action::DestroyAnnotation,
+                    Action::DestroyInk,
                 ),
                 kb(Mods::SUPER | Mods::CTRL, b'q' as u32, Action::Quit),
                 kb(Mods::SUPER | Mods::SHIFT, XKB_KEY_Return, Action::Quit),
@@ -234,7 +229,7 @@ pub fn action_from_name(s: &str) -> Option<Action> {
         | "togglelauncher" | "apps" => Action::TogglePivot,
         "vista" | "togglevista" => Action::ToggleVista,
         "control_center" | "controlcenter" => Action::ToggleControlCenter,
-        "notifications" => Action::ToggleNotifications,
+        "echo" | "toggleecho" | "toggle_echo" | "notifications" => Action::ToggleEcho,
         "close" | "closefocused" => Action::CloseFocused,
         "cycle" | "next" => Action::CycleFocus,
         "prev" | "previous" | "cycleback" => Action::CycleFocusBack,
@@ -245,12 +240,13 @@ pub fn action_from_name(s: &str) -> Option<Action> {
             Action::ToggleAlwaysOnTop
         }
         "skylight" | "toggleskylight" | "show_skylight" => Action::ToggleSkylight,
-        "screenshot" | "snapshot" | "prtsc" => Action::Screenshot,
-        "annotation" | "annotate" | "toggle_annotation" => Action::ToggleAnnotation,
-        "clear_annotation" | "annotation_clear" => Action::ClearAnnotation,
-        "destroy_annotation" | "annotation_destroy" | "close_annotation" => {
-            Action::DestroyAnnotation
+        "aperture" | "screenshot" | "snapshot" | "prtsc" => Action::Aperture,
+        "ink" | "toggle_ink" | "toggleink" | "annotation" | "annotate" | "toggle_annotation" => {
+            Action::ToggleInk
         }
+        "clear_ink" | "ink_clear" | "clear_annotation" | "annotation_clear" => Action::ClearInk,
+        "destroy_ink" | "ink_destroy" | "close_ink" | "destroy_annotation"
+        | "annotation_destroy" | "close_annotation" => Action::DestroyInk,
         "lock" | "lockscreen" | "lock_screen" => Action::Lock,
         "quit" | "exit" => Action::Quit,
         _ => return None,
@@ -418,7 +414,7 @@ mod tests {
         // Bare Print → screenshot.
         assert_eq!(
             km.match_key(Mods::NONE, XKB_KEY_Print),
-            Some(Action::Screenshot)
+            Some(Action::Aperture)
         );
         // Super+L → secure session lock.
         assert_eq!(km.match_key(Mods::SUPER, b'l' as u32), Some(Action::Lock));
@@ -445,7 +441,7 @@ mod tests {
         let km = Keymap::defaults();
         assert_eq!(
             km.match_key_during_keyboard_capture(Mods::NONE, XKB_KEY_Print),
-            Some(Action::Screenshot)
+            Some(Action::Aperture)
         );
         assert_eq!(
             km.match_key_during_keyboard_capture(Mods::SUPER, b' ' as u32),
@@ -553,14 +549,30 @@ mod tests {
     }
 
     #[test]
-    fn notification_shortcut_switches_even_during_shell_capture() {
-        assert_eq!(
-            action_from_name("notifications"),
-            Some(Action::ToggleNotifications)
-        );
+    fn echo_ink_aperture_actions_accept_canonical_and_legacy_names() {
+        assert_eq!(action_from_name("echo"), Some(Action::ToggleEcho));
+        assert_eq!(action_from_name("toggleecho"), Some(Action::ToggleEcho));
+        assert_eq!(action_from_name("toggle_echo"), Some(Action::ToggleEcho));
+        assert_eq!(action_from_name("notifications"), Some(Action::ToggleEcho));
         assert_eq!(
             Keymap::defaults().match_key_during_keyboard_capture(Mods::SUPER, b'n' as u32),
-            Some(Action::ToggleNotifications)
+            Some(Action::ToggleEcho)
+        );
+
+        assert_eq!(action_from_name("aperture"), Some(Action::Aperture));
+        assert_eq!(action_from_name("screenshot"), Some(Action::Aperture));
+        assert_eq!(action_from_name("snapshot"), Some(Action::Aperture));
+        assert_eq!(action_from_name("prtsc"), Some(Action::Aperture));
+
+        assert_eq!(action_from_name("ink"), Some(Action::ToggleInk));
+        assert_eq!(action_from_name("toggle_ink"), Some(Action::ToggleInk));
+        assert_eq!(action_from_name("annotation"), Some(Action::ToggleInk));
+        assert_eq!(action_from_name("clear_ink"), Some(Action::ClearInk));
+        assert_eq!(action_from_name("clear_annotation"), Some(Action::ClearInk));
+        assert_eq!(action_from_name("destroy_ink"), Some(Action::DestroyInk));
+        assert_eq!(
+            action_from_name("destroy_annotation"),
+            Some(Action::DestroyInk)
         );
     }
 

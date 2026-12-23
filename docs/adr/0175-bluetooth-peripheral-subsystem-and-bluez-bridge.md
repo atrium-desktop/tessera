@@ -18,6 +18,7 @@ negative_knowledge: true
 - Extends: [ADR-0162](0162-wireless-network-subsystem-and-iwd-bridge.md), [ADR-0169](0169-control-center-bento-grid-and-mpris-absorption.md)
 - Extended by: [ADR-0216](0216-audio-subsystem-owns-both-directions-and-capture-is-a-privacy-reading.md) — the subsystem shape
 - Amended by: [ADR-0218](0218-dock-reading-column-is-a-six-unit-bento-and-status-lives-on-the-dock.md) — a Bluetooth reading reaches the dock
+- Amended by: [ADR-0339](0339-out-of-process-bluetooth-service.md) — the BlueZ provider and worker moved out of the compositor into `tessera-bluetoothd` (`tessera-bluetooth` + `tessera-bluetooth-system`), removing `tessera-dbus` from `crates/tessera`.
 
 ---
 
@@ -74,18 +75,24 @@ lack of a daemon — was the defect.
 - **Option A — Fork `bluetoothctl` / keep `rfkill`:** extend the existing
   process-spawn path to list and connect devices by parsing CLI output.
 - **Option B — A new BlueZ subsystem (`crates/tessera/src/bluetooth`)** that
-  mirrors `wireless`: a `BluetoothBackend` trait, a zbus-blocking `BluezBackend`,
+  provides a `BluetoothBackend` trait, a blocking `BluezBackend`,
   a `MockBluetoothBackend`, and one worker thread with a snapshot.
 - **Option C — Presentation-only:** keep `bluetooth_enabled`, add the device
   name to the HUD from nowhere, and leave the subsystem for later.
 
 ## Decision Outcome
 
-Chosen option: **Option B**, because it is the only one that satisfies every
-driver at once — it reuses the wireless subsystem's proven shape (mpsc command
-lane, `Arc<Mutex<Snapshot>>`, plain `std::thread` worker, 500 ms
-`recv_timeout`), needs no new dependency (`zbus` is already a workspace
-dependency), and keeps the unsafe/blocking surface confined to one worker.
+Chosen option B. A single worker reads the command channel with a 500 ms
+timeout and publishes a revisioned snapshot. The default `bluetooth-bluez`
+feature enables the optional `tessera-dbus` client. The legacy `dbus-system`
+feature forwards to it. A build without either feature reports unavailable.
+
+**Process isolation (closed by ADR-0339).** The initial implementation ran the
+BlueZ worker in the compositor process. [ADR-0339](0339-out-of-process-bluetooth-service.md)
+moved the provider into `tessera-bluetoothd` (`tessera-bluetooth-system`) behind
+a framed Unix-socket contract (`tessera-bluetooth`), closing the
+[ADR-0207](0207-compositor-dbus-isolation-and-prebaked-cursor-strategy.md)
+isolation gap.
 
 ### 1. Domain Models and Protocol Contract (`tessera-desktop`)
 
@@ -113,7 +120,7 @@ Additive, daemon-neutral types in `tessera_desktop::system` (each new
 
 - `BluetoothBackend` trait: `set_enabled`, `scan`, `pair`, `connect`,
   `disconnect`, `forget`, `poll`, `enabled`, `state`, `devices`.
-- `BluezBackend`: a blocking zbus `Connection::system()`, one
+- `BluezBackend`: a blocking `tessera-dbus` `Connection::system()`, one
   `GetManagedObjects` refresh that projects `org.bluez.Adapter1` and
   `org.bluez.Device1` into the cache. Scans are **bounded** (`DISCOVERY_WINDOW`
   = 20 s): `StartDiscovery` is paired with a `StopDiscovery` on expiry, because
@@ -123,17 +130,22 @@ Additive, daemon-neutral types in `tessera_desktop::system` (each new
 - `MockBluetoothBackend`: deterministic fixtures (a paired headset, a paired
   keyboard, an in-range earbud), scriptable state, and a scan that settles on
   the next `poll`.
-- `UnavailableBackend`: the `spawn_auto` fallback when BlueZ is absent —
+- `UnavailableBackend`: the fallback in builds without a provider —
   `enabled()` returns `None` and every mutation is refused.
 - `BluetoothHandle`: `spawn_with_backend`, `spawn_auto`, and typed dispatch
   methods; the snapshot is read per tick without blocking.
 
-The runtime (`iteration.rs`) reconciles `bluetooth_enabled`/`bluetooth_state`/
-`bluetooth_devices` from the snapshot every tick, exactly as it does the Wi-Fi
-fields, and publishes through the shared `publish_system_status_parts` path.
-`apply_system_action` routes the new actions to the handle;
-`SetBluetooth` no longer shells out to `rfkill`: powering the adapter is a
-BlueZ `Powered` write, exactly as Wi-Fi writes iwd `Powered`.
+The worker opens the provider and retries an unavailable service with a
+5–60 second backoff. A command triggers an immediate retry. Losing the
+adapter clears the cache. Three consecutive failed periodic refreshes also
+invalidate it. The provider uses the device paths returned by ObjectManager
+and keeps the selected adapter while it exists.
+
+`runtime/iteration/probes.rs` publishes power, link state and device list
+from the provider snapshot. The UI waits for confirmation of power changes,
+disconnects and removals. A failed command posts a localized OSD. Preview
+sessions inject the mock explicitly. PIN and confirmation requests depend
+on an agent registered with BlueZ.
 
 ### 3. HUD Chips (`tessera-shell`)
 
@@ -163,8 +175,10 @@ detail view before it closes the panel.
   `org.bluez` object path, interface name, or BlueZ-specific state string.
 - `[INV-BT-HONEST-ABSENCE]`: A missing service or adapter reports `Unavailable`
   with an empty device list; the subsystem never fabricates a radio or a device.
-- `[INV-BT-BOUNDED-DISCOVERY]`: Every `StartDiscovery` is paired with a bounded
-  stop; discovery can never latch on indefinitely.
+- `[INV-BT-BOUNDED-DISCOVERY]`: Tessera acquires its own session
+  even during shared discovery. A repeated scan extends its 20-second window.
+  The worker retries a refused stop while the session remains active. Other
+  clients may keep the adapter discovering after Tessera releases its session.
 - `[INV-BT-ADDITIVE]`: New `SystemStatus` fields default on a peer that predates
   them, so no protocol version bump is required.
 
@@ -224,8 +238,7 @@ detail view before it closes the panel.
 - A second D-Bus worker thread and a second backend trait to maintain; the
   duplication is deliberate (different daemons, different object models) but it
   is duplication.
-- BlueZ device paths are derived from the adapter path plus the address
-  (`dev_` + underscores), so the subsystem assumes standard BlueZ naming.
+- Only one adapter is exposed. Devices on other adapters are excluded.
 - Pairing policy (auto-`Trust` after `Pair`) is opinionated; a host that wants
   untrusted pairing would need a follow-up.
 - The bounded discovery window is a fixed 20 s; a long manual scan re-arms it.

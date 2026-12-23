@@ -17,7 +17,7 @@ mod detail;
 mod header;
 mod media;
 mod tray_panel;
-mod wifi;
+pub(super) mod wifi;
 
 // ---- rendering -----------------------------------------------------------
 
@@ -57,15 +57,8 @@ impl ControlCenter {
     /// outputs there is nothing to list (no sound server answered), and with
     /// one the page would show the device already playing — a control that
     /// cannot change anything reads as broken rather than as unnecessary.
-    ///
-    /// A second reason to open the page is a microphone that can be muted or an
-    /// input that can be chosen (ADR-0216): the disclosure is the only way into
-    /// the capture controls, so it must appear when they are actionable even
-    /// with a single output.
     pub(super) fn audio_output_disclosure_visible(status: &SystemStatus) -> bool {
         status.audio_outputs.len() > 1
-            || status.has_audio_input_choice()
-            || status.microphone_volume.is_some()
     }
 
     /// The intent a click on one output row produces, or `None` when the click

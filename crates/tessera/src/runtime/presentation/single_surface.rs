@@ -20,15 +20,15 @@ pub(super) struct SingleSurfaceFrameCtx<'a> {
     pub(super) screenshot_include_cursor: bool,
     pub(super) bound_saved_screenshot: bool,
     pub(super) bound_screenshot_cursor: Option<CaptureCursorState>,
-    pub(super) human_screenshot_session: bool,
+    pub(super) human_aperture_session: bool,
     pub(super) frozen_trigger_cursor: Option<CaptureCursorState>,
     pub(super) failed_human_freeze: bool,
-    pub(super) capturing_frozen_screenshot: bool,
+    pub(super) capturing_frozen_aperture: bool,
     pub(super) dmabuf_stream_capture_due: bool,
     pub(super) glow_now: std::time::Instant,
     pub(super) reduced_motion: bool,
     pub(super) sampled_surface_ids: &'a mut Vec<usize>,
-    pub(super) window_switcher: Option<tessera_shell::WindowSwitcherPresentation>,
+    pub(super) reel: Option<tessera_shell::ReelPresentation>,
     pub(super) frame_capture: Option<FrameCapture>,
 }
 
@@ -57,15 +57,15 @@ impl CompositorRuntime<'_> {
             screenshot_include_cursor,
             bound_saved_screenshot,
             bound_screenshot_cursor,
-            human_screenshot_session,
+            human_aperture_session,
             frozen_trigger_cursor,
             failed_human_freeze,
-            mut capturing_frozen_screenshot,
+            mut capturing_frozen_aperture,
             dmabuf_stream_capture_due,
             glow_now,
             reduced_motion,
             sampled_surface_ids,
-            window_switcher,
+            reel,
             mut frame_capture,
         } = ctx;
         // Read before the surface/canvas borrows below (ADR-0273).
@@ -123,7 +123,7 @@ impl CompositorRuntime<'_> {
         let wallpaper_occluded = {
             self.shell.vista_reveal().is_none()
                 && !session_locked
-                && !self.capture.screenshot_freeze.active()
+                && !self.capture.aperture_freeze.active()
                 && !self.server.workspace_slide_pending()
                 && !self.server.transitions_pending()
                 && self.space_use.client_owns_output()
@@ -147,13 +147,13 @@ impl CompositorRuntime<'_> {
         } else {
             None
         };
-        // A screenshot freeze session replaces the whole frame with
+        // An Aperture freeze session replaces the whole frame with
         // the trigger-frame snapshot: the capture frame renders the
         // desktop scene *and* the chrome into an offscreen target
         // below; later frames blit that snapshot and draw only the
         // selector on top. The backdrop graph stays off for the
         // whole session.
-        let freeze_capturing = self.capture.screenshot_freeze.needs_capture();
+        let freeze_capturing = self.capture.aperture_freeze.needs_capture();
         // Compositor blurred shadows (ADR-0139): render masks and
         // record the shadow passes at this pass boundary, before any
         // output pass opens. The borrowed filter outputs are placed
@@ -177,13 +177,13 @@ impl CompositorRuntime<'_> {
 
         // [INV-ARCH-70]: the frame sampled client dma-bufs beyond the
         // visible desktop set whenever it drew vista thumbnails,
-        // the window switcher's live cards, the workspace rail's live
+        // Reel's live cards, the workspace rail's live
         // miniatures, or a workspace-slide source page. Those buffers
         // are owned by this frame too, so the acknowledgement cannot be
         // restricted to the damage pass's own set (see
         // `Server::acknowledge_presented_surface_damage`).
         let drew_preview_sources =
-            vista_active || window_switcher.is_some() || self.server.workspace_slide_pending();
+            vista_active || reel.is_some() || self.server.workspace_slide_pending();
 
         let shell_requires_composition = self.shell.requires_composition();
 
@@ -199,12 +199,12 @@ impl CompositorRuntime<'_> {
             vista_active,
             vista_progress,
             vista_layout: vista_layout.as_deref(),
-            window_switcher: window_switcher.as_ref(),
+            reel: reel.as_ref(),
             model_active,
             session_locked,
         };
-        if freeze_capturing && !self.capture.screenshot_freeze.failed {
-            capture_screenshot_freeze_frame(
+        if freeze_capturing && !self.capture.aperture_freeze.failed {
+            capture_aperture_freeze_frame(
                 FreezeCaptureEnv {
                     capture: &mut self.capture,
                     device: self.device,
@@ -224,7 +224,7 @@ impl CompositorRuntime<'_> {
                 &mut frame,
                 scene_args,
                 screenshot_include_cursor,
-                human_screenshot_session,
+                human_aperture_session,
                 frozen_trigger_cursor,
             );
         }
@@ -237,16 +237,16 @@ impl CompositorRuntime<'_> {
         //
         // The consumer list below is exhaustive and load-bearing: every
         // surface that draws scene-derived content (vista thumbnails, the interactive
-        // screenshot picker's scrim, the window switcher, live window
+        // screenshot picker's scrim, Reel, live window
         // previews) must appear here, or it renders over the clear
         // colour instead of the desktop (ADR-0181, [INV-ARCH-65]).
         let desktop_occluded = shell_requires_composition
             && self.shell.occludes_desktop()
             && !vista_active
-            && !self.shell.screenshot_active()
-            && !self.capture.screenshot_freeze.active()
+            && !self.shell.aperture_active()
+            && !self.capture.aperture_freeze.active()
             && !session_locked
-            && window_switcher.is_none();
+            && reel.is_none();
 
         let overlay_session = draw_union_desktop_pass(
             UnionDrawEnv {
@@ -282,8 +282,8 @@ impl CompositorRuntime<'_> {
         // screenshot/picker owns the whole frame and suppresses live
         // client overlays without changing Wayland keyboard focus.
         if !session_locked
-            && !self.shell.screenshot_active()
-            && !self.capture.screenshot_freeze.active()
+            && !self.shell.aperture_active()
+            && !self.capture.aperture_freeze.active()
         {
             let captured_cursor = if freeze_capturing || failed_human_freeze {
                 frozen_trigger_cursor
@@ -293,7 +293,7 @@ impl CompositorRuntime<'_> {
                 None
             };
             let (include_live_cursor, cursor_position) =
-                if freeze_capturing && !human_screenshot_session {
+                if freeze_capturing && !human_aperture_session {
                     // Portal pick sessions are cursor-free.
                     (false, None)
                 } else if freeze_capturing || failed_human_freeze || bound_saved_screenshot {
@@ -319,7 +319,7 @@ impl CompositorRuntime<'_> {
                 cursor_position,
             );
         }
-        resolve_screenshot_freeze_and_pickers(
+        resolve_aperture_freeze_and_pickers(
             PickerResolveEnv {
                 capture: &mut self.capture,
                 prompts: &mut self.prompts,
@@ -331,15 +331,15 @@ impl CompositorRuntime<'_> {
                 start: self.start,
             },
             &mut frame_capture,
-            &mut capturing_frozen_screenshot,
+            &mut capturing_frozen_aperture,
         );
         // Defer disarming until after the frame is submitted and
         // `submitted` is dropped so the next frame forces a full live
         // repaint across the swapchain ring.
         let disarm_freeze_after_present = self
             .capture
-            .screenshot_freeze
-            .should_disarm(self.shell.screenshot_active());
+            .aperture_freeze
+            .should_disarm(self.shell.aperture_active());
         if session_locked {
             draw_lock_scene(
                 &overlay_session,
@@ -386,7 +386,7 @@ impl CompositorRuntime<'_> {
                 .last_interaction_domain_revision,
             observations: &mut self.interaction_domains.observations,
         });
-        if composited_cursor && !capturing_frozen_screenshot {
+        if composited_cursor && !capturing_frozen_aperture {
             let saved_cursor = frame_capture
                 .as_ref()
                 .filter(|capture| matches!(&capture.target, CaptureTarget::Screenshot { .. }))
@@ -440,7 +440,7 @@ impl CompositorRuntime<'_> {
             } else if screenshot_include_cursor
                 && matches!(&target, CaptureTarget::Screenshot { .. })
             {
-                if capturing_frozen_screenshot {
+                if capturing_frozen_aperture {
                     // The trigger-time cursor is already part of the
                     // frozen image. Adding a readback overlay here
                     // would duplicate it in the saved PNG.
@@ -949,8 +949,8 @@ impl CompositorRuntime<'_> {
             );
         }
         if disarm_freeze_after_present {
-            self.capture.screenshot_freeze.disarm();
-            self.shell.set_screenshot_freeze(false);
+            self.capture.aperture_freeze.disarm();
+            self.shell.set_aperture_freeze(false);
             self.damage.force_full_redraw = true;
             self.invalidate_all_surface_damage();
         }
@@ -1061,11 +1061,11 @@ impl CompositorRuntime<'_> {
                 // The frozen snapshot no longer matches the output geometry;
                 // end the session and close the selector rather than
                 // presenting a stretched frame or cropping stale pixels.
-                if self.capture.screenshot_freeze.armed {
-                    self.capture.screenshot_freeze.release_targets();
-                    self.shell.set_screenshot_freeze(false);
-                    if self.shell.screenshot_active() {
-                        self.shell.start_screenshot();
+                if self.capture.aperture_freeze.armed {
+                    self.capture.aperture_freeze.release_targets();
+                    self.shell.set_aperture_freeze(false);
+                    if self.shell.aperture_active() {
+                        self.shell.start_aperture();
                     }
                 }
                 self.invalidate_all_surface_damage();
@@ -1084,10 +1084,10 @@ impl CompositorRuntime<'_> {
     }
 }
 
-fn resolve_screenshot_freeze_and_pickers(
+fn resolve_aperture_freeze_and_pickers(
     env: PickerResolveEnv<'_>,
     frame_capture: &mut Option<FrameCapture>,
-    capturing_frozen_screenshot: &mut bool,
+    capturing_frozen_aperture: &mut bool,
 ) {
     let PickerResolveEnv {
         capture,
@@ -1104,8 +1104,8 @@ fn resolve_screenshot_freeze_and_pickers(
     // above it. Resolve that whole trigger frame into the
     // on-screen blit, then open the selector over the frozen
     // screen. On failure the selector opens right away over the
-    if capture.screenshot_freeze.pending_open
-        && (capture.screenshot_freeze.captured || capture.screenshot_freeze.failed)
+    if capture.aperture_freeze.pending_open
+        && (capture.aperture_freeze.captured || capture.aperture_freeze.failed)
     {
         // A pending IPC pick opens the selector in its picker
         // mode (ADR-0054); otherwise this is the Print key.
@@ -1115,10 +1115,10 @@ fn resolve_screenshot_freeze_and_pickers(
                     shell.start_pick(mode);
                 }
             }
-            None => shell.start_screenshot(),
+            None => shell.start_aperture(),
         }
-        shell.set_screenshot_freeze(capture.screenshot_freeze.captured);
-        capture.screenshot_freeze.mark_opened();
+        shell.set_aperture_freeze(capture.aperture_freeze.captured);
+        capture.aperture_freeze.mark_opened();
     }
     // Confirmation resets the selector before it draws, so this
     // same presentation frame contains the frozen desktop
@@ -1127,8 +1127,8 @@ fn resolve_screenshot_freeze_and_pickers(
     //
     // A picker-mode confirm (ADR-0054) answers the waiting IPC
     // request instead of the Print-key file path below.
-    let screenshot_region = shell.take_screenshot_region();
-    let pick_consumed_region = if let Some(region) = screenshot_region
+    let aperture_region = shell.take_aperture_region();
+    let pick_consumed_region = if let Some(region) = aperture_region
         && let Some(pick) = prompts.pending_pick.take()
     {
         let _ = pick
@@ -1138,8 +1138,8 @@ fn resolve_screenshot_freeze_and_pickers(
     } else {
         false
     };
-    if let Some(region) = screenshot_region.filter(|_| !pick_consumed_region) {
-        *capturing_frozen_screenshot = capture.screenshot_freeze.active();
+    if let Some(region) = aperture_region.filter(|_| !pick_consumed_region) {
+        *capturing_frozen_aperture = capture.aperture_freeze.active();
         let path = screenshot_path(&capture.screenshot_dir);
         let ts = start.elapsed().as_millis() as u64;
         let mutation = tessera_protocol::JournalMutation::Screenshot { region: true };
@@ -1152,7 +1152,7 @@ fn resolve_screenshot_freeze_and_pickers(
                     ts_mono_ms: ts,
                     origin: tessera_protocol::Origin::Chrome,
                 },
-                cursor: capture.screenshot_freeze.trigger_cursor(),
+                cursor: capture.aperture_freeze.trigger_cursor(),
             });
         } else {
             journal_mutation_effect_and_broadcast(
@@ -1241,7 +1241,7 @@ fn resolve_screenshot_freeze_and_pickers(
     }
     // Safety net: a picker overlay that closed without emitting
     // any event still answers its request (ADR-0054).
-    let frozen_pick_closed = capture.screenshot_freeze.opened && !shell.screenshot_active();
+    let frozen_pick_closed = capture.aperture_freeze.opened && !shell.aperture_active();
     let vista_pick_closed = prompts
         .pending_pick
         .as_ref()
@@ -1255,12 +1255,12 @@ fn resolve_screenshot_freeze_and_pickers(
     }
 }
 
-fn capture_screenshot_freeze_frame(
+fn capture_aperture_freeze_frame(
     env: FreezeCaptureEnv<'_>,
     frame: &mut optics_gfx::Frame<'_>,
     scene: UnionSceneArgs<'_>,
     screenshot_include_cursor: bool,
-    human_screenshot_session: bool,
+    human_aperture_session: bool,
     frozen_trigger_cursor: Option<CaptureCursorState>,
 ) {
     let FreezeCaptureEnv {
@@ -1291,16 +1291,16 @@ fn capture_screenshot_freeze_frame(
         vista_active,
         vista_progress,
         vista_layout,
-        window_switcher,
+        reel,
         model_active,
         session_locked,
     } = scene;
     if !capture
-        .screenshot_freeze
+        .aperture_freeze
         .ensure_target(device, surface, frame_slot, physical_size)
     {
-        capture.screenshot_freeze.failed = true;
-    } else if let Some(target) = capture.screenshot_freeze.target_mut(frame_slot) {
+        capture.aperture_freeze.failed = true;
+    } else if let Some(target) = capture.aperture_freeze.target_mut(frame_slot) {
         // The frozen frame shows chrome in its material too
         // (ADR-0253). Its own executor: sharing the live
         // backdrop's capture or filter slots in one frame would
@@ -1310,8 +1310,8 @@ fn capture_screenshot_freeze_frame(
         } else {
             None
         };
-        let freeze_prepared_desktop = (!vista_active && window_switcher.is_none())
-            .then(|| PreparedDesktopFrames::collect(server));
+        let freeze_prepared_desktop =
+            (!vista_active && reel.is_none()).then(|| PreparedDesktopFrames::collect(server));
         let freeze_slab = match freeze_plan.as_ref() {
             Some(plan) => {
                 let captured = match freeze_backdrop.capture_target(device, 0, frame_slot, plan) {
@@ -1338,7 +1338,7 @@ fn capture_screenshot_freeze_frame(
                                 vista_active,
                                 vista_progress,
                                 vista_layout,
-                                window_switcher,
+                                reel,
                                 color_scheme,
                                 shadow_style,
                                 None,
@@ -1400,7 +1400,7 @@ fn capture_screenshot_freeze_frame(
                 vista_active,
                 vista_progress,
                 vista_layout,
-                window_switcher,
+                reel,
                 color_scheme,
                 shadow_style,
                 None,
@@ -1412,10 +1412,10 @@ fn capture_screenshot_freeze_frame(
             if !vista_active {
                 draw_shell_panel(&s2, device, renderer, server, scale);
             }
-            let freeze_annotation_strokes = shell.annotation_strokes();
-            draw_annotation_strokes(&s2, &freeze_annotation_strokes, scale);
+            let freeze_ink_strokes = shell.ink_strokes();
+            draw_ink_strokes(&s2, &freeze_ink_strokes, scale);
 
-            let (include_live_cursor, cursor_position) = if !human_screenshot_session {
+            let (include_live_cursor, cursor_position) = if !human_aperture_session {
                 (false, None)
             } else {
                 let client_cursor = screenshot_include_cursor
@@ -1437,14 +1437,14 @@ fn capture_screenshot_freeze_frame(
                     tessera_composite::presentation::duration_to_us(shell_submit_start.elapsed()),
                 );
             }
-            // Draw window-switcher and Dock live-preview thumbnails AFTER
+            // Draw Reel and Dock live-preview thumbnails AFTER
             // `shell.submit` so their client-surface miniatures sit on
             // top of the opaque FloatingPanel background (`#111622`, alpha=242)
             // inside `card.geometry.preview` (above the disjoint bottom label
             // strip `card.geometry.label`).
             if !session_locked {
-                if let Some(presentation) = window_switcher.as_ref() {
-                    draw_window_switcher_cards(
+                if let Some(presentation) = reel.as_ref() {
+                    draw_reel_cards(
                         &s2,
                         device,
                         renderer,
@@ -1465,7 +1465,7 @@ fn capture_screenshot_freeze_frame(
                     cursor_position,
                 );
             }
-            if human_screenshot_session
+            if human_aperture_session
                 && screenshot_include_cursor
                 && let Some(cursor) = frozen_trigger_cursor
                 && !cursor.hidden
@@ -1484,9 +1484,9 @@ fn capture_screenshot_freeze_frame(
             Ok(())
         })();
         if capture_ok.is_ok() {
-            capture.screenshot_freeze.mark_captured(frame_slot);
+            capture.aperture_freeze.mark_captured(frame_slot);
         } else {
-            capture.screenshot_freeze.failed = true;
+            capture.aperture_freeze.failed = true;
         }
     }
 }
@@ -1527,7 +1527,7 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
         vista_active,
         vista_progress,
         vista_layout,
-        window_switcher,
+        reel,
         model_active,
         session_locked,
     } = scene;
@@ -1582,13 +1582,13 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
         };
         let draw_chrome = shell_requires_composition
             && chrome_in_damage_scope
-            && (!capture.screenshot_freeze.active() || capture.screenshot_freeze.opened);
+            && (!capture.aperture_freeze.active() || capture.aperture_freeze.opened);
 
         // The backdrop beneath frosted / glass chrome (ADR-0253):
         // captured and filtered at this pass boundary, drawn
         // between the desktop and the chrome below.
         let backdrop_plan = if (draw_chrome || server.shell_panel_presented())
-            && !capture.screenshot_freeze.active()
+            && !capture.aperture_freeze.active()
         {
             backdrop::plan_desktop(shell, server, scale, physical_size)
                 .and_then(|plan| plan.restrict_to(&output_damage_scope))
@@ -1596,7 +1596,7 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
             None
         };
         let union_prepared_desktop =
-            (!vista_active && window_switcher.is_none() && !capture.screenshot_freeze.active())
+            (!vista_active && reel.is_none() && !capture.aperture_freeze.active())
                 .then(|| PreparedDesktopFrames::collect(server));
         let backdrop_slab = match backdrop_plan.as_ref() {
             Some(plan) => {
@@ -1625,7 +1625,7 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
                                 vista_active,
                                 vista_progress,
                                 vista_layout,
-                                window_switcher,
+                                reel,
                                 color_scheme,
                                 shadow_style,
                                 bypass
@@ -1657,7 +1657,7 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
             None => None,
         };
 
-        let workspace_glow_output = if !session_locked && !capture.screenshot_freeze.active() {
+        let workspace_glow_output = if !session_locked && !capture.aperture_freeze.active() {
             workspace_glow.prepare(
                 "__union__",
                 device,
@@ -1683,12 +1683,12 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
             scale,
             clear,
             output_damage_scope,
-            model_active && !capture.screenshot_freeze.active(),
+            model_active && !capture.aperture_freeze.active(),
             wallpaper_occluded,
         )?;
         cpu.end_stage(CpuStage::Begin);
-        if capture.screenshot_freeze.active() {
-            if let Some(image) = capture.screenshot_freeze.image() {
+        if capture.aperture_freeze.active() {
+            if let Some(image) = capture.aperture_freeze.image() {
                 active.draw_image(
                     image,
                     0.0,
@@ -1713,7 +1713,7 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
                 vista_active,
                 vista_progress,
                 vista_layout,
-                window_switcher,
+                reel,
                 color_scheme,
                 shadow_style,
                 bypass
@@ -1733,9 +1733,9 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
             draw_shell_panel(&active, device, renderer, server, scale);
         }
 
-        if !session_locked && !capture.screenshot_freeze.active() {
-            let annotation_strokes = shell.annotation_strokes();
-            draw_annotation_strokes(&active, &annotation_strokes, scale);
+        if !session_locked && !capture.aperture_freeze.active() {
+            let ink_strokes = shell.ink_strokes();
+            draw_ink_strokes(&active, &ink_strokes, scale);
         }
 
         if let Some(glow) = workspace_glow_output.as_ref() {
@@ -1757,16 +1757,16 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
         }
 
         cpu.end_stage(CpuStage::DrawChrome);
-        // Draw window-switcher and Dock live-preview thumbnails AFTER
+        // Draw Reel and Dock live-preview thumbnails AFTER
         // `shell.submit` so their client-surface miniatures sit on
         // top of the opaque FloatingPanel background (`#111622`, alpha=242)
         // inside `card.geometry.preview` (above the disjoint bottom label
         // strip `card.geometry.label`).
         if !session_locked
-            && !capture.screenshot_freeze.active()
-            && let Some(presentation) = window_switcher.as_ref()
+            && !capture.aperture_freeze.active()
+            && let Some(presentation) = reel.as_ref()
         {
-            draw_window_switcher_cards(
+            draw_reel_cards(
                 &active,
                 device,
                 renderer,
@@ -1794,7 +1794,7 @@ struct UnionSceneArgs<'a> {
     vista_active: bool,
     vista_progress: f32,
     vista_layout: Option<&'a tessera_shell::layout::vista::VistaLayout>,
-    window_switcher: Option<&'a tessera_shell::component::WindowSwitcherPresentation>,
+    reel: Option<&'a tessera_shell::component::ReelPresentation>,
     model_active: bool,
     session_locked: bool,
 }

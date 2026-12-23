@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn drag_rect_normalizes_negative_sizes() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start();
     s.anchor = Some(Point { x: 100.0, y: 100.0 });
     s.current = Point { x: 50.0, y: 60.0 };
@@ -15,13 +15,13 @@ fn drag_rect_normalizes_negative_sizes() {
 
 #[test]
 fn shown_rect_is_none_without_anchor_or_selection() {
-    let s = ScreenshotSelector::new();
+    let s = Aperture::new();
     assert!(s.shown_rect().is_none());
 }
 
 #[test]
 fn start_toggles_active_state_and_clears_prior_selection() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start();
     assert!(s.active());
     s.anchor = Some(Point { x: 10.0, y: 10.0 });
@@ -32,7 +32,7 @@ fn start_toggles_active_state_and_clears_prior_selection() {
 
 #[test]
 fn release_stages_selection_without_closing() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start();
     s.update_pointer(Point { x: 20.0, y: 30.0 }, true, false);
     s.update_pointer(Point { x: 80.0, y: 90.0 }, false, false);
@@ -47,7 +47,7 @@ fn release_stages_selection_without_closing() {
 
 #[test]
 fn confirm_key_emits_staged_region_and_closes() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start();
     s.update_pointer(Point { x: 20.0, y: 30.0 }, true, false);
     s.update_pointer(Point { x: 110.0, y: 70.0 }, false, true);
@@ -62,7 +62,7 @@ fn confirm_key_emits_staged_region_and_closes() {
         &mut out,
     );
     assert_eq!(
-        out.screenshot_region,
+        out.aperture_region,
         Some(tessera_primitives::Rect::new(20, 30, 90, 40))
     );
     assert!(!s.active());
@@ -70,7 +70,7 @@ fn confirm_key_emits_staged_region_and_closes() {
 
 #[test]
 fn new_press_replaces_staged_selection() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start();
     s.update_pointer(Point { x: 20.0, y: 30.0 }, true, false);
     s.update_pointer(Point { x: 110.0, y: 70.0 }, false, true);
@@ -86,7 +86,7 @@ fn new_press_replaces_staged_selection() {
 
 #[test]
 fn escape_cancels_staged_selection_without_emitting() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start();
     s.update_pointer(Point { x: 20.0, y: 30.0 }, true, false);
     s.update_pointer(Point { x: 110.0, y: 70.0 }, false, true);
@@ -100,14 +100,14 @@ fn escape_cancels_staged_selection_without_emitting() {
         },
         &mut out,
     );
-    assert!(out.screenshot_region.is_none());
+    assert!(out.aperture_region.is_none());
     assert!(!out.pick_cancelled, "the Print-key flow stays silent");
     assert!(!s.active());
 }
 
 #[test]
 fn tiny_release_keeps_selector_waiting() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start();
     s.update_pointer(Point { x: 50.0, y: 50.0 }, true, false);
     s.update_pointer(Point { x: 52.0, y: 53.0 }, false, true);
@@ -117,7 +117,7 @@ fn tiny_release_keeps_selector_waiting() {
 
 #[test]
 fn selector_captures_input_with_a_visible_live_cursor() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start();
     let workspaces = WorkspaceSnapshot {
         outputs: Vec::new(),
@@ -132,7 +132,7 @@ fn selector_captures_input_with_a_visible_live_cursor() {
 
 #[test]
 fn region_selection_is_a_painted_marker_not_a_surface() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start();
     s.update_pointer(Point { x: 20.0, y: 30.0 }, true, false);
     s.update_pointer(Point { x: 220.0, y: 150.0 }, false, true);
@@ -153,7 +153,7 @@ fn region_selection_is_a_painted_marker_not_a_surface() {
 
 #[test]
 fn the_pixel_loupe_is_a_painted_body_over_the_pixels_it_frames() {
-    let mut s = ScreenshotSelector::new();
+    let mut s = Aperture::new();
     s.start_pick(PickerMode::Pixel);
     s.update_pointer(Point { x: 400.0, y: 300.0 }, false, false);
 

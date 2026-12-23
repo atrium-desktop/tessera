@@ -161,7 +161,7 @@ Check:
 - [ ] A screen capture or active stream composes the dedicated union capture
       image, uploads it into every output target, and still presents each CRTC
       through its own target. The capture image must not be KMS-scanned.
-- [ ] Overview, window switcher, live previews, soft shadows, 3D wallpaper,
+- [ ] Overview, Reel, live previews, soft shadows, 3D wallpaper,
       and workspace slides render through per-output targets without selecting
       a union presentation path.
 - [ ] A slow output does not pin the other output's target ring; page flips

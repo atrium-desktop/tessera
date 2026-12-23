@@ -9,8 +9,9 @@ security boundaries.
 
 - Vulkan rendering through the
   [Optics](https://github.com/ming2k/optics) stack
-- Native Dock, Pivot launcher and search, notifications, the
-  Control Center, and multi-workspace window management
+- Native Dock, Pivot launcher and search, Reel window switcher, Echo
+  notifications, Aperture screen capture, Ink screen annotation, Control
+  Center, and multi-workspace window management
 - Extend or mirror physical displays, with automatic topology for a newly
   attached TV or monitor
 - Multi-output session lock, staged idle policy, lock-before-sleep, and
@@ -87,6 +88,7 @@ D-Bus before starting `tessera.service`.
 | Action | Shortcut or command |
 |--------|---------------------|
 | Open Applications | Click Applications or press `Super+Space` |
+| Switch windows with Reel | Hold `Super`, press `Tab` to cycle, then release `Super` to focus |
 | Open Settings | Press `Super+S`, then ⚙, or run `tessera-settings` |
 | Lock the session | Press `Super+L` |
 | Inspect compositor state | Run `tessera window` |

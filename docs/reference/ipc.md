@@ -352,12 +352,12 @@ chrome and external IPC clients:
 | `ToggleMicrophoneMute` | — | Toggle the default input's mute (ADR-0216). Deliberately distinct from `ToggleMute`, which addresses the output: silencing a microphone is a privacy action and is never reachable from the playback verb. |
 | `SetBrightness` | `level` | Percentage from 1 through 100. |
 | `SetWifi` | `enabled` | Enable or disable the Wi-Fi radio. |
-| `SetBluetooth` | `enabled` | Power the Bluetooth adapter on or off (ADR-0175) through the BlueZ adapter's `Powered` property; no host command is spawned. |
-| `ScanBluetooth` | — | Start a bounded (20 s) Bluetooth discovery scan through BlueZ (ADR-0175). |
-| `PairBluetooth` | `address` | Pair with a discovered peripheral and trust it for reconnect (ADR-0175). |
-| `ConnectBluetooth` | `address` | Initiate a connection to a known peripheral (ADR-0175). |
-| `DisconnectBluetooth` | `address` | Tear down the link to a peripheral (ADR-0175). |
-| `ForgetBluetooth` | `address` | Remove host-side pairing keys for a peripheral (ADR-0175). |
+| `SetBluetooth` | `enabled` | Power the Bluetooth adapter on or off via `tessera-bluetoothd` (ADR-0175, ADR-0339), which updates the BlueZ adapter's `Powered` property over the system bus. |
+| `ScanBluetooth` | — | Start a bounded (20 s) Bluetooth discovery scan via `tessera-bluetoothd` (ADR-0175, ADR-0339). |
+| `PairBluetooth` | `address` | Pair with a discovered peripheral and trust it for reconnect via `tessera-bluetoothd` (ADR-0175, ADR-0339). |
+| `ConnectBluetooth` | `address` | Initiate a connection to a known peripheral via `tessera-bluetoothd` (ADR-0175, ADR-0339). |
+| `DisconnectBluetooth` | `address` | Tear down the link to a peripheral via `tessera-bluetoothd` (ADR-0175, ADR-0339). |
+| `ForgetBluetooth` | `address` | Remove host-side pairing keys for a peripheral via `tessera-bluetoothd` (ADR-0175, ADR-0339). |
 | `SetDoNotDisturb` | `enabled` | Change notification suppression. |
 | `SetOutputPower` | `powered` | Power all physical outputs on or off. Power-off is accepted only after a secure lock frame is confirmed; wake is always safe. Used by `tessera-idle`. |
 | `SetPowerProfile` | `name` | Select an existing profile for this session (protocol 50). |

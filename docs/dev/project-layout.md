@@ -37,6 +37,8 @@ crates/
   tessera-mcp             Model Context Protocol adapter daemon
   tessera-network         pure network snapshots, backend contract, and service protocol (ADR-0242)
   tessera-network-system  Kestrel/NetworkManager backends and the tessera-networkd service (ADR-0242)
+  tessera-bluetooth       pure Bluetooth snapshots, backend contract, and service protocol (ADR-0339)
+  tessera-bluetooth-system BlueZ backend and the tessera-bluetoothd service (ADR-0339)
   tessera-platform        DRM/KMS, nested, and headless display, seat, and input adapters
   tessera-primitives      foundational physical geometry, color, buffer descriptor, identity, and input primitives (ADR-0164)
   tessera-protocol        versioned wire DTOs and audit vocabulary (zero socket/GPU dependencies)

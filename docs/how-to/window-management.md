@@ -147,7 +147,7 @@ application presented an activation token.
 
 Additional windows an already-running background application opens on their
 own do not steal your keyboard focus — they appear without taking focus,
-and you can reach them from the switcher, Vista, or the Dock. They
+and you can reach them from Reel, Vista, or the Dock. They
 are never buried below existing windows; they simply wait for you.
 
 ## Pick a Window in Vista

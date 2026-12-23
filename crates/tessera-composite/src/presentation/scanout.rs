@@ -94,13 +94,13 @@ impl PrimaryPlanePlan {
 pub enum ScanoutRejectReason {
     SessionLocked,
     CapturePending,
-    ScreenshotFreeze,
+    ApertureFreeze,
     SurfaceTransition,
     Vista,
-    WindowSwitcher,
+    Reel,
     MirrorPresent,
     WorkspaceGlow,
-    Annotation,
+    Ink,
     VisibleShellPixels,
     ClientOverlay,
     SoftwareCursor,
@@ -154,13 +154,13 @@ impl ScanoutRejectReason {
         match self {
             Self::SessionLocked => "session-locked",
             Self::CapturePending => "capture-pending",
-            Self::ScreenshotFreeze => "screenshot-freeze",
+            Self::ApertureFreeze => "aperture-freeze",
             Self::SurfaceTransition => "surface-transition",
             Self::Vista => "vista",
-            Self::WindowSwitcher => "window-switcher",
+            Self::Reel => "window-switcher",
             Self::MirrorPresent => "mirror-present",
             Self::WorkspaceGlow => "workspace-glow",
-            Self::Annotation => "annotation",
+            Self::Ink => "ink",
             Self::VisibleShellPixels => "visible-shell-pixels",
             Self::ClientOverlay => "client-overlay",
             Self::SoftwareCursor => "software-cursor",
@@ -200,12 +200,12 @@ pub struct ScanoutSceneFacts {
     /// mirror on a stale composite.
     pub mirror_present: bool,
     pub capture_pending: bool,
-    pub screenshot_freeze: bool,
+    pub aperture_freeze: bool,
     pub transition_pending: bool,
     pub vista_active: bool,
-    pub window_switcher_active: bool,
+    pub reel_active: bool,
     pub workspace_glow_active: bool,
-    pub annotation_active: bool,
+    pub ink_active: bool,
     pub shell_visible_pixels: bool,
     /// The first chrome component behind `shell_visible_pixels`, named in the
     /// rejection so the log points at the culprit.
@@ -244,8 +244,8 @@ pub fn evaluate_scene(facts: ScanoutSceneFacts) -> Result<(), ScanoutRejectReaso
     if facts.capture_pending {
         return Err(ScanoutRejectReason::CapturePending);
     }
-    if facts.screenshot_freeze {
-        return Err(ScanoutRejectReason::ScreenshotFreeze);
+    if facts.aperture_freeze {
+        return Err(ScanoutRejectReason::ApertureFreeze);
     }
     if facts.transition_pending {
         return Err(ScanoutRejectReason::SurfaceTransition);
@@ -253,14 +253,14 @@ pub fn evaluate_scene(facts: ScanoutSceneFacts) -> Result<(), ScanoutRejectReaso
     if facts.vista_active {
         return Err(ScanoutRejectReason::Vista);
     }
-    if facts.window_switcher_active {
-        return Err(ScanoutRejectReason::WindowSwitcher);
+    if facts.reel_active {
+        return Err(ScanoutRejectReason::Reel);
     }
     if facts.workspace_glow_active {
         return Err(ScanoutRejectReason::WorkspaceGlow);
     }
-    if facts.annotation_active {
-        return Err(ScanoutRejectReason::Annotation);
+    if facts.ink_active {
+        return Err(ScanoutRejectReason::Ink);
     }
     if facts.shell_visible_pixels {
         return Err(ScanoutRejectReason::VisibleShellPixels);
@@ -459,7 +459,7 @@ const SCANOUT_SUMMARY_INTERVAL: std::time::Duration = std::time::Duration::from_
 
 /// How long a plausible full-output candidate may stay composited for one
 /// unchanged reason before a single warning is written. A user who keeps the
-/// window switcher or control center open over a game that long is rare.
+/// Reel or control center open over a game that long is rare.
 /// Chrome that never stands down is a defect, and this line names it.
 pub const SCANOUT_SUSTAINED_BLOCK_WARNING: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -962,13 +962,10 @@ mod tests {
     }
 
     #[test]
-    fn window_switcher_reclaims_primary_plane_without_mutating_fullscreen_state() {
+    fn reel_reclaims_primary_plane_without_mutating_fullscreen_state() {
         let mut facts = eligible_scene();
-        facts.window_switcher_active = true;
-        assert_eq!(
-            evaluate_scene(facts),
-            Err(ScanoutRejectReason::WindowSwitcher)
-        );
+        facts.reel_active = true;
+        assert_eq!(evaluate_scene(facts), Err(ScanoutRejectReason::Reel));
     }
 
     fn blocked(reason: ScanoutRejectReason, detail: Option<&'static str>) -> ScanoutRejection {
@@ -1046,11 +1043,11 @@ mod tests {
         assert_eq!(telemetry.current_block(), Some(pivot));
 
         // A different blocker is a new state and is logged once.
-        let switcher = blocked(ScanoutRejectReason::WindowSwitcher, None);
+        let reel = blocked(ScanoutRejectReason::Reel, None);
         let at = start + std::time::Duration::from_secs(10);
         assert_eq!(
-            blocked_events(&telemetry.observe_rejection(switcher, at)),
-            vec![ScanoutLogEvent::Blocked(switcher)]
+            blocked_events(&telemetry.observe_rejection(reel, at)),
+            vec![ScanoutLogEvent::Blocked(reel)]
         );
 
         assert_eq!(

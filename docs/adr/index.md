@@ -345,3 +345,4 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0336](0336-power-profiles.md) | Named power profiles and a lock-relative display deadline | Accepted |
 | [0337](0337-previous-session.md) | Previous session diagnosis from outside the compositor | Accepted |
 | [0338](0338-optional-miracast-module.md) | Optional compile-time Miracast module (amends [0188](0188-out-of-process-casting-and-discovery-service.md), [0192](0192-first-party-miracast-caster.md), [0311](0311-functional-data-tree-crate-owned-assets-and-declarative-destdir-install.md)) | Accepted |
+| [0339](0339-out-of-process-bluetooth-service.md) | Out-of-process Bluetooth service (`tessera-bluetoothd`) (amends [0175](0175-bluetooth-peripheral-subsystem-and-bluez-bridge.md), [0207](0207-compositor-dbus-isolation-and-prebaked-cursor-strategy.md)) | Accepted |

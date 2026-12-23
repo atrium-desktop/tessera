@@ -37,6 +37,37 @@ pub(super) fn microphone_icon(status: &SystemStatus) -> IconId {
     }
 }
 
+pub(super) fn inline_style() -> optics_ui::Style {
+    optics_ui::Style::new()
+        .with_bg_hover(Color::TRANSPARENT)
+        .with_bg_pressed(Color::TRANSPARENT)
+}
+
+/// Keep the full hit box and Optics keyboard ring without painting a hover
+/// plate behind inline icon controls. Read the pressable's response before any
+/// child (even a spacer) replaces the last response.
+pub(super) fn inline_action(
+    f: &mut Frame,
+    id: &str,
+    label: &str,
+    mut layout: LayoutOpts,
+    rest: Color,
+    hover: Color,
+    draw: impl FnOnce(&mut Frame),
+) -> optics_ui::Response {
+    let base = f.theme();
+    layout.style = inline_style();
+    let (response, ()) = f.row().with_opts(&layout).id_label(id, label).show(|f| {
+        let state = f.response();
+        let fg = rest.lerp(hover, state.hover_t);
+        let alpha = (f32::from(fg.a()) * (1.0 - 0.28 * state.active_t)).round() as u8;
+        f.set_theme(base.with_fg(fg.with_alpha(alpha)));
+        draw(f);
+        f.set_theme(base);
+    });
+    response
+}
+
 fn level_button(width: f32) -> LayoutOpts {
     LayoutOpts {
         width,
@@ -46,7 +77,15 @@ fn level_button(width: f32) -> LayoutOpts {
     }
 }
 
-/// Icon-only preference buttons use a single tonal surface.
+/// Quick-toggle tiles keep their tonal surface still on hover (avoiding a loud
+/// fill wash over dark surfaces) while inheriting pressed feedback and keyboard
+/// focus rings from `control_center_feedback`.
+pub(super) fn tile_still_style() -> optics_ui::Style {
+    optics_ui::Style::new().with_bg_hover(Color::TRANSPARENT)
+}
+
+/// Icon-only preference buttons keep their tonal surface still on hover and
+/// respond purely through smooth foreground ink wake-up.
 pub(super) fn render_compact_quick_toggle_tile(
     f: &mut Frame,
     id: &str,
@@ -58,11 +97,16 @@ pub(super) fn render_compact_quick_toggle_tile(
 ) -> optics_ui::Response {
     let original = f.theme();
     let (border, border_width) = hud.tile_border(active);
-    f.set_theme(themes::hud(&hud).with_fg(if active {
+    let rest_fg = if active {
         hud.accent_text
     } else {
         hud.text_muted
-    }));
+    };
+    let hover_fg = if active {
+        hud.accent_text.lerp(hud.text, 0.35)
+    } else {
+        hud.text
+    };
     let (response, _) = f
         .row()
         .with_opts(&LayoutOpts {
@@ -76,10 +120,15 @@ pub(super) fn render_compact_quick_toggle_tile(
             },
             border,
             border_width,
+            style: tile_still_style(),
             ..Default::default()
         })
         .id_label(id, title)
         .show(|f| {
+            let state = f.response();
+            let fg = rest_fg.lerp(hover_fg, state.hover_t);
+            let alpha = (f32::from(fg.a()) * (1.0 - 0.18 * state.active_t)).round() as u8;
+            f.set_theme(themes::hud(&hud).with_fg(fg.with_alpha(alpha)));
             f.centered(size.0, size.1, |f| f.icon(icon, 22.0));
         });
     f.set_theme(original);
@@ -120,10 +169,19 @@ pub(super) fn render_expandable_quick_toggle_tile(
             bg,
             border,
             border_width,
+            style: tile_still_style(),
             ..Default::default()
         })
         .id_label(id, title)
         .show(|f| {
+            let state = f.response();
+            let rest_icon = icon_fg;
+            let hover_icon = if active {
+                hud.accent_text.lerp(hud.text, 0.35)
+            } else {
+                hud.text
+            };
+            f.set_theme(themes::hud(&hud).with_fg(rest_icon.lerp(hover_icon, state.hover_t)));
             f.icon(icon, 22.0);
             let label_w = (size.0 - 20.0 - 22.0 - 8.0 - 28.0 - 8.0).max(1.0);
             let title = ellipsize(f, title, type_scale.body, label_w);
@@ -152,24 +210,22 @@ pub(super) fn render_expandable_quick_toggle_tile(
                 });
 
             // Chevron expand button
-            let (chev_resp, _) = f
-                .row()
-                .with_opts(&LayoutOpts {
+            let chev_resp = inline_action(
+                f,
+                &chevron_id,
+                "Expand",
+                LayoutOpts {
                     width: 28.0,
                     height: 36.0,
                     corner_radii: optics_ui::CornerRadii::uniform(14.0),
                     cross: Align::Center,
+                    align: Align::Center,
                     ..Default::default()
-                })
-                .id_label(&chevron_id, "Expand")
-                .show(|f| {
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                    f.set_theme(themes::hud(&hud).with_fg(icon_fg));
-                    f.icon(Icon::ChevronRight, 16.0);
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                });
+                },
+                hud.text_muted,
+                hud.text,
+                |f| f.icon(Icon::ChevronRight, 16.0),
+            );
             if chev_resp.clicked {
                 chevron_clicked = true;
             }
@@ -319,15 +375,23 @@ pub(super) fn render_horizontal_fader(
     let (row, track_width) = level_row(width, disclosure.is_some());
     f.row().with_opts(&row).show(|f| {
         if let Some(color) = mute_button {
-            f.set_theme(theme.with_fg(color));
-            let (response, _) = f
-                .row()
-                .with_opts(&level_button(LEVEL_ICON))
-                .id_label(&format!("{id}-icon-btn"), label)
-                .show(|f| f.centered(LEVEL_ICON, LEVEL_ICON, |f| f.icon(icon, 19.0)));
+            // Preserve the capture indicator even under the pointer.
+            let hover = if color == hud.text {
+                hud.accent_text
+            } else {
+                color.lerp(hud.text, 0.35)
+            };
+            let response = inline_action(
+                f,
+                &format!("{id}-icon-btn"),
+                label,
+                level_button(LEVEL_ICON),
+                color,
+                hover,
+                |f| f.centered(LEVEL_ICON, LEVEL_ICON, |f| f.icon(icon, 19.0)),
+            );
             outcome.icon_clicked = response.clicked;
             outcome.icon_hovered = response.hovered.then_some(response.rect);
-            f.set_theme(theme);
         } else {
             f.centered(LEVEL_ICON, LEVEL_ICON, |f| f.icon(icon, 19.0));
         }
@@ -348,25 +412,26 @@ pub(super) fn render_horizontal_fader(
             .level
             .or(value)
             .map_or_else(|| "—".to_owned(), |v| format!("{v}%"));
+        level_value(f, &text, type_scale);
         if let Some(name) = disclosure {
-            outcome.expand_clicked = f
-                .row()
-                .with_opts(&LayoutOpts {
-                    gap: LEVEL_GAP,
+            outcome.expand_clicked = inline_action(
+                f,
+                &format!("{id}-expand-btn"),
+                name,
+                LayoutOpts {
                     cross: Align::Center,
-                    ..level_button(LEVEL_VALUE + LEVEL_GAP + LEVEL_DISCLOSURE)
-                })
-                .id_label(&format!("{id}-expand-btn"), name)
-                .show(|f| {
-                    level_value(f, &text, type_scale);
+                    align: Align::Center,
+                    ..level_button(LEVEL_DISCLOSURE)
+                },
+                hud.text_muted,
+                hud.text,
+                |f| {
                     f.centered(LEVEL_DISCLOSURE, LEVEL_ICON, |f| {
                         f.icon(Icon::ChevronRight, 16.0)
                     })
-                })
-                .0
-                .clicked;
-        } else {
-            level_value(f, &text, type_scale);
+                },
+            )
+            .clicked;
         }
     });
     f.set_theme(original);

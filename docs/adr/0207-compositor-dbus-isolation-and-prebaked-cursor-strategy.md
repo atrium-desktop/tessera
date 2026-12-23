@@ -15,7 +15,8 @@ negative_knowledge: true
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0051](0051-portal-backend-dbus-bridge.md), [ADR-0070](0070-svg-cursors-with-bundled-bibata-fallback.md), [ADR-0122](0122-original-mit-cursor-theme-replaces-bibata.md)
 - Related: [ADR-0206](0206-pure-compositor-dependency-hygiene-and-build-parallelism.md)
-- Amended by: [ADR-0242](0242-networkmanager-owns-station-networking-behind-a-neutral-service.md) — the network half is implemented: NetworkManager and iwd live in `tessera-networkd`, and the compositor has no network D-Bus edge. Bluetooth remains tracked separately.
+- Amended by: [ADR-0242](0242-networkmanager-owns-station-networking-behind-a-neutral-service.md) — the network half is implemented: NetworkManager and iwd live in `tessera-networkd`, and the compositor has no network D-Bus edge.
+- Amended by: [ADR-0339](0339-out-of-process-bluetooth-service.md) — the Bluetooth half is implemented: BlueZ lives in `tessera-bluetoothd` (`tessera-bluetooth-system`), `tessera-dbus` is removed from `crates/tessera`, and `check-boundaries` forbids any compositor D-Bus dependency.
 - Amended by: [ADR-0222](0222-one-in-process-svg-compiler-for-every-vector-asset.md) — its pre-baked-cursor half
 - Amended by: [ADR-0271](0271-content-type-hints-connector-content-type-and-screensaver-inhibit-bridge.md) — the session-bus `org.freedesktop.ScreenSaver` service lives in `tessera-idle`, forwarding over IPC
 

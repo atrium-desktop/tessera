@@ -187,7 +187,7 @@ pub(super) fn list_origin_y(panel: Rect) -> f32 {
 pub fn cmd_to_icon(cmd: SystemCmd) -> ItemIcon {
     match cmd {
         SystemCmd::Lock => ItemIcon::Glyph(Glyph::Lock.id()),
-        SystemCmd::Screenshot => ItemIcon::Glyph(Glyph::Crop.id()),
+        SystemCmd::Aperture => ItemIcon::Glyph(Glyph::Crop.id()),
         SystemCmd::Suspend => ItemIcon::Glyph(Glyph::Moon.id()),
         SystemCmd::Restart => ItemIcon::Glyph(Glyph::RefreshCw.id()),
         SystemCmd::PowerOff => ItemIcon::Glyph(Glyph::Power.id()),

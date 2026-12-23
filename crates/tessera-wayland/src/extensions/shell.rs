@@ -267,7 +267,7 @@ pub enum ShellLiveness {
 pub enum ShellRequest {
     Session(ShellSessionAction),
     /// Present the compositor's screenshot region selector.
-    OpenScreenshotSelector,
+    OpenAperture,
 }
 
 #[derive(Default)]
@@ -609,7 +609,7 @@ unsafe extern "C" fn shell_panel_open_builtin(
 ) {
     unsafe {
         let request = match app {
-            0 => ShellRequest::OpenScreenshotSelector,
+            0 => ShellRequest::OpenAperture,
             _ => {
                 ffi::wl_resource_post_error(
                     resource,

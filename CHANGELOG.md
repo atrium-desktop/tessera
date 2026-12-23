@@ -14,6 +14,24 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.132] - 2026-12-23
+
+### Added
+- Out-of-process Bluetooth service (`tessera-bluetoothd`, `tessera-bluetooth`,
+  and `tessera-bluetooth-system`) isolating BlueZ system D-Bus access behind a
+  per-user Unix-socket protocol ([ADR-0339](docs/adr/0339-out-of-process-bluetooth-service.md)).
+
+### Changed
+- Renamed the window switcher to **Reel** (preview with `TESSERA_PREVIEW=reel`;
+  the previous `switcher` name still works for previews and gestures), and
+  aligned shell chrome naming for **Echo** (notifications), **Aperture**
+  (screenshot), and **Ink** (annotation).
+- Expanded Control Center Wi-Fi, Bluetooth, Cast, Audio, and detail/scan views
+  with refreshed icons, theming, and localized copy.
+- Refined single-surface, overlay, underlay, and scanout presentation planning
+  and added `tessera-mcp` to default workspace members.
+- Update the Optics libraries and Rust bindings to `v0.0.120`.
+
 ## [0.0.131] - 2026-12-23
 
 ### Changed

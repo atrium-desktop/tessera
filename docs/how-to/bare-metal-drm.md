@@ -10,7 +10,7 @@ is the bare-metal bring-up and smoke checklist.
   `seat` group. Verify with `seatd-launch true` or `loginctl seat-status`.
 - KMS permissions: your user can open `/dev/dri/cardN` through the seat
   manager (no root needed when the seat manager works).
-- Optics `v0.0.117` native libraries installed and visible to
+- Optics `v0.0.119` native libraries installed and visible to
   `pkg-config`.
 - For hardware GPU preemption (`VK_QUEUE_GLOBAL_PRIORITY_HIGH`/`REALTIME`) and
   bounded CPU realtime (`SCHED_RR`) under 3D or compile load, install the
@@ -132,10 +132,10 @@ First bare-metal run, in order:
    a modifier or format mismatch is logged with the plane/CRTC details.
 2. **Presentation paths.** Open one opaque, full-output dma-buf client and
    hide compositor chrome. Confirm `direct scanout active` appears once. Open
-   the window switcher (the default binding is `Super+Tab`) and confirm
-   `compositor reclaimed the primary plane` appears while the live switcher is
+   Reel (the default binding is `Super+Tab`) and confirm
+   `compositor reclaimed the primary plane` appears while Reel is
    visible. Commit a different selection and confirm the new window receives
-   focus only when the switcher closes.
+   focus only when Reel closes.
 3. **Input under load.** Wiggle the mouse continuously from the first
    frame; the compositor must keep pacing frames (60 Hz) and must not
    exit. This exercises the flip-wait deadline loop.

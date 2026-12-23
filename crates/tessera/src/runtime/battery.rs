@@ -42,9 +42,7 @@ impl CompositorRuntime<'_> {
         if self.desktop_unavailable() {
             return;
         }
-        if self.protected_desktop()
-            || self.shell.window_switcher_active()
-            || !self.server.shell_panel_bound()
+        if self.protected_desktop() || self.shell.reel_active() || !self.server.shell_panel_bound()
         {
             return;
         }

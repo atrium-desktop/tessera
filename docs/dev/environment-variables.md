@@ -48,12 +48,12 @@ nested instance, use the same name for startup and socket discovery.
 
 | Variable | Values | Purpose |
 |----------|--------|---------|
-| `TESSERA_PREVIEW` | `control-center` (`control_center`), `skylight`, `vista`, `pivot`, `switcher` | **Opens the named surface at startup** and isolates dock state in a temporary directory. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
+| `TESSERA_PREVIEW` | `control-center` (`control_center`), `skylight`, `vista`, `pivot`, `reel` (`switcher`), `echo` | **Opens the named surface at startup** and isolates dock state in a temporary directory. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
 | `TESSERA_SETTINGS_TRACE_FRAMES` | `1` | Emits per-frame redraw and timing diagnostics from `tessera-settings`. |
 
 > [!NOTE]
-> No build seeds demo notifications or tray items. To fill the Control
-> Center's notifications card, post real ones over IPC:
+> No build seeds demo notifications or tray items. To populate Echo (`Super+N`),
+> post real notifications over IPC:
 > `tessera notification send "Summary" "Body"`.
 
 ---

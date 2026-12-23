@@ -297,7 +297,7 @@ pub(crate) unsafe fn toplevel_has_live_parent(rec: *mut SurfaceRec) -> bool {
 /// its live parent link was established through an xdg-foreign import. In
 /// practice this is the portal prompter wired over `zxdg_importer_v2`
 /// (ADR-0099). Such a surface is part of the requesting app's activation
-/// unit (ADR-0148), not an independent switchable window: the switcher
+/// unit (ADR-0148), not an independent switchable window: Reel
 /// reaches it through the app's card and the modal-landing rule. In-app
 /// dialogs parented through `xdg_toplevel.set_parent` have no foreign owner
 /// and stay switchable. A dead parent link dissolves the relationship —
@@ -380,7 +380,7 @@ pub(crate) unsafe fn topmost_modal_descendant(
 /// activates `rec` itself.
 ///
 /// This is the single landing rule behind pointer press, touch press, and
-/// `focus_surface_by_id` (switcher commit, dock, vista, shell window
+/// `focus_surface_by_id` (Reel commit, dock, vista, shell window
 /// list). Agent seats bypass it on purpose: `forward_agent_input_to`
 /// addresses exactly the granted window (ADR-0103) and must not be silently
 /// retargeted to another client's prompter.

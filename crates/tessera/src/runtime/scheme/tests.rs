@@ -7,7 +7,7 @@ fn dark_scheme_keeps_the_historical_scene_colors() {
         optics_gfx::rgba(30, 30, 46, 255)
     );
     assert_eq!(vista_scrim(ColorScheme::Dark), (8, 10, 20));
-    assert_eq!(window_switcher_scrim(ColorScheme::Dark), (5, 7, 12));
+    assert_eq!(reel_scrim(ColorScheme::Dark), (5, 7, 12));
     assert_eq!(
         interaction_domain_clear(ColorScheme::Dark),
         optics_gfx::rgba(17, 20, 27, 255)
@@ -32,5 +32,5 @@ fn light_scheme_inverts_the_scene_tone() {
         clear_color(ColorScheme::Light),
         optics_gfx::rgba(243, 245, 249, 255)
     );
-    assert_eq!(window_switcher_scrim(ColorScheme::Light), (243, 245, 249));
+    assert_eq!(reel_scrim(ColorScheme::Light), (243, 245, 249));
 }

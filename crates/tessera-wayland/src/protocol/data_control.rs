@@ -7,7 +7,7 @@ use crate::*;
 // because wl_data_device.set_selection demands keyboard focus and forced them
 // to create an invisible 1x1 helper toplevel to obtain it (ADR-0133). With
 // this global advertised, those clients stop creating the helper window and
-// the window switcher / FSP paths stop seeing phantom "wl-clipboard" windows.
+// Reel / FSP paths stop seeing phantom "wl-clipboard" windows.
 //
 // Semantics implemented here:
 // - `create_data_source` / `offer`: a MIME-collecting source record, mirroring

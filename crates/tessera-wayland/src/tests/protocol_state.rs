@@ -3129,6 +3129,15 @@ fn show_desktop_animates_smoothly_and_reverses_mid_flight() {
     assert!(server.show_desktop_animating());
     assert!(server.live_transitions_pending());
 
+    let flight = server.state.show_desktop.as_ref().unwrap();
+    let start = flight.spring.started_ms;
+    assert!(flight.progress_at(start + 80) > 0.2);
+    assert_eq!(flight.opacity_for(id1, start + 80), None);
+    let alpha = flight.opacity_for(id1, start + 150).unwrap();
+    assert!(alpha > 0.0 && alpha < 1.0);
+    assert_eq!(flight.opacity_for(id1, start + 300), Some(0.0));
+    assert!(!flight.is_animating_at(start + 300));
+
     // Simulate halfway through the enter flight and toggle to reverse back.
     let now = server.now_ms();
     if let Some(sd) = server.state.show_desktop.as_mut() {

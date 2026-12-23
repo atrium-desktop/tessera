@@ -30,10 +30,10 @@ impl ControlCenter {
         let muted = themes::hud_muted(base, &hud);
         let original = f.theme();
 
-        self.render_avatar(f, (rect.x + AVATAR_SIZE * 0.5, rect.y + rect.h * 0.5));
+        self.render_avatar(f, Self::avatar_center(rect));
 
         let buttons_w = HEADER_BUTTON * 3.0 + 6.0 * 2.0;
-        let text_x = rect.x + AVATAR_SIZE + 12.0;
+        let text_x = rect.x + AVATAR_SLOT + 12.0;
         let available = (rect.x + rect.w - buttons_w - 12.0 - text_x).max(1.0);
         let mut text_w = available;
         let mut show_account = true;
@@ -171,33 +171,32 @@ impl ControlCenter {
                 h: HEADER_BUTTON,
             };
             let active = matches!(action, HeaderAction::Power) && self.session_open;
-            let (bg, fg) = if active {
-                (hud.selection_surface, hud.accent_text)
+            let fg = if active {
+                hud.accent_text
             } else {
-                (hud.surface_recessed, hud.text)
+                hud.text_muted
             };
-            let (border, border_width) = hud.tile_border(active);
-            f.set_theme(base.with_fg(fg));
+            f.set_theme(base);
             f.place(
                 &format!("control-center-header-action-{index}"),
                 &chrome_place(button, transparent()),
                 |f| {
-                    let (response, _) = f
-                        .row()
-                        .with_opts(&LayoutOpts {
+                    let response = inline_action(
+                        f,
+                        &format!("control-center-header-button-{index}"),
+                        label,
+                        LayoutOpts {
                             width: button.w,
                             height: button.h,
                             corner_radii: optics_ui::CornerRadii::uniform(button.h * 0.5),
-                            bg,
-                            border,
-                            border_width,
                             cross: Align::Center,
+                            align: Align::Center,
                             ..Default::default()
-                        })
-                        .id_label(&format!("control-center-header-button-{index}"), label)
-                        .show(|f| {
-                            f.centered(button.w, button.h, |f| f.icon(icon, 18.0));
-                        });
+                        },
+                        fg,
+                        hud.text,
+                        |f| f.icon(icon, 18.0),
+                    );
                     if response.clicked {
                         clicked = Some(action);
                     }
@@ -226,19 +225,28 @@ impl ControlCenter {
         }
     }
 
+    /// Center of the header avatar inside `header_rect`, reserving the full
+    /// outer-ring footprint (`AVATAR_SLOT`) so the ring and its stroke stay
+    /// inside the card's `inner` clip rect.
+    pub(crate) fn avatar_center(header_rect: Rect) -> (f32, f32) {
+        (
+            header_rect.x + AVATAR_SLOT * 0.5,
+            header_rect.y + header_rect.h * 0.5,
+        )
+    }
+
     /// The portrait disc: the configured photo or VRM, else initials on a
     /// flat disc, inside a thin accent ring.
     fn render_avatar(&self, f: &mut Frame, center: (f32, f32)) {
         let hud = self.panel_colors();
         let style = self.design.avatars.for_role(AvatarRole::PersonaHeader);
-        let ring = AVATAR_SIZE + 6.0;
         render_ring(
             f,
             "control-center-avatar-ring",
             center,
-            ring,
+            AVATAR_RING_SIZE,
             hud.border,
-            1.0,
+            AVATAR_RING_STROKE,
         );
         let inner = AVATAR_SIZE - 2.0;
         render_disc(
@@ -354,16 +362,27 @@ impl ControlCenter {
                                         } else {
                                             hud.surface_recessed
                                         },
+                                        style: tile_still_style(),
                                         ..Default::default()
                                     })
                                     .id_label("control-center-session", label)
                                     .show(|f| {
+                                        let state = f.response();
+                                        let ink = hud.text.lerp(hud.accent_text, state.hover_t);
+                                        let alpha = (f32::from(ink.a())
+                                            * (1.0 - 0.18 * state.active_t))
+                                            .round()
+                                            as u8;
+                                        f.set_theme(
+                                            themes::hud(&hud).with_fg(ink.with_alpha(alpha)),
+                                        );
                                         f.flex(1.0);
                                         f.spacer(0.0);
                                         f.icon(icon, 16.0);
                                         display_label(f, label, type_scale.footnote);
                                         f.flex(1.0);
                                         f.spacer(0.0);
+                                        f.set_theme(themes::hud(&hud));
                                     });
                                 if response.clicked {
                                     chosen = Some(action);

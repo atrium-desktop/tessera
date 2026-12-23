@@ -30,13 +30,13 @@ use super::underlay::UnderlayPlan;
 pub struct OutputSceneBlockers {
     pub session_locked: bool,
     pub capture_pending: bool,
-    pub screenshot_freeze: bool,
+    pub aperture_freeze: bool,
     pub transition_pending: bool,
     pub vista_active: bool,
-    pub window_switcher_active: bool,
+    pub reel_active: bool,
     pub mirror_present: bool,
     pub workspace_glow_active: bool,
-    pub annotation_active: bool,
+    pub ink_active: bool,
 }
 
 impl OutputSceneBlockers {
@@ -45,13 +45,13 @@ impl OutputSceneBlockers {
     pub const fn any_blocking(self) -> bool {
         self.session_locked
             || self.capture_pending
-            || self.screenshot_freeze
+            || self.aperture_freeze
             || self.transition_pending
             || self.vista_active
-            || self.window_switcher_active
+            || self.reel_active
             || self.mirror_present
             || self.workspace_glow_active
-            || self.annotation_active
+            || self.ink_active
     }
 }
 

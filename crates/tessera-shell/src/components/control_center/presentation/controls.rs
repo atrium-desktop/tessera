@@ -1,5 +1,5 @@
 //! The controls card: header, toggles, faders, now playing, and
-//! the tray row — or, below the header, one detail page.
+//! the tray row — or one detail page with its own navigation.
 
 use super::*;
 use tessera_design::icons::Glyph;
@@ -10,6 +10,7 @@ impl ControlCenter {
         f: &mut Frame,
         rect: Rect,
         cursor: (f32, f32),
+        mouse_down: bool,
         i18n: &Localizer,
         out: &mut ChromeEvents,
     ) {
@@ -35,6 +36,41 @@ impl ControlCenter {
             w: (rect.w - layout::CARD_PAD * 2.0).max(1.0),
             h: (rect.h - layout::CARD_PAD * 2.0).max(1.0),
         };
+        let page_t = self.page_reveal.value.clamp(0.0, 1.0);
+        let slide_x = (1.0 - page_t) * PAGE_SLIDE_PX * self.page_slide_dir;
+        let content_area = Rect {
+            x: inner.x + slide_x,
+            ..inner
+        };
+        // Enforce the card's inner boundary during height and directional page
+        // transitions so content never bleeds past the rounded frame.
+        f.clip_begin(inner);
+        let base_opacity = f.opacity();
+        f.set_opacity(base_opacity * page_t);
+        match self.page {
+            Page::Main => self.render_main_surface(f, content_area, cursor, i18n, out),
+            Page::Wifi => {
+                self.render_wifi_detail_view(f, content_area, cursor, mouse_down, i18n, out)
+            }
+            Page::Bluetooth => self.render_bluetooth_detail_view(f, content_area, i18n, out),
+            Page::Sound | Page::Microphone => {
+                self.render_audio_detail_view(f, content_area, i18n, out);
+            }
+            Page::Profiles => self.render_profiles(f, content_area, i18n, out),
+            Page::Cast => self.render_cast_detail_view(f, content_area, i18n, out),
+        }
+        f.set_opacity(base_opacity);
+        f.clip_end();
+    }
+
+    fn render_main_surface(
+        &mut self,
+        f: &mut Frame,
+        inner: Rect,
+        cursor: (f32, f32),
+        i18n: &Localizer,
+        out: &mut ChromeEvents,
+    ) {
         let mut y = inner.y;
         let mut remaining_h = inner.h;
         self.render_header(
@@ -54,6 +90,8 @@ impl ControlCenter {
         y += header_step;
         remaining_h -= header_step;
         if self.session_open {
+            let prev_opacity = f.opacity();
+            f.set_opacity(prev_opacity * self.session_reveal.value.clamp(0.0, 1.0));
             self.render_session_strip(
                 f,
                 Rect {
@@ -64,6 +102,7 @@ impl ControlCenter {
                 i18n,
                 out,
             );
+            f.set_opacity(prev_opacity);
             let strip_step = SESSION_STRIP_H + layout::SECTION_GAP;
             y += strip_step;
             remaining_h -= strip_step;
@@ -73,13 +112,23 @@ impl ControlCenter {
             h: remaining_h.max(1.0),
             ..inner
         };
-        match self.page {
-            Page::Main => self.render_main_page(f, body, cursor, i18n, out),
-            Page::Wifi => self.render_wifi_detail_view(f, body, i18n, out),
-            Page::Bluetooth => self.render_bluetooth_detail_view(f, body, i18n, out),
-            Page::Sound => self.render_audio_detail_view(f, body, i18n, out),
-            Page::Profiles => self.render_profiles(f, body, i18n, out),
-            Page::Cast => self.render_cast_detail_view(f, body, i18n, out),
+        self.render_main_page(f, body, cursor, i18n, out);
+    }
+
+    /// Measure the exact inner height of the Power Profiles detail page.
+    pub(in crate::components::control_center) fn profiles_content_height(&self) -> f32 {
+        use super::detail::{
+            ColumnMeasure, DETAIL_ACTION_PILL_H, DETAIL_HEADER_H, DETAIL_LIST_GAP,
+            DETAIL_SECTION_GAP,
+        };
+        let mut col = ColumnMeasure::default();
+        for _ in &self.status.power_profile.available {
+            col.push(DETAIL_ACTION_PILL_H, DETAIL_LIST_GAP);
+        }
+        if self.status.power_profile.available.is_empty() {
+            DETAIL_HEADER_H
+        } else {
+            DETAIL_HEADER_H + DETAIL_SECTION_GAP + col.total()
         }
     }
 
@@ -90,10 +139,19 @@ impl ControlCenter {
         i18n: &Localizer,
         out: &mut ChromeEvents,
     ) {
-        use super::detail::{DetailHeaderOpts, render_action_pill, render_detail_header};
+        use super::detail::{
+            DETAIL_LIST_GAP, DETAIL_SECTION_GAP, DetailHeaderOpts, render_action_pill,
+            render_detail_header,
+        };
         let hud = self.panel_colors();
         let scale = self.design.typography;
         let original = f.theme();
+        let scrolls = self.page_scrolls(self.profiles_content_height());
+        let list_w = if scrolls {
+            (area.w - SCROLL_GUTTER).max(1.0)
+        } else {
+            area.w
+        };
         f.set_theme(themes::hud(&hud));
         f.place(
             "control-center-profiles-detail",
@@ -103,7 +161,7 @@ impl ControlCenter {
                     .with_opts(&LayoutOpts {
                         width: area.w,
                         height: area.h,
-                        gap: 10.,
+                        gap: DETAIL_SECTION_GAP,
                         cross: Align::Stretch,
                         ..Default::default()
                     })
@@ -124,13 +182,11 @@ impl ControlCenter {
                         if header.back_clicked {
                             self.show_page(Page::Main, out);
                         }
-                        f.flex(1.);
-                        let list_w = (area.w - SCROLL_GUTTER).max(1.0);
-                        f.scroll("power-profiles-scroll", |f| {
+                        let mut render_list = |f: &mut Frame| {
                             f.column()
                                 .with_opts(&LayoutOpts {
                                     width: list_w,
-                                    gap: 6.,
+                                    gap: DETAIL_LIST_GAP,
                                     ..Default::default()
                                 })
                                 .show(|f| {
@@ -160,7 +216,13 @@ impl ControlCenter {
                                         }
                                     }
                                 });
-                        });
+                        };
+                        f.flex(1.);
+                        if scrolls {
+                            f.scroll("power-profiles-scroll", render_list);
+                        } else {
+                            render_list(f);
+                        }
                     });
             },
         );
@@ -186,7 +248,7 @@ impl ControlCenter {
         f.set_theme(themes::hud(&hud));
         // A capped card scrolls; its column then leaves a gutter so the
         // scrollbar never sits on top of a tile's disclosure.
-        let scrolls = self.controls_natural_height() > self.sheet.card.h + 0.5;
+        let scrolls = self.controls_natural_height() > self.target_height + 0.5;
         let column_w = if scrolls {
             (content.w - SCROLL_GUTTER).max(1.0)
         } else {
@@ -342,7 +404,7 @@ impl ControlCenter {
                     hud,
                     type_scale,
                 );
-                if toggle {
+                if toggle && status.bluetooth_enabled.is_some() {
                     out.system_actions
                         .push(SystemAction::SetBluetooth { enabled: !bt_on });
                 }
@@ -489,7 +551,10 @@ impl ControlCenter {
         {
             return;
         }
-        let mut open_sound = false;
+        let mut next_page = None;
+        let output_picker = Self::audio_output_disclosure_visible(&status);
+        let input_picker = status.has_audio_input_choice();
+        let aligned_width = backlight_width(width, disclosure);
         let (border, border_width) = hud.tile_border(false);
         f.column()
             .with_opts(&LayoutOpts {
@@ -516,7 +581,7 @@ impl ControlCenter {
                         Some(hud.text),
                         status.volume,
                         (0, 100),
-                        width,
+                        if output_picker { width } else { aligned_width },
                         if status.muted {
                             hud.text_muted
                         } else {
@@ -524,7 +589,7 @@ impl ControlCenter {
                         },
                         hud,
                         type_scale,
-                        disclosure.then_some(i18n.text(Message::Output)),
+                        output_picker.then_some(i18n.text(Message::Output)),
                     );
                     if let Some(rect) = sound.icon_hovered {
                         self.hover_tip(Tip::Sound, rect);
@@ -535,7 +600,9 @@ impl ControlCenter {
                     if let Some(level) = sound.level {
                         out.system_actions.push(SystemAction::SetVolume { level });
                     }
-                    open_sound |= sound.expand_clicked;
+                    if sound.expand_clicked {
+                        next_page = Some(Page::Sound);
+                    }
                 }
 
                 // The capture fader is its own row with its own mute: silencing
@@ -562,7 +629,7 @@ impl ControlCenter {
                         }),
                         status.microphone_volume,
                         (0, 100),
-                        width,
+                        if input_picker { width } else { aligned_width },
                         if status.microphone_muted {
                             hud.text_muted
                         } else {
@@ -570,7 +637,7 @@ impl ControlCenter {
                         },
                         hud,
                         type_scale,
-                        disclosure.then_some(i18n.text(Message::Inputs)),
+                        input_picker.then_some(i18n.text(Message::Inputs)),
                     );
                     if let Some(rect) = mic.icon_hovered {
                         self.hover_tip(Tip::Microphone, rect);
@@ -582,10 +649,12 @@ impl ControlCenter {
                         out.system_actions
                             .push(SystemAction::SetMicrophoneVolume { level });
                     }
-                    open_sound |= mic.expand_clicked;
+                    if mic.expand_clicked {
+                        next_page = Some(Page::Microphone);
+                    }
                 }
 
-                let width = backlight_width(width, disclosure);
+                let width = aligned_width;
                 let paired = self.pair_backlights();
                 let mut backlights = |f: &mut Frame| {
                     let width = if paired {
@@ -694,8 +763,8 @@ impl ControlCenter {
                     backlights(f);
                 }
             });
-        if open_sound {
-            self.show_page(Page::Sound, out);
+        if let Some(page) = next_page {
+            self.show_page(page, out);
         }
     }
 }

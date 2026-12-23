@@ -208,9 +208,9 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
     // chokepoint (ADR-0033) so the journal records them.
     let ts = parts.start.elapsed().as_millis() as u64;
     let origin = tessera_protocol::Origin::Chrome;
-    if let Some(id) = parts.shell.take_window_switcher_pick() {
-        parts.server.cancel_window_switcher();
-        parts.shell.finish_window_switcher();
+    if let Some(id) = parts.shell.take_reel_pick() {
+        parts.server.cancel_reel();
+        parts.shell.finish_reel();
         apply_chrome_window_command(
             parts.server,
             parts.notif_queue,
@@ -221,9 +221,9 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
             ts,
         );
     }
-    if parts.shell.take_window_switcher_cancel() {
-        parts.server.cancel_window_switcher();
-        parts.shell.finish_window_switcher();
+    if parts.shell.take_reel_cancel() {
+        parts.server.cancel_reel();
+        parts.shell.finish_reel();
     }
     // Vista intents (M9): a thumbnail pick focuses its window;
     // a rail tile switches workspace while the vista stays open.

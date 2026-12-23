@@ -535,6 +535,7 @@ mod tests {
             "tessera-shell",
             "tessera-mcp",
             "tessera-networkd",
+            "tessera-bluetoothd",
         ] {
             fs::write(fake_bins.path().join(name), b"#!/bin/sh\n").unwrap();
         }

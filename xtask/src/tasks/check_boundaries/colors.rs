@@ -46,6 +46,7 @@ pub(super) fn check() -> Result<()> {
     let crates = workspace::root().join("crates");
     let allowed = crates.join("tessera-design/src/colors.rs");
     for package in [
+        "tessera",
         "tessera-design",
         "tessera-settings",
         "tessera-shell",

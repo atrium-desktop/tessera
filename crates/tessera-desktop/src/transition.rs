@@ -27,14 +27,10 @@ pub const OPEN_DURATION_MS: u64 = 240;
 /// Duration of the window close (unmap) transition.
 pub const CLOSE_DURATION_MS: u64 = 190;
 
-/// Natural angular frequency squared (`ω₀²`, in (rad/s)²) for the critically
-/// damped Show Desktop corner-flight spring (~320 ms visual settle, zero
-/// overshoot, C¹ velocity-continuous on mid-flight reversal).
-pub const SHOW_DESKTOP_SPRING_STIFFNESS: f32 = 260.0;
-
-/// Settling tolerances for [`AnalyticSpring`] (normalized `[0, 1]` progress).
-pub const SHOW_DESKTOP_VALUE_EPS: f32 = 0.001;
-pub const SHOW_DESKTOP_VELOCITY_EPS: f32 = 0.01;
+/// A gentle spring launch with a finite, zero-velocity landing. The envelope
+/// below removes the long exponential tail on screen-spanning translations.
+pub const SHOW_DESKTOP_SPRING_STIFFNESS: f32 = 11.0 * 11.0;
+pub const SHOW_DESKTOP_DURATION_MS: u64 = 300;
 
 /// Fraction of the close flight over which the geometry shrink happens.
 ///
@@ -359,6 +355,29 @@ impl AnalyticSpring {
         let value = self.target + decay * (dx + vterm * dt);
         let velocity = decay * (self.initial_velocity - self.omega0 * vterm * dt);
         (value, velocity)
+    }
+
+    /// Fade the remaining spring displacement to zero over a fixed duration.
+    /// The envelope has zero slope at both ends, preserving the launch velocity
+    /// on reversal and landing exactly at rest. Velocity is in units per second.
+    #[must_use]
+    pub fn sample_bounded(&self, now_ms: u64, duration_ms: u64) -> (f32, f32) {
+        let elapsed = now_ms.saturating_sub(self.started_ms);
+        if elapsed >= duration_ms || self.omega0 == 0.0 {
+            return (self.target, 0.0);
+        }
+        let (value, velocity) = self.sample(now_ms);
+        if elapsed == 0 {
+            return (value, velocity);
+        }
+        let t = elapsed as f32 / duration_ms as f32;
+        let weight = smoothstep(1.0 - t);
+        let slope = -6.0 * t * (1.0 - t) * 1000.0 / duration_ms as f32;
+        let remaining = value - self.target;
+        (
+            self.target + remaining * weight,
+            velocity * weight + remaining * slope,
+        )
     }
 
     /// True once both position and velocity are within settling tolerances.
@@ -785,6 +804,38 @@ mod tests {
         assert!(ease_out_quint(0.3) < ease_out_quint(0.6));
         assert_eq!(ease_out_quint(-0.5), 0.0);
         assert_eq!(ease_out_quint(1.5), 1.0);
+    }
+
+    #[test]
+    fn show_desktop_lands_at_rest_and_preserves_velocity_on_reversal() {
+        let spring = AnalyticSpring::new(0.0, 0.0, 1.0, SHOW_DESKTOP_SPRING_STIFFNESS, 0, false);
+        let sample = |ms| spring.sample_bounded(ms, SHOW_DESKTOP_DURATION_MS);
+        assert_eq!(sample(0), (0.0, 0.0));
+        assert_eq!(sample(300), (1.0, 0.0));
+        assert!(sample(284).0 > 0.998);
+        for ms in 1..300 {
+            let (value, velocity) = sample(ms);
+            assert!(value >= sample(ms - 1).0 && value <= 1.0);
+            let measured = (sample(ms + 1).0 - sample(ms - 1).0) * 500.0;
+            assert!((velocity - measured).abs() < 0.002);
+        }
+        let (value, velocity) = sample(120);
+        let back = AnalyticSpring::new(
+            value,
+            velocity,
+            0.0,
+            SHOW_DESKTOP_SPRING_STIFFNESS,
+            120,
+            false,
+        );
+        assert_eq!(
+            back.sample_bounded(120, SHOW_DESKTOP_DURATION_MS),
+            sample(120)
+        );
+        assert_eq!(
+            back.sample_bounded(420, SHOW_DESKTOP_DURATION_MS),
+            (0.0, 0.0)
+        );
     }
 
     #[test]

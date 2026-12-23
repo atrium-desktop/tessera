@@ -56,7 +56,7 @@ pub(super) fn init_shell_and_chrome(
     // The Control Center and its SNI tray host run in the shell client
     // (ADR-0297); the compositor addresses it with `ShellCommand::Present`.
     // Interactive screenshot region selector, triggered by the Print key.
-    shell.add(Box::new(tessera_shell::ScreenshotSelector::new()));
+    shell.add(Box::new(tessera_shell::Aperture::new()));
     // User-consent application picker (the AppChooser portal's compositor
     // side), opened by PickApp IPC requests.
     shell.add(Box::new(tessera_shell::AppPicker::new()));
@@ -157,7 +157,7 @@ pub(super) fn init_shell_and_chrome(
         None
     };
     // Compositor chrome reads the catalog for application icons (the app
-    // picker, the window switcher); the Dock and its pins live in the shell
+    // picker, Reel); the Dock and its pins live in the shell
     // process (ADR-0297).
     shell.set_app_catalog(tessera_shell::component::AppCatalog {
         apps: launcher_apps.to_vec(),
@@ -172,15 +172,15 @@ pub(super) fn init_shell_and_chrome(
     let hot_zone_policy = shell_client::hot_zone_policy(config, None);
     shell.set_hot_zones(hot_zone_policy.clone());
     shell.add(Box::new(tessera_shell::HotZones::new(hot_zone_policy)));
-    // Interactive screen annotation glass (`ChromeLayer::Annotation`, ADR-0316):
+    // Ink — interactive screen annotation glass (`ChromeLayer::Ink`, ADR-0316):
     // lives above desktop chrome and supports live drawing + click-through pinning.
-    shell.add(Box::new(tessera_shell::ScreenAnnotation::new()));
-    // The held-Super switcher occupies `ChromeLayer::Exclusive` so its
+    shell.add(Box::new(tessera_shell::Ink::new()));
+    // Reel occupies `ChromeLayer::Exclusive` so its
     // selection chrome stacks above the Dock while the renderer supplies live
     // window previews below (ADR-0314).
-    shell.add(Box::new(tessera_shell::WindowSwitcher::new()));
+    shell.add(Box::new(tessera_shell::Reel::new()));
     // The privacy indicator occupies `ChromeLayer::Privacy` so it stacks above
-    // every other compositor chrome, the switcher and modal prompts included
+    // every other compositor chrome, Reel and modal prompts included
     // (ADR-0313, ADR-0314).
     shell.add(Box::new(tessera_shell::PrivacyIndicator::new()));
     // Every transient component is idle at startup. One that already claims
@@ -198,7 +198,7 @@ pub(super) fn init_shell_and_chrome(
     if let Ok(preview) = std::env::var("TESSERA_PREVIEW") {
         match preview.trim().to_ascii_lowercase().as_str() {
             "vista" => shell.toggle_vista(),
-            "switcher" => shell.start_window_switcher(),
+            "reel" | "switcher" => shell.start_reel(),
             _ => {}
         }
     }
@@ -298,14 +298,14 @@ pub(super) fn init_host_services(
     );
     apply_network_snapshot(&mut system_status, &network.snapshot());
     let bluetooth = if is_preview {
-        log::info!("bluetooth subsystem: running preview session; using mock backend");
-        let mock = crate::bluetooth::MockBluetoothBackend::new();
-        // Seed a live link so preview shows the HUD's connected-device name
-        // and the detail view's "connected" row without host hardware.
-        let _ = mock.connect("AC:12:34:56:78:9A");
-        crate::bluetooth::BluetoothHandle::spawn_with_backend(mock)
+        log::info!("bluetooth service: running preview session; using mock backend");
+        crate::bluetooth::BluetoothHandle::spawn_auto(crate::bluetooth::BluetoothServiceOptions {
+            backend: crate::bluetooth::BluetoothServiceBackend::Mock,
+        })
     } else {
-        crate::bluetooth::BluetoothHandle::spawn_auto()
+        crate::bluetooth::BluetoothHandle::spawn_auto(crate::bluetooth::BluetoothServiceOptions {
+            backend: crate::bluetooth::BluetoothServiceBackend::Auto,
+        })
     };
     // The cast service owns discovery and sessions. Its policy comes from the
     // `[cast]` configuration; the default is the hardware-validated 720p30
@@ -315,13 +315,8 @@ pub(super) fn init_host_services(
         .map(|config| config.cast.clone())
         .unwrap_or_default();
     let casting = crate::casting::CastHandle::spawn_from_config(cast_config);
-    // The subsystem reports adapter power when a Bluetooth service answered;
-    // otherwise the host's rfkill probe is the fallback, exactly as it seeds
-    // `bluetooth_enabled` in `detect_status`.
     let bluetooth_snapshot = bluetooth.snapshot();
-    system_status.bluetooth_enabled = bluetooth_snapshot
-        .enabled
-        .or_else(crate::host_system::detect_bluetooth_radio);
+    system_status.bluetooth_enabled = bluetooth_snapshot.enabled;
     system_status.bluetooth_state = bluetooth_snapshot.state;
     system_status.bluetooth_devices = bluetooth_snapshot.devices;
     system_status.input = input_status;

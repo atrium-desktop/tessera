@@ -1,0 +1,32 @@
+[package]
+name = "tessera-bluetooth-system"
+description = "BlueZ system D-Bus backend and out-of-process Tessera Bluetooth service (ADR-0339)"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "tessera_bluetooth_system"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tessera-bluetoothd"
+path = "src/bin/tessera-bluetoothd.rs"
+
+[dependencies]
+libc.workspace = true
+log.workspace = true
+tessera-bluetooth.workspace = true
+tessera-dbus.workspace = true
+tessera-desktop.workspace = true
+tessera-env.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tessera-test-support.workspace = true
+
+[lints]
+workspace = true

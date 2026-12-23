@@ -7,7 +7,7 @@ use tessera_i18n::{Localizer, Message};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemCmd {
     Lock,
-    Screenshot,
+    Aperture,
     Suspend,
     Restart,
     PowerOff,
@@ -16,7 +16,7 @@ pub enum SystemCmd {
 impl SystemCmd {
     pub const ALL: [SystemCmd; 5] = [
         SystemCmd::Lock,
-        SystemCmd::Screenshot,
+        SystemCmd::Aperture,
         SystemCmd::Suspend,
         SystemCmd::Restart,
         SystemCmd::PowerOff,
@@ -33,8 +33,9 @@ impl SystemCmd {
             Self::Lock => {
                 "lock".starts_with(&q) || "lockscreen".starts_with(&q) || query.contains("锁屏")
             }
-            Self::Screenshot => {
-                "screenshot".starts_with(&q)
+            Self::Aperture => {
+                "aperture".starts_with(&q)
+                    || "screenshot".starts_with(&q)
                     || "screen".starts_with(&q)
                     || "prtsc".starts_with(&q)
                     || query.contains("截图")
@@ -62,7 +63,7 @@ impl SystemCmd {
     pub fn title(self, i18n: &Localizer) -> &'static str {
         match self {
             Self::Lock => i18n.text(Message::LockNow),
-            Self::Screenshot => "Screenshot",
+            Self::Aperture => "Aperture",
             Self::Suspend => i18n.text(Message::Suspend),
             Self::Restart => i18n.text(Message::Restart),
             Self::PowerOff => i18n.text(Message::PowerOff),
@@ -73,7 +74,7 @@ impl SystemCmd {
     pub fn subtitle(self, _i18n: &Localizer) -> &'static str {
         match self {
             Self::Lock => "System · Secure current session",
-            Self::Screenshot => "System · Capture screen region",
+            Self::Aperture => "System · Capture screen region",
             Self::Suspend => "System · Put machine to sleep",
             Self::Restart => "System · Reboot operating system",
             Self::PowerOff => "System · Shut down computer",
@@ -87,7 +88,7 @@ impl SystemCmd {
             Self::Suspend => Some(SystemAction::Suspend),
             Self::Restart => Some(SystemAction::Reboot),
             Self::PowerOff => Some(SystemAction::PowerOff),
-            Self::Lock | Self::Screenshot => None,
+            Self::Lock | Self::Aperture => None,
         }
     }
 
@@ -95,7 +96,7 @@ impl SystemCmd {
     #[must_use]
     pub fn to_builtin_app(self) -> Option<BuiltInApplication> {
         match self {
-            Self::Screenshot => Some(BuiltInApplication::ScreenshotSelector),
+            Self::Aperture => Some(BuiltInApplication::Aperture),
             _ => None,
         }
     }
@@ -111,8 +112,9 @@ mod tests {
         assert!(SystemCmd::Lock.matches("锁屏"));
         assert!(!SystemCmd::Lock.matches("sleep"));
 
-        assert!(SystemCmd::Screenshot.matches("screen"));
-        assert!(SystemCmd::Screenshot.matches("截图"));
+        assert!(SystemCmd::Aperture.matches("aperture"));
+        assert!(SystemCmd::Aperture.matches("screen"));
+        assert!(SystemCmd::Aperture.matches("截图"));
 
         assert!(SystemCmd::Suspend.matches("sleep"));
         assert!(SystemCmd::Suspend.matches("休眠"));

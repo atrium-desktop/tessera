@@ -25,7 +25,7 @@ where a surface sits in the hierarchy, never how expensive a material it wears.
 | `Chip` | Compact floating status pills |
 | `Tooltip` | A one-line name bubble anchored to an owner |
 | `Menu` | Text-bearing transient surfaces (context menus) |
-| `FloatingPanel` | Panels that carry content: the switcher, live previews |
+| `FloatingPanel` | Panels that carry content: Reel, live previews |
 | `ProminentPanel` | The panel that owns attention: prompts, pickers, the pivot |
 | `Dock` | The dock bar and its collapsed capsule |
 | `Tile` | A chrome cell on a panel canvas; carries no shadow |

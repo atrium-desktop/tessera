@@ -1,4 +1,4 @@
-//! Shared geometry for the compositor-owned Super+Tab window switcher.
+//! Shared geometry for Reel, the Super+Tab window switcher.
 //!
 //! A compact list uses fixed cards and a moving selection indicator. Once the
 //! standard-width strip would consume more than 65% of the output, the
@@ -18,7 +18,7 @@ const PREVIEW_ASPECT: f32 = 0.64;
 const FIXED_WIDTH_PERCENT: i32 = 65;
 const MAX_HEIGHT_PERCENT: i32 = 34;
 
-/// The spatial model selected for one switcher session.
+/// The spatial model selected for one Reel session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Cards stay in stable positions; only the selection indicator moves.
@@ -27,7 +27,7 @@ pub enum Mode {
     Carousel,
 }
 
-/// One window card in the switcher strip.
+/// One window card in the Reel strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Card {
     /// Complete card including preview and label.
@@ -38,7 +38,7 @@ pub struct Card {
     pub label: Rect,
 }
 
-/// Centred switcher panel and its one-to-one window cards.
+/// Centred Reel panel and its one-to-one window cards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub mode: Mode,
@@ -56,7 +56,7 @@ pub struct Layout {
 
 /// Choose the stable-card or centred-carousel model using standard card
 /// dimensions. The decision deliberately ignores animation and title width,
-/// so neither can change modes while the switcher is visible.
+/// so neither can change modes while Reel is visible.
 pub fn mode(display: Rect, windows: usize) -> Mode {
     let (card_w, _) = standard_card_size(display);
     let gaps = CARD_GAP * windows.saturating_sub(1) as i32;
@@ -68,7 +68,7 @@ pub fn mode(display: Rect, windows: usize) -> Mode {
     }
 }
 
-/// Lay out the switcher in the requested mode.
+/// Lay out Reel in the requested mode.
 pub fn layout_for_mode(display: Rect, windows: usize, selected: usize, mode: Mode) -> Layout {
     match mode {
         Mode::Fixed => fixed_layout(display, windows),

@@ -77,11 +77,15 @@ pub enum Glyph {
     Coffee,
     /// A split disc for light and dark appearance.
     Appearance,
+    /// Compact filled padlock for secured Wi-Fi networks.
+    NetworkLock,
+    /// Crossed-out eye for hiding sensitive input (e.g. passwords).
+    EyeOff,
 }
 
 impl Glyph {
     /// Every glyph, in registration order.
-    pub const ALL: [Glyph; 46] = [
+    pub const ALL: [Glyph; 48] = [
         Glyph::AlertTriangle,
         Glyph::BatteryCharging,
         Glyph::Bell,
@@ -128,6 +132,8 @@ impl Glyph {
         Glyph::AppWindow,
         Glyph::Coffee,
         Glyph::Appearance,
+        Glyph::NetworkLock,
+        Glyph::EyeOff,
     ];
 
     /// The Bluetooth glyph for a radio that is on (`true`) or off.
@@ -195,6 +201,8 @@ impl Glyph {
             Glyph::AppWindow => glyphs::APP_WINDOW,
             Glyph::Coffee => glyphs::COFFEE,
             Glyph::Appearance => glyphs::APPEARANCE,
+            Glyph::NetworkLock => glyphs::NETWORK_LOCK,
+            Glyph::EyeOff => glyphs::EYE_OFF,
         }
     }
 }
@@ -262,13 +270,16 @@ fn vector_icon(glyph: Glyph) -> VectorIcon {
             _ => path.rect(p[0], p[1], p[2], p[3]),
         });
     match glyph {
-        Glyph::Wifi | Glyph::Play | Glyph::Pause | Glyph::SkipBack | Glyph::SkipForward => {
-            VectorIcon::new().fill(path)
-        }
+        Glyph::Wifi
+        | Glyph::NetworkLock
+        | Glyph::Play
+        | Glyph::Pause
+        | Glyph::SkipBack
+        | Glyph::SkipForward => VectorIcon::new().fill(path),
         Glyph::Appearance => VectorIcon::new()
             .fill(path)
             .stroke(IconPath::new().circle(12.0, 12.0, 9.0)),
-        Glyph::BellOff | Glyph::MicOff | Glyph::Coffee => {
+        Glyph::BellOff | Glyph::MicOff | Glyph::Coffee | Glyph::EyeOff => {
             // Optics strokes have flat caps. Close open ends with half-stroke
             // discs in the same foreground, including at the mute cut.
             let mut caps = IconPath::new();

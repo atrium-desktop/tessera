@@ -319,7 +319,7 @@ impl CompositorRuntime<'_> {
         if self.server.session_locked() {
             // Never run gestures on a locked session; drop the state of any
             // swipe the lock interrupted so the next one starts clean.
-            // `process_input` already finishes any active switcher.
+            // `process_input` already finishes any active Reel.
             if self.swipe.take().is_some_and(|s| s.vista_origin.is_some()) {
                 self.shell.vista_swipe(None);
                 if self.shell.vista_active() {
@@ -403,7 +403,7 @@ impl CompositorRuntime<'_> {
                     }
                     GestureAction::WindowCycle => {
                         // Swipe up = next window, down = previous; the
-                        // switcher stays open until SwipeEnd.
+                        // Reel stays open until SwipeEnd.
                         let mut steps = 0i32;
                         while swipe.dy <= -STEP_PX {
                             steps += 1;
@@ -414,12 +414,12 @@ impl CompositorRuntime<'_> {
                             swipe.dy -= STEP_PX;
                         }
                         if steps != 0 {
-                            if !swipe.switcher && self.server.start_window_switcher() {
-                                swipe.switcher = true;
-                                self.shell.start_window_switcher();
-                            } else if swipe.switcher && !self.server.start_window_switcher() {
-                                swipe.switcher = false;
-                                self.shell.finish_window_switcher();
+                            if !swipe.reel && self.server.start_reel() {
+                                swipe.reel = true;
+                                self.shell.start_reel();
+                            } else if swipe.reel && !self.server.start_reel() {
+                                swipe.reel = false;
+                                self.shell.finish_reel();
                             }
                         }
                         let ts = self.start.elapsed().as_millis() as u64;
@@ -478,9 +478,9 @@ impl CompositorRuntime<'_> {
                     return false;
                 };
                 self.finish_vista_swipe(&swipe, cancelled);
-                if swipe.switcher {
-                    self.shell.finish_window_switcher();
-                    self.server.finish_window_switcher();
+                if swipe.reel {
+                    self.shell.finish_reel();
+                    self.server.finish_reel();
                 }
                 true
             }
@@ -515,7 +515,7 @@ impl CompositorRuntime<'_> {
                 tessera_wayland::ShellPresentMode::Toggle,
             ),
             Action::ToggleVista => shell_client::toggle_vista(&mut self.shell, self.server),
-            Action::ToggleNotifications => shell_client::present_shell_surface(
+            Action::ToggleEcho => shell_client::present_shell_surface(
                 &mut self.shell,
                 self.server,
                 tessera_wayland::ShellSurface::Notifications,
@@ -555,10 +555,10 @@ impl CompositorRuntime<'_> {
             }
             Action::CycleFocus => {
                 if super_held {
-                    if self.server.start_window_switcher() {
-                        self.shell.start_window_switcher();
-                    } else if self.shell.window_switcher_active() {
-                        self.shell.finish_window_switcher();
+                    if self.server.start_reel() {
+                        self.shell.start_reel();
+                    } else if self.shell.reel_active() {
+                        self.shell.finish_reel();
                     }
                 }
                 let cmd = tessera_protocol::Command::Cycle { forward: true };
@@ -575,10 +575,10 @@ impl CompositorRuntime<'_> {
             }
             Action::CycleFocusBack => {
                 if super_held {
-                    if self.server.start_window_switcher() {
-                        self.shell.start_window_switcher();
-                    } else if self.shell.window_switcher_active() {
-                        self.shell.finish_window_switcher();
+                    if self.server.start_reel() {
+                        self.shell.start_reel();
+                    } else if self.shell.reel_active() {
+                        self.shell.finish_reel();
                     }
                 }
                 let cmd = tessera_protocol::Command::Cycle { forward: false };
@@ -681,7 +681,7 @@ impl CompositorRuntime<'_> {
                     origin,
                 );
             }
-            Action::Screenshot => {
+            Action::Aperture => {
                 // Refuse to open the selector while locked or inactive; the
                 // selector itself also suppresses confirmation in those
                 // states, but this avoids the modal entirely.
@@ -689,31 +689,31 @@ impl CompositorRuntime<'_> {
                     log::debug!("screenshot: suppressed while locked or inactive");
                     return;
                 }
-                if self.shell.screenshot_active() {
+                if self.shell.aperture_active() {
                     // Print toggles the selector closed again.
-                    self.shell.start_screenshot();
+                    self.shell.start_aperture();
                 } else {
                     // Open through the freeze session: the next frame
                     // snapshots the whole trigger frame (chrome included)
                     // and the selector opens on top of it.
                     let cursor = self.capture_cursor_state_at(cursor);
-                    self.capture.screenshot_freeze.request_open(Some(cursor));
+                    self.capture.aperture_freeze.request_open(Some(cursor));
                 }
             }
-            Action::ToggleAnnotation => {
+            Action::ToggleInk => {
                 if session_locked || !self.host.is_active() {
                     return;
                 }
-                self.shell.toggle_annotation();
+                self.shell.toggle_ink();
             }
-            Action::ClearAnnotation => {
+            Action::ClearInk => {
                 if session_locked || !self.host.is_active() {
                     return;
                 }
-                self.shell.clear_annotation();
+                self.shell.clear_ink();
             }
-            Action::DestroyAnnotation => {
-                self.shell.destroy_annotation();
+            Action::DestroyInk => {
+                self.shell.destroy_ink();
             }
         }
     }
@@ -759,15 +759,15 @@ impl CompositorRuntime<'_> {
         candidates.clear();
     }
 
-    fn finish_keyboard_switcher_if_released(&mut self, super_held: bool) {
+    fn finish_keyboard_reel_if_released(&mut self, super_held: bool) {
         // Swipe-driven switching has no held modifier and commits on
         // SwipeEnd instead.
-        if self.swipe.as_ref().is_none_or(|swipe| !swipe.switcher)
-            && (self.shell.window_switcher_active() || self.server.window_switcher_active())
+        if self.swipe.as_ref().is_none_or(|swipe| !swipe.reel)
+            && (self.shell.reel_active() || self.server.reel_active())
             && !super_held
         {
-            self.shell.finish_window_switcher();
-            self.server.finish_window_switcher();
+            self.shell.finish_reel();
+            self.server.finish_reel();
         }
     }
 
@@ -785,8 +785,8 @@ impl CompositorRuntime<'_> {
         self.server.dispatch();
         let session_locked = self.server.session_locked();
         if session_locked {
-            self.shell.finish_window_switcher();
-            self.server.cancel_window_switcher();
+            self.shell.finish_reel();
+            self.server.cancel_reel();
         }
         self.dispatch_interaction_domain_damage();
         let events::PhysicalInputOutcome {

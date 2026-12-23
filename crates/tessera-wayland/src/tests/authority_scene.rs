@@ -379,7 +379,7 @@ fn physical_observer_mirror_blocks_click_through_without_taking_focus() {
 }
 
 #[test]
-fn switcher_preview_does_not_restack_and_stationary_rehit_tracks_the_commit() {
+fn reel_preview_does_not_restack_and_stationary_rehit_tracks_the_commit() {
     let mut state = State::new(std::ptr::null_mut());
     let selected_window = tessera_desktop::window::WindowId(1);
     let old_top_window = tessera_desktop::window::WindowId(2);
@@ -432,7 +432,7 @@ fn switcher_preview_does_not_restack_and_stationary_rehit_tracks_the_commit() {
         Some(old_top.resource)
     );
 
-    server.start_window_switcher();
+    server.start_reel();
     server.cycle_focus(true);
 
     assert_eq!(server.focused_toplevel_id(), Some(old_top_window));
@@ -446,11 +446,8 @@ fn switcher_preview_does_not_restack_and_stationary_rehit_tracks_the_commit() {
         vec![selected_window, old_top_window],
         "previewing must not raise or focus the selected candidate"
     );
-    assert_eq!(
-        server.window_switcher_snapshot().unwrap().1,
-        Some(selected_window)
-    );
-    server.cancel_window_switcher();
+    assert_eq!(server.reel_snapshot().unwrap().1, Some(selected_window));
+    server.cancel_reel();
 
     server.raise_toplevel(selected.resource);
 

@@ -102,7 +102,7 @@ With the default `warn_at = [20, 5]` you get a moment at 20% and a barrier at
 New messages appear under the top edge's right-side (`at = 0.85`) zone by default, newest first. Move
 Notifications to another edge in [Settings → Hot Zones](../reference/settings.md#hot-zones)
 and popups follow it. A bottom-edge stack grows upward. Each popup stays for
-three seconds and lets clicks pass through. Popups and notification history
+three seconds and lets clicks pass through. Popups and Echo (notification history)
 use the same rounded cards and slide in from the same edge. Both respect
 reduced motion. Opening history clears pending popups. Messages received
 while history is open or Do Not Disturb is enabled go straight to history.
@@ -165,7 +165,8 @@ Hover a button to see its name.
 - **Dark Mode** (half-filled circle) switches the desktop color scheme.
 - Continuous sliders show a percentage. Click the speaker
   or microphone icon to mute it. Hover over the icon to see its name.
-  Click the audio percentage or its chevron to open the audio page.
+  Click the disclosure chevron beside a slider to open its **Sound** or
+  **Microphone** device picker (the percentage reading itself is static).
 - **Display** and **Keyboard** brightness share a row when both are available
   and fit. Stepped keyboard backlights show a mark for each supported level
   and the name of the current step.
@@ -198,20 +199,19 @@ empty page. From a terminal, `tessera system status` lists the same inventory an
 
 ## Choose the Microphone and See When It Is Live
 
-The audio page shows the current input device above the microphone slider
-when the sound server reports its name (ADR-0216). Click the microphone
-icon to mute capture independently of playback.
+The microphone slider's chevron opens the **Microphone** detail page
+(ADR-0216). Click the microphone icon on the main controls or the detail page
+to mute capture independently of playback.
 
-Below the fader, the **Inputs** list appears when the server reports more than
-one microphone — the built-in array, a headset mic, a USB microphone or
-interface, a connected Bluetooth headset. Clicking another row asks the server to
-route new capture streams there; the check mark moves only once the server says
-it did.
+The **Inputs** list appears when the server reports more than one microphone —
+the built-in array, a headset mic, a USB microphone or interface, a connected
+Bluetooth headset. Clicking another row asks the server to route new capture
+streams there; the check mark moves only once the server says it did.
 
 When a program holds a microphone open, the microphone icon turns red.
 Hover over it to see **Microphone in use**. The same message stays visible
-at the top of the audio page until capture ends. Recording only the sound
-from a window leaves this indicator off.
+at the top of the **Microphone** page until capture ends. Recording only the
+sound from a window leaves this indicator off.
 
 From a terminal, `tessera system status` prints the capture level, the server's
 mute, and whether anything is recording, and `tessera system mic-mute`,
@@ -231,16 +231,22 @@ The Wi-Fi tile's chevron opens the network page (ADR-0162, ADR-0167):
 
 ## Manage Bluetooth Devices
 
-The Bluetooth tile's chevron opens the device page (ADR-0175):
+Bluetooth runs through the supervised `tessera-bluetoothd` companion daemon
+([ADR-0339](../adr/0339-out-of-process-bluetooth-service.md)), which bridges to
+BlueZ on the system bus. The panel shows **Unavailable** until the daemon
+reports an adapter. It retries automatically when the service starts late or
+the adapter is unplugged. Preview sessions use simulated devices.
+
+The Bluetooth tile's chevron opens the device page (ADR-0175).
 
 - **Expand Details**: Click the chevron (`>`) on the Bluetooth tile to reveal the inline device list. Connected peripherals sort first, then paired ones, then in-range-only discoveries.
-- **Scan**: Click the refresh button (`↻`) in the header row to start a bounded (20-second) discovery scan through the host Bluetooth daemon (BlueZ). Discovery auto-stops when the window closes.
+- **Scan**: Click the refresh button (`↻`) in the header row to start a bounded (20-second) discovery scan through `tessera-bluetoothd` (BlueZ). Opening the page with Bluetooth on also starts a scan. Tessera releases its discovery session after 20 seconds.
 - **Connect / Disconnect**: Click a device to connect; the connected device shows a **Disconnect** button. Connecting to a trusted, already-paired device re-establishes its link.
-- **Pair**: An in-range, unpaired device offers a **Pair** button. Pairing trusts the peripheral so BlueZ may reconnect it automatically on proximity.
+- **Pair**: An in-range, unpaired device offers a **Pair** button. After pairing, Tessera marks the device trusted. PIN entry and confirmation require a registered system pairing agent.
 - **Forget**: A paired device offers **Forget**, which removes its host-side pairing keys. If it is connected, the link drops immediately.
-- **Radio Power**: The header switch powers the adapter on or off through the host Bluetooth daemon. Devices are not forgotten when the radio is off.
+- **Radio Power**: The header switch powers the adapter on or off through `tessera-bluetoothd`. Devices are not forgotten when the radio is off.
 
-One detail page shows at a time, below the header. **Back** or `Escape` returns to the controls; reopening the sheet always starts on the controls.
+One detail page shows at a time, replacing the main page and its account header with its own navigation bar. **Back** or `Escape` returns to the controls; reopening the sheet always starts on the controls.
 
 ## Edit Persistent Settings
 

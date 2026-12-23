@@ -30,7 +30,7 @@ pub use app_menu::AppMenu;
 pub use popup::{
     POPUP_GAP, POPUP_MARGIN, PopupSide, place_popup, place_popup_side, place_popup_side_with_gap,
 };
-pub use preview::{PreviewCard, WindowSwitcherPresentation};
+pub use preview::{PreviewCard, ReelPresentation};
 pub(crate) use text::fit_line;
 pub use text::{ellipsize, truncate, window_title};
 
@@ -574,18 +574,18 @@ pub struct ChromeEvents {
     /// Drained through the focus command/journal path; picking also closes
     /// the vista.
     pub vista_pick: Option<tessera_desktop::window::WindowId>,
-    /// Window id clicked in the held-modifier switcher.
-    pub window_switcher_pick: Option<tessera_desktop::window::WindowId>,
+    /// Window id clicked in Reel.
+    pub reel_pick: Option<tessera_desktop::window::WindowId>,
     /// A mirror-guard drag asked the compositor to move a read-only mirror
     /// window this frame.
     pub mirror_move: Option<MirrorMove>,
-    /// The switcher was dismissed by clicking outside its cards.
-    pub window_switcher_cancel: bool,
+    /// Reel was dismissed by clicking outside its cards.
+    pub reel_cancel: bool,
     /// Workspace id the vista's rail asked to switch to. Drained through
     /// the same command/journal path as `SwitchWorkspaceTo`.
     pub vista_switch: Option<tessera_desktop::workspace::WorkspaceId>,
-    /// Region the screenshot selector asked to capture this frame, if any.
-    pub screenshot_region: Option<tessera_primitives::Rect>,
+    /// Region Aperture asked to capture this frame, if any.
+    pub aperture_region: Option<tessera_primitives::Rect>,
     /// Point the pixel picker was clicked at this frame (ADR-0054), in
     /// compositor logical pixels.
     pub picked_point: Option<tessera_primitives::Point>,
@@ -679,12 +679,12 @@ pub enum ChromeCommand<'a> {
     CloseVista,
     ToggleControlCenter,
     OpenControlCenter,
-    ToggleNotifications,
-    OpenNotifications,
-    CloseNotifications,
+    ToggleEcho,
+    OpenEcho,
+    CloseEcho,
     CloseControlCenter,
-    StartWindowSwitcher,
-    FinishWindowSwitcher,
+    StartReel,
+    FinishReel,
     StartPick(PickerMode),
     CancelPick,
     StartVistaPick(VistaPickMode),
@@ -718,8 +718,8 @@ pub enum ChromeCommand<'a> {
     },
     /// Summon the Dock on the given edge via its Hot Zone.
     SummonDock(tessera_desktop::dock::DockPosition),
-    /// Control the interactive screen annotation glass (ADR-0316).
-    Annotation(crate::AnnotationAction),
+    /// Control the Ink interactive screen annotation glass (ADR-0316).
+    Ink(crate::InkAction),
     /// Force every active high-priority modal overlay to its safe-negative
     /// exit (the compositor panic chord, `Ctrl+Alt+Escape`). Consent prompts
     /// answer denied/cancelled through their normal [`ChromeEvents`] answer
@@ -819,11 +819,11 @@ pub enum ChromeLayer {
     /// Persistent desktop chrome (Dock, Skylight HUD, Hot Zones, toasts).
     #[default]
     Decoration,
-    /// Live full-output screen annotation glass above ordinary desktop chrome.
-    Annotation,
+    /// Ink — live full-output screen annotation glass above ordinary desktop chrome.
+    Ink,
     /// Interactive modal overlays, sheets, launchers, and consent prompts.
     Modal,
-    /// Exclusive full-output presentations (Window Switcher, Screenshot Selector).
+    /// Exclusive full-output presentations (Reel, Aperture).
     Exclusive,
     /// Highest-trust always-on capture indicator (ADR-0313); never occluded.
     Privacy,
@@ -946,17 +946,17 @@ pub trait Chrome {
 
     /// Whether this component temporarily owns the complete chrome band.
     ///
-    /// Full-output presentations such as the window switcher and command
+    /// Full-output presentations such as Reel and command
     /// panel suppress every other component, including persistent HUD and
     /// Dock decorations, until their exit animation has finished.
     fn exclusive_presentation_active(&self) -> bool {
-        self.window_switcher_active()
+        self.reel_active()
     }
 
     /// Whether this component is part of the persistent desktop decoration
     /// layer. Persistent decorations stay present above ordinary overlays such
     /// as Prism and the launcher. An exclusive presentation such as the window
-    /// switcher may still suppress the whole decoration layer temporarily.
+    /// Reel may still suppress the whole decoration layer temporarily.
     fn persistent_decoration(&self) -> bool {
         false
     }
@@ -982,7 +982,7 @@ pub trait Chrome {
 
     /// Whether this component is a privacy indicator (ADR-0313): it takes
     /// part in every pass, through modal prompts, exclusive presentations,
-    /// the window switcher and the screenshot freeze, because an indicator
+    /// Reel and the Aperture freeze, because an indicator
     /// that steps aside reports nothing. Reserved for chrome that reports a
     /// live capture; default `false`.
     fn privacy_indicator(&self) -> bool {
@@ -1015,11 +1015,11 @@ pub trait Chrome {
 
     /// Either sheet owns the same modal input grab.
     fn sheet_active(&self) -> bool {
-        self.control_center_active() || self.notification_center_active()
+        self.control_center_active() || self.echo_active()
     }
 
     /// Whether the shared sheet is presenting retained notification history.
-    fn notification_center_active(&self) -> bool {
+    fn echo_active(&self) -> bool {
         false
     }
 
@@ -1041,30 +1041,30 @@ pub trait Chrome {
         None
     }
 
-    /// Advance and cache the switcher's shared live-preview layout.
+    /// Advance and cache Reel's shared live-preview layout.
     ///
-    /// Only the switcher component returns a presentation. The shell calls
+    /// Only Reel returns a presentation. The shell calls
     /// this before the compositor paints client previews, then the component
     /// reuses the same snapshot during its chrome render.
-    fn prepare_window_switcher(
+    fn prepare_reel(
         &mut self,
         _input: &Input,
         _display: tessera_primitives::Rect,
         _windows: &[Window],
         _order: &[tessera_desktop::window::WindowId],
         _selected: Option<tessera_desktop::window::WindowId>,
-    ) -> Option<WindowSwitcherPresentation> {
+    ) -> Option<ReelPresentation> {
         None
     }
 
     /// Whether the Super+Tab preview strip is currently active.
-    fn window_switcher_active(&self) -> bool {
+    fn reel_active(&self) -> bool {
         false
     }
 
-    /// Test-only: the switcher's animation state, for end-to-end probes.
+    /// Test-only: Reel's animation state, for end-to-end probes.
     #[cfg(test)]
-    fn window_switcher_probe(
+    fn reel_probe(
         &self,
     ) -> Option<(
         bool,
@@ -1076,28 +1076,28 @@ pub trait Chrome {
         None
     }
 
-    /// Whether the screen annotation glass is active (`Editing` or `Pinned`,
+    /// Whether Ink is active (`Editing` or `Pinned`,
     /// ADR-0316). Default `false`.
-    fn annotation_active(&self) -> bool {
+    fn ink_active(&self) -> bool {
         false
     }
 
     /// Monotonic revision bumped whenever visible annotation strokes change
     /// (draw, undo, redo, clear, destroy), used to emit exact stroke damage
     /// even when no `optics-ui` widgets changed (ADR-0316).
-    fn annotation_revision(&self) -> u64 {
+    fn ink_revision(&self) -> u64 {
         0
     }
 
-    /// Vector strokes currently visible on the screen annotation glass for
+    /// Vector strokes currently visible on Ink for
     /// compositor-native `optics-gfx` path rendering (ADR-0316).
-    fn annotation_strokes(&self) -> Vec<crate::AnnotationStroke> {
+    fn ink_strokes(&self) -> Vec<crate::InkStroke> {
         Vec::new()
     }
 
     /// Whether the screenshot region selector is currently active. Default
-    /// `false`; the screenshot selector overrides this.
-    fn screenshot_active(&self) -> bool {
+    /// `false`; Aperture overrides this.
+    fn aperture_active(&self) -> bool {
         false
     }
 

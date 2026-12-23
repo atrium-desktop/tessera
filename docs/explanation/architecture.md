@@ -38,8 +38,9 @@ orchestration, configuration application, shell registration, IPC handler
 implementation, security decisions, and process supervision.
 
 `tessera-shell` owns the optics-ui host and built-in UI chrome components (`dock`,
-`skylight`, `pivot`, `control_center`, `notifications`, compositor-owned overlays
-such as `PrivacyIndicator` and modal prompts, and shared `widgets`). Ordinary chrome
+`skylight`, `pivot`, `control_center`, `echo`, compositor-owned overlays
+such as `Vista`, `Reel`, `Aperture`, `Ink`, `PrivacyIndicator`, and modal
+prompts, and shared `widgets`). Ordinary chrome
 runs in the supervised `tessera-shell-client` process, while Settings ships as the
 standalone `tessera-settings` Wayland application
 ([ADR-0238](../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)).
@@ -49,7 +50,7 @@ Each component owns its placement-aware open, morph, and close motion by reading
 ([ADR-0313](../adr/0313-privacy-indicator-outranks-every-presentation.md)) and acts as
 Skylight's centered resting capsule while screen capture, casting, microphone
 capture, or desktop control is live. Components declare an explicit [`ChromeLayer`]
-stacking band (`WindowGuard < AmbientFeedback < Decoration < Annotation < Modal <
+stacking band (`WindowGuard < AmbientFeedback < Decoration < Ink < Modal <
 Exclusive < Privacy`, [ADR-0314](../adr/0314-aux-plane-roles-and-explicit-chrome-layering.md))
 and emit typed events. The compositor decides whether an event is authorized and
 applies the corresponding desktop mutation. Persisted ScreenCast `restore_token`
@@ -90,9 +91,9 @@ Active Workspace Agent sessions present a compositor-trusted minimalist
 cool-white perimeter glow (`tessera-material::WorkspaceGlowFilter`,
 [ADR-0315](../adr/0315-minimalist-cool-white-workspace-edge-glow.md)) over four
 disjoint border strips on Primary, temporarily returning hardware plane bypasses
-to Primary until the session completes. Interactive live screen annotations
-(`tessera-shell::ScreenAnnotation`, `ChromeLayer::Annotation`,
-[ADR-0316](../adr/0316-live-screen-annotation-glass.md)) follow the same
+to Primary until the session completes. Ink, the interactive live screen
+annotation glass (`tessera-shell::Ink`, `ChromeLayer::Ink`,
+[ADR-0316](../adr/0316-live-screen-annotation-glass.md)), follows the same
 Primary-first contract with a three-state `Destroyed` / `Editing` / `Pinned`
 (click-through) lifecycle.
 

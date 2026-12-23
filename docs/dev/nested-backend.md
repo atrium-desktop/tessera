@@ -233,9 +233,11 @@ Use one of two recommended workflows for overlay debugging:
 ### 1. Auto-Open on Startup (Zero Keystrokes)
 
 Pass `TESSERA_PREVIEW=control-center` to open the Control Center automatically
-when the nested compositor starts:
+when the nested compositor starts (build `tessera-shell-client` in the same
+profile, or run `./scripts/run-nested-session.sh` which builds all siblings):
 
 ```bash
+cargo build --locked -p tessera -p tessera-shell-client
 mkdir -p /tmp/tessera-dev/tessera
 TESSERA_PREVIEW=control-center \
 XDG_DATA_HOME=/tmp/tessera-dev \

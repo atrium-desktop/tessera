@@ -328,7 +328,7 @@ impl State {
             pending_interaction_domain_damage: std::collections::BTreeMap::new(),
             surfaces: Vec::new(),
             last_background_frame_callback_ms: 0,
-            window_switcher: None,
+            reel: None,
             workspace_slide: None,
             attention_pulses: std::collections::HashMap::new(),
             closing_frames: Vec::new(),

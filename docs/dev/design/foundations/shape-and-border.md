@@ -18,7 +18,7 @@ The current `Radii` snapshot is scheme-invariant.
 | `control` | 12 px | Controls and live-preview clips |
 | `card` | 16 px | Content cards |
 | `chip` | 16 px | Compact floating status pills |
-| `panel_lg` | 18 px | Large floating panels (Dock, Control Center, Pivot, Switcher) |
+| `panel_lg` | 18 px | Large floating panels (Dock, Control Center, Pivot, Reel) |
 | `cell` | 22 px | Large cells and grouped controls |
 | `application` | 24 px | Application-level surfaces |
 | `scrollbar` | 2.5 px | Scrollbar thumb |

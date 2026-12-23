@@ -146,7 +146,7 @@ impl CompositorRuntime<'_> {
                 .interaction_domains
                 .pending_interaction_domain_capture
                 .is_none()
-            && !self.capture.screenshot_freeze.armed
+            && !self.capture.aperture_freeze.armed
             && !self
                 .server
                 .output_infos()

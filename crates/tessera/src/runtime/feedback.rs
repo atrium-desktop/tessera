@@ -402,6 +402,7 @@ mod tests {
                         ..Default::default()
                     })
                     .collect(),
+                ..Default::default()
             })
         };
         let up = Some(Event::BluetoothLink { connected: true });

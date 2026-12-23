@@ -1,4 +1,4 @@
-//! One presentation layer for transient banners and retained notifications.
+//! Echo — one presentation layer for transient banners and retained notifications.
 //! The compositor owns history. Only live posts start a banner lifetime.
 
 pub(super) mod card;
@@ -7,4 +7,4 @@ pub(super) mod center;
 pub(super) mod layout;
 mod toast;
 
-pub use toast::Toast;
+pub use toast::EchoToast;

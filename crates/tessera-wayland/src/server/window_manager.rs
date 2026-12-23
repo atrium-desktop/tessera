@@ -1,14 +1,14 @@
 use crate::*;
 use tessera_desktop::output::OutputRole;
 
-/// Whether `rec` is an independent window-switcher candidate (ADR-0148): a
+/// Whether `rec` is an independent Reel candidate (ADR-0148): a
 /// mapped, unminimized toplevel that the seat controls and that is not a
-/// cross-client dialog. The switcher enumerates trees, not toplevels: a
+/// cross-client dialog. Reel enumerates trees, not toplevels: a
 /// prompter imported over `zxdg_importer_v2` rides the requesting app's
 /// card, and the modal-landing rule carries focus to it when that card is
 /// chosen. In-app dialogs stay candidates — they are stackable windows of
 /// the application itself.
-fn switcher_candidate(
+fn reel_candidate(
     s: &SurfaceRec,
     visible: &std::collections::HashSet<tessera_desktop::window::WindowId>,
     seat_controls: bool,
@@ -22,14 +22,14 @@ fn switcher_candidate(
 }
 
 impl Server {
-    fn switcher_candidates(&self) -> Vec<tessera_desktop::window::WindowId> {
+    fn reel_candidates(&self) -> Vec<tessera_desktop::window::WindowId> {
         let visible = self.visible();
         let mut candidates: Vec<_> = self
             .state
             .live_surfaces()
             .map(|p| unsafe { &*p })
             .filter(|s| {
-                switcher_candidate(
+                reel_candidate(
                     s,
                     &visible,
                     self.state
@@ -47,12 +47,12 @@ impl Server {
     ///
     /// Returns `false` and leaves no session active when there are no eligible
     /// windows to switch between.
-    pub fn start_window_switcher(&mut self) -> bool {
-        if self.state.window_switcher.is_some() {
-            self.refresh_window_switcher();
-            return self.state.window_switcher.is_some();
+    pub fn start_reel(&mut self) -> bool {
+        if self.state.reel.is_some() {
+            self.refresh_reel();
+            return self.state.reel.is_some();
         }
-        let order = self.switcher_candidates();
+        let order = self.reel_candidates();
         if order.is_empty() {
             return false;
         }
@@ -60,7 +60,7 @@ impl Server {
             .focused_toplevel_id()
             .and_then(|id| order.iter().position(|candidate| *candidate == id))
             .unwrap_or(0);
-        self.state.window_switcher = Some(WindowSwitcherSession {
+        self.state.reel = Some(ReelSession {
             order,
             selected,
             last_forward: true,
@@ -69,13 +69,11 @@ impl Server {
     }
 
     /// Commit the current preview selection, then end the held-Super session.
-    /// This is the only keyboard-switcher path that raises a window or moves
+    /// This is the only Reel keyboard path that raises a window or moves
     /// the Wayland keyboard focus.
-    pub fn finish_window_switcher(&mut self) {
-        let selected = self
-            .window_switcher_snapshot()
-            .and_then(|(_, selected)| selected);
-        self.state.window_switcher = None;
+    pub fn finish_reel(&mut self) {
+        let selected = self.reel_snapshot().and_then(|(_, selected)| selected);
+        self.state.reel = None;
         if let Some(selected) = selected {
             self.focus_surface_by_id(selected);
             self.rehit_pointer_after_stack_change();
@@ -83,20 +81,20 @@ impl Server {
     }
 
     /// Dismiss the held-Super session without applying its preview selection.
-    pub fn cancel_window_switcher(&mut self) {
-        self.state.window_switcher = None;
+    pub fn cancel_reel(&mut self) {
+        self.state.reel = None;
     }
 
-    pub fn window_switcher_active(&self) -> bool {
-        self.state.window_switcher.is_some()
+    pub fn reel_active(&self) -> bool {
+        self.state.reel.is_some()
     }
 
-    /// Update the preview target in a frozen MRU order while a switcher
+    /// Update the preview target in a frozen MRU order while a Reel
     /// session is active. Outside a held session this remains an immediate,
     /// one-shot focus command for IPC and non-session callers.
     pub fn cycle_focus(&mut self, forward: bool) {
-        if self.state.window_switcher.is_none() {
-            let order = self.switcher_candidates();
+        if self.state.reel.is_none() {
+            let order = self.reel_candidates();
             if order.len() < 2 {
                 return;
             }
@@ -110,8 +108,8 @@ impl Server {
             return;
         }
 
-        self.refresh_window_switcher();
-        let Some(session) = self.state.window_switcher.as_mut() else {
+        self.refresh_reel();
+        let Some(session) = self.state.reel.as_mut() else {
             return;
         };
         if session.order.len() < 2 {
@@ -124,14 +122,14 @@ impl Server {
     /// Return the frozen order and latest preview target for shell rendering.
     /// Closed windows are pruned first; new windows are never inserted into an
     /// active session.
-    pub fn window_switcher_snapshot(
+    pub fn reel_snapshot(
         &mut self,
     ) -> Option<(
         Vec<tessera_desktop::window::WindowId>,
         Option<tessera_desktop::window::WindowId>,
     )> {
-        self.refresh_window_switcher();
-        self.state.window_switcher.as_ref().map(|session| {
+        self.refresh_reel();
+        self.state.reel.as_ref().map(|session| {
             (
                 session.order.clone(),
                 session.order.get(session.selected).copied(),
@@ -139,25 +137,24 @@ impl Server {
         })
     }
 
-    fn refresh_window_switcher(&mut self) {
+    fn refresh_reel(&mut self) {
         // The snapshot accessor is polled every presentation attempt (the
-        // switcher's geometry is resolved before damage assessment). There is
+        // Reel's geometry is resolved before damage assessment). There is
         // no order to reconcile when no session is held, so do not walk every
         // live surface to build a candidate set nobody consumes.
-        if self.state.window_switcher.is_none() {
+        if self.state.reel.is_none() {
             return;
         }
-        let eligible: std::collections::HashSet<_> =
-            self.switcher_candidates().into_iter().collect();
+        let eligible: std::collections::HashSet<_> = self.reel_candidates().into_iter().collect();
         let empty = {
-            let Some(session) = self.state.window_switcher.as_mut() else {
+            let Some(session) = self.state.reel.as_mut() else {
                 return;
             };
-            reconcile_switcher_session(session, &eligible);
+            reconcile_reel_session(session, &eligible);
             session.order.is_empty()
         };
         if empty {
-            self.state.window_switcher = None;
+            self.state.reel = None;
         }
     }
 
@@ -1943,8 +1940,8 @@ fn stepped_index(current: usize, len: usize, forward: bool) -> usize {
     }
 }
 
-fn reconcile_switcher_session(
-    session: &mut WindowSwitcherSession,
+fn reconcile_reel_session(
+    session: &mut ReelSession,
     eligible: &std::collections::HashSet<tessera_desktop::window::WindowId>,
 ) {
     let selected_id = session.order.get(session.selected).copied();
@@ -1969,7 +1966,7 @@ fn reconcile_switcher_session(
 }
 
 #[cfg(test)]
-mod window_switcher_tests {
+mod reel_tests {
     use super::*;
 
     #[test]
@@ -2047,7 +2044,7 @@ mod window_switcher_tests {
     }
 
     #[test]
-    fn cross_client_prompters_are_not_independent_switcher_candidates() {
+    fn cross_client_prompters_are_not_independent_reel_candidates() {
         let mut state = State::new(std::ptr::null_mut());
         let mut app = Box::new(SurfaceRec::new(0x100usize as *mut ffi::wl_resource));
         app.state = &mut state;
@@ -2076,17 +2073,17 @@ mod window_switcher_tests {
         let visible: std::collections::HashSet<_> =
             (1..=3).map(tessera_desktop::window::WindowId).collect();
 
-        assert!(switcher_candidate(&app, &visible, true));
+        assert!(reel_candidate(&app, &visible, true));
         assert!(
-            !switcher_candidate(&prompter, &visible, true),
+            !reel_candidate(&prompter, &visible, true),
             "the prompter rides the app's card; the landing rule reaches it"
         );
         assert!(
-            switcher_candidate(&dialog, &visible, true),
+            reel_candidate(&dialog, &visible, true),
             "in-app dialogs remain switchable windows"
         );
         assert!(
-            !switcher_candidate(&app, &visible, false),
+            !reel_candidate(&app, &visible, false),
             "a window the seat does not control is never a candidate"
         );
     }
@@ -2114,20 +2111,20 @@ mod window_switcher_tests {
         use tessera_desktop::window::WindowId;
 
         let eligible = HashSet::from([WindowId(1), WindowId(3), WindowId(4)]);
-        let mut forward = WindowSwitcherSession {
+        let mut forward = ReelSession {
             order: vec![WindowId(1), WindowId(2), WindowId(3), WindowId(4)],
             selected: 1,
             last_forward: true,
         };
-        reconcile_switcher_session(&mut forward, &eligible);
+        reconcile_reel_session(&mut forward, &eligible);
         assert_eq!(forward.order[forward.selected], WindowId(3));
 
-        let mut backward = WindowSwitcherSession {
+        let mut backward = ReelSession {
             order: vec![WindowId(1), WindowId(2), WindowId(3), WindowId(4)],
             selected: 1,
             last_forward: false,
         };
-        reconcile_switcher_session(&mut backward, &eligible);
+        reconcile_reel_session(&mut backward, &eligible);
         assert_eq!(backward.order[backward.selected], WindowId(1));
     }
 
@@ -2136,33 +2133,33 @@ mod window_switcher_tests {
         use std::collections::HashSet;
         use tessera_desktop::window::WindowId;
 
-        let mut session = WindowSwitcherSession {
+        let mut session = ReelSession {
             order: vec![WindowId(1), WindowId(2)],
             selected: 0,
             last_forward: true,
         };
         let eligible = HashSet::from([WindowId(1), WindowId(2), WindowId(3)]);
-        reconcile_switcher_session(&mut session, &eligible);
+        reconcile_reel_session(&mut session, &eligible);
         assert_eq!(session.order, vec![WindowId(1), WindowId(2)]);
     }
 
     #[test]
-    fn start_window_switcher_refuses_to_open_without_windows() {
+    fn start_reel_refuses_to_open_without_windows() {
         let mut server = Server::new_without_listener().expect("Wayland display");
-        assert!(!server.start_window_switcher());
-        assert!(!server.window_switcher_active());
-        assert!(server.window_switcher_snapshot().is_none());
+        assert!(!server.start_reel());
+        assert!(!server.reel_active());
+        assert!(server.reel_snapshot().is_none());
     }
 
     #[test]
     fn refreshing_a_session_ends_it_when_the_last_window_closes() {
         let mut server = Server::new_without_listener().expect("Wayland display");
-        server.state.window_switcher = Some(WindowSwitcherSession {
+        server.state.reel = Some(ReelSession {
             order: vec![tessera_desktop::window::WindowId(1)],
             selected: 0,
             last_forward: true,
         });
-        assert!(server.window_switcher_snapshot().is_none());
-        assert!(!server.window_switcher_active());
+        assert!(server.reel_snapshot().is_none());
+        assert!(!server.reel_active());
     }
 }

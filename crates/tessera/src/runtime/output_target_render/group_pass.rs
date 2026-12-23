@@ -6,7 +6,7 @@ pub(super) struct GroupPassCtx<'a> {
     pub(super) client_cursor_on_hw_plane: bool,
     pub(super) mirror_cursor_dirty: bool,
     pub(super) changed_overlay_surfaces: &'a [usize],
-    pub(super) window_switcher: Option<&'a tessera_shell::component::WindowSwitcherPresentation>,
+    pub(super) reel: Option<&'a tessera_shell::component::ReelPresentation>,
     pub(super) acquire_timeout_ns: u64,
     pub(super) groups: &'a [tessera_desktop::output::PresentationGroup],
     pub(super) primary: Option<&'a str>,
@@ -268,7 +268,7 @@ impl CompositorRuntime<'_> {
         transient_retry: &mut Option<RetryWait>,
     ) -> Result<bool, Box<dyn std::error::Error>> {
         let GroupPassCtx {
-            window_switcher,
+            reel,
             acquire_timeout_ns,
             primary,
             color_scheme,
@@ -448,7 +448,7 @@ impl CompositorRuntime<'_> {
             // Collect the desktop frame lists once for this output so
             // backdrop capture and main output draw share one
             // O(windows × surfaces) occlusion pass.
-            let prepared_desktop = (!vista_active && window_switcher.is_none())
+            let prepared_desktop = (!vista_active && reel.is_none())
                 .then(|| PreparedDesktopFrames::collect(self.server));
             // The backdrop beneath frosted / glass chrome (ADR-0253),
             // captured and filtered at this pass boundary.
@@ -489,7 +489,7 @@ impl CompositorRuntime<'_> {
                     vista_active,
                     vista_progress,
                     vista_layout: vista_layout.as_deref(),
-                    window_switcher,
+                    reel,
                     scale,
                     wallpaper_occluded,
                     gpu,
@@ -1190,7 +1190,7 @@ struct SourceBackdropArgs<'a> {
     vista_active: bool,
     vista_progress: f32,
     vista_layout: Option<&'a tessera_shell::layout::vista::VistaLayout>,
-    window_switcher: Option<&'a tessera_shell::component::WindowSwitcherPresentation>,
+    reel: Option<&'a tessera_shell::component::ReelPresentation>,
     scale: f32,
     wallpaper_occluded: bool,
     gpu: bool,
@@ -1258,7 +1258,7 @@ fn capture_source_backdrop<'b>(
         vista_active,
         vista_progress,
         vista_layout,
-        window_switcher,
+        reel,
         scale,
         wallpaper_occluded,
         gpu,
@@ -1296,7 +1296,7 @@ fn capture_source_backdrop<'b>(
                                 vista_active,
                                 vista_progress,
                                 vista_layout,
-                                window_switcher,
+                                reel,
                                 color_scheme,
                                 shadow_style,
                                 output_offloaded_layer,
@@ -1385,7 +1385,7 @@ fn draw_and_submit_source_target<'t>(
         cursor_hidden,
         cursor_shape,
         client_cursor_on_hw_plane,
-        window_switcher,
+        reel,
         color_scheme,
         shadow_style,
         vista_active,
@@ -1419,7 +1419,7 @@ fn draw_and_submit_source_target<'t>(
             vista_active,
             vista_progress,
             vista_layout.as_deref(),
-            window_switcher,
+            reel,
             color_scheme,
             shadow_style,
             output_offloaded_layer,
@@ -1438,8 +1438,8 @@ fn draw_and_submit_source_target<'t>(
             session.restore();
         }
         if is_primary {
-            let annotation_strokes = shell.annotation_strokes();
-            draw_annotation_strokes(session, &annotation_strokes, scale);
+            let ink_strokes = shell.ink_strokes();
+            draw_ink_strokes(session, &ink_strokes, scale);
         }
         if let Some(glow) = workspace_glow_output.as_ref() {
             glow.draw(session);
@@ -1455,8 +1455,8 @@ fn draw_and_submit_source_target<'t>(
             );
         }
         cpu.end_stage(CpuStage::DrawChrome);
-        if is_primary && let Some(presentation) = window_switcher {
-            draw_window_switcher_cards(
+        if is_primary && let Some(presentation) = reel {
+            draw_reel_cards(
                 session,
                 device,
                 renderer,

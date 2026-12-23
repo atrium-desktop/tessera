@@ -42,7 +42,7 @@ pub fn drain(shell: &mut Shell) -> Vec<Intent> {
         command(Command::ToggleVista);
     }
     let builtin = shell.take_open_builtin().map(|app| match app {
-        tessera_desktop::app::BuiltInApplication::ScreenshotSelector => Builtin::ScreenshotSelector,
+        tessera_desktop::app::BuiltInApplication::Aperture => Builtin::ScreenshotSelector,
     });
     if let Some(entry) = shell.take_spawn() {
         command(Command::LaunchApp {

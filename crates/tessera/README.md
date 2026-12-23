@@ -76,3 +76,46 @@ follow
 - [Architecture](../../docs/explanation/architecture.md)
 - [Setup](../../docs/dev/setup.md)
 - [Workspace layout](../../docs/dev/project-layout.md)
+
+## Bluetooth service
+
+Bluetooth runs out of process in `tessera-bluetoothd` (`tessera-bluetooth-system`),
+supervised by `crates/tessera/src/bluetooth.rs` over `$XDG_RUNTIME_DIR/tessera-bluetoothd.sock`
+([ADR-0339](../../docs/adr/0339-out-of-process-bluetooth-service.md)). The
+compositor never links `tessera-dbus` or BlueZ; a session without a live
+service or adapter reports Bluetooth as unavailable.
+
+Implement `tessera_bluetooth::BluetoothBackend` for another provider and wire
+its selection in `crates/tessera-bluetooth-system/src/selection.rs`. Keep
+provider-specific identifiers and calls inside `tessera-bluetooth-system`.
+Preview sessions launch `tessera-bluetoothd --backend mock`.
+
+Run `cargo test -p tessera-bluetooth-system --lib live_bluez_discovery -- --ignored --nocapture`
+on a powered, idle adapter to exercise a 20-second BlueZ discovery session.
+This test leaves pairing and connection settings alone.
+
+### Bluetooth regression checks
+
+Run `cargo run --locked -p xtask -- check-boundaries` to verify that `tessera`
+never links `tessera-dbus` or `tessera-bluetooth-system`.
+
+Run `cargo test --locked -p tessera-bluetooth -p tessera-bluetooth-system` and
+`cargo test --locked -p tessera -p tessera-desktop -p tessera-protocol -p tessera-shell --lib bluetooth`
+with `dbus-daemon` installed. These tests use a private bus, a real Unix-socket
+daemon round-trip, and mock devices. The live scan above is opt-in.
+
+| Boundary | Regression coverage |
+| --- | --- |
+| BlueZ method signatures, reported paths, adapter selection and rejected commands | `crates/tessera-bluetooth-system/src/bluez/tests.rs` |
+| Shared discovery, repeated scans and refused stop | Private bus with a simulated second client |
+| Daemon round-trip, socket hygiene, bounded stop and on-demand reopen | `crates/tessera-bluetooth-system/src/daemon.rs` |
+| Compositor client snapshot/notice handling and disconnected command discard | `crates/tessera/src/bluetooth.rs` |
+| Power notice after confirmation | `runtime/system.rs` and daemon tests |
+| Device address validation and older status payloads | Desktop and protocol tests |
+| Scan on entry and device row actions | Control Center tests |
+
+For manual acceptance use a spare peripheral in a regular session. Compare
+`tessera system status --json` with the panel before and after each action.
+Verify the power switch, scanning, pairing, reconnecting, disconnecting and
+forgetting the spare device. Check PIN confirmation with a registered BlueZ
+agent. Confirm that an unavailable adapter shows no devices or power switch.

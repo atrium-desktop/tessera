@@ -41,6 +41,11 @@ fn violations(packages: &[Package], policy: &Policy) -> BTreeSet<String> {
             }
             if kind == "normal" {
                 match (name, target) {
+                    (APPLICATION, "tessera-dbus") => {
+                        errors.insert(
+                            "tessera must never depend on tessera-dbus (ADR-0207, ADR-0339)".into(),
+                        );
+                    }
                     ("tessera-avatar", "libc") => (),
                     ("tessera-avatar" | "tessera-wallpaper", _) if !dependency.optional => {
                         errors.insert(format!(
@@ -94,6 +99,18 @@ pub fn run() -> Result<()> {
 mod tests {
     use super::*;
     use crate::workspace::Dependency;
+
+    #[test]
+    fn compositor_must_never_depend_on_dbus() {
+        let policy = toml::from_str("[tessera]\nnormal = ['tessera-dbus']").unwrap();
+        let packages = [package("tessera", &[("tessera-dbus", None)])];
+        assert_eq!(
+            violations(&packages, &policy),
+            ["tessera must never depend on tessera-dbus (ADR-0207, ADR-0339)"]
+                .map(String::from)
+                .into()
+        );
+    }
 
     fn package(name: &str, edges: &[(&str, Option<&str>)]) -> Package {
         Package {

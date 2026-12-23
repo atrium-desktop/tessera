@@ -1,4 +1,4 @@
-//! Display-only notification banners share their cards with Notification Center.
+//! Echo transient banners share their cards with the Echo sheet.
 //! Only new posts start a banner's local lifetime. The compositor retains
 //! history independently, including messages received before shell startup.
 
@@ -43,7 +43,7 @@ struct Posted {
 
 /// Shows recent notifications newest first for up to `TOAST_TTL`.
 /// The strip captures no input.
-pub struct Toast {
+pub struct EchoToast {
     posted: Vec<Posted>,
     icons: IconSet,
     reserved: Reserved,
@@ -57,15 +57,15 @@ pub struct Toast {
     design: Design,
 }
 
-impl Default for Toast {
+impl Default for EchoToast {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Toast {
-    pub fn new() -> Toast {
-        Toast {
+impl EchoToast {
+    pub fn new() -> EchoToast {
+        EchoToast {
             posted: Vec::new(),
             icons: IconSet::default(),
             reserved: Reserved::default(),
@@ -160,7 +160,7 @@ impl Toast {
     }
 }
 
-impl Chrome for Toast {
+impl Chrome for EchoToast {
     fn render(
         &mut self,
         f: &mut Frame,
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_posted_toast_is_presented_for_its_window_on_the_shell_clock() {
-        let mut toast = Toast::new();
+        let mut toast = EchoToast::new();
         let posted = Instant::now();
         toast.post(notification(1), posted);
         assert_eq!(toast.presentable(posted).count(), 1);
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn do_not_disturb_hides_every_toast_and_idles_the_component() {
-        let mut toast = Toast::new();
+        let mut toast = EchoToast::new();
         toast.update(ChromeUpdate::Notification(&notification(1)));
         assert!(toast.requires_composition());
         assert!(toast.animation_deadline_in().is_some());
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn the_stack_is_newest_first_and_capped() {
-        let mut toast = Toast::new();
+        let mut toast = EchoToast::new();
         let now = Instant::now();
         for id in 0..8 {
             toast.post(notification(id), now);
@@ -370,18 +370,18 @@ mod tests {
         for tick in 1..=7 {
             spring.advance_substep(1.0, REVEAL_SPRING, 0.05, 1.0 / 60.0, false);
             let age = Duration::from_millis(tick * 50);
-            let enter = Toast::opacity_for(age, false);
-            let exit = Toast::opacity_for(TOAST_HOLD + age, false);
+            let enter = EchoToast::opacity_for(age, false);
+            let exit = EchoToast::opacity_for(TOAST_HOLD + age, false);
             assert!((enter - spring.value).abs() < 0.001);
             assert!((enter + exit - 1.0).abs() < 0.001);
-            assert_eq!(Toast::opacity_for(TOAST_HOLD + age, true), 1.0);
+            assert_eq!(EchoToast::opacity_for(TOAST_HOLD + age, true), 1.0);
         }
-        assert_eq!(Toast::opacity_for(TOAST_TTL, true), 0.0);
+        assert_eq!(EchoToast::opacity_for(TOAST_TTL, true), 0.0);
     }
 
     #[test]
     fn short_displays_reserve_the_dock_and_keep_the_backs_inside_damage() {
-        let mut toast = Toast::new();
+        let mut toast = EchoToast::new();
         toast.reserved.bottom = 78;
         let display = (340.0, 320.0);
         let (bounds, stack) = toast.layout(display, 7);
@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn expired_toasts_are_released_on_the_next_post() {
-        let mut toast = Toast::new();
+        let mut toast = EchoToast::new();
         let first = Instant::now();
         toast.post(notification(1), first);
         toast.post(notification(2), first + TOAST_TTL);
@@ -405,10 +405,10 @@ mod tests {
     #[test]
     fn the_band_owns_the_elevation_halo_of_the_last_toast() {
         let design = Design::dark();
-        let halo = Toast::halo_reach(&design);
+        let halo = EchoToast::halo_reach(&design);
         assert!(halo > 0.0, "a toast floats, so it casts");
-        let bare = Toast::new().band((1920.0, 1080.0), 2, 0.0).unwrap();
-        let owned = Toast::new().band((1920.0, 1080.0), 2, halo).unwrap();
+        let bare = EchoToast::new().band((1920.0, 1080.0), 2, 0.0).unwrap();
+        let owned = EchoToast::new().band((1920.0, 1080.0), 2, halo).unwrap();
         assert_eq!(owned.h, bare.h + halo);
         assert_eq!(owned.x, bare.x - halo);
         let expected_center = tessera_desktop::hot_zone::edge_center_for_offset(
@@ -418,7 +418,7 @@ mod tests {
         .unwrap();
         assert!((bare.x + bare.w * 0.5 - expected_center).abs() < 1.0);
         assert_eq!(owned.x + owned.w, bare.x + bare.w + halo);
-        assert!(Toast::new().band((1920.0, 1080.0), 0, halo).is_none());
+        assert!(EchoToast::new().band((1920.0, 1080.0), 0, halo).is_none());
     }
 
     #[test]
@@ -428,7 +428,7 @@ mod tests {
             hot_zone::{EdgeOffset, HotZoneBinding, HotZonePlace, HotZoneTarget},
             settings::SettingsSnapshot,
         };
-        let mut toast = Toast::new();
+        let mut toast = EchoToast::new();
         let mut settings = SettingsSnapshot::default();
         let display = (1440., 1080.);
         for (edge, at) in [

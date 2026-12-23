@@ -1,7 +1,7 @@
 # Session Service Commands
 
 `tessera` supervises `tessera-shell`, `tessera-idle`, `tessera-networkd`,
-and (when built with `--features miracast`, [ADR-0338](../adr/0338-optional-miracast-module.md))
+`tessera-bluetoothd`, and (when built with `--features miracast`, [ADR-0338](../adr/0338-optional-miracast-module.md))
 `tessera-castd`; `tessera-idle` starts `tessera-lock`. Installed session binaries must be
 siblings of `tessera`: the compositor resolves each one next to its own
 executable, verifies ownership and mode, and refuses a replacement found on
@@ -68,6 +68,20 @@ network protocol version 2 over the socket and renders the snapshot the
 service publishes; without the service the Control Center reports the network
 as unavailable. Upgrade the compositor and network service together. See the [Configuration Reference](config.md#network).
 
+## Bluetooth Service
+
+| Command or option | Default | Result |
+|-------------------|---------|--------|
+| `tessera-bluetoothd` | — | Run the out-of-process Bluetooth service (ADR-0339). |
+| `--socket PATH` | `$XDG_RUNTIME_DIR/tessera-bluetoothd.sock` | Owner-only control socket. The service refuses a parent it does not own or one that is group/world-writable. |
+| `--backend auto\|bluez\|mock` | `auto` | Backend selection; `auto` and `bluez` connect to `org.bluez` without D-Bus activation and never fall back to `mock`. `mock` exists for previews and tests only. |
+| `--help` | — | Print local usage. |
+
+The compositor never links `tessera-dbus` or opens BlueZ itself. It speaks
+Bluetooth protocol version 1 over the socket and renders the snapshot the
+service publishes; without the service the Control Center reports Bluetooth as
+unavailable. Upgrade the compositor and Bluetooth service together.
+
 ## Cast Service
 
 Optional compile-time module ([ADR-0338](../adr/0338-optional-miracast-module.md)):
@@ -97,7 +111,7 @@ the wire protocol and hardware validation.
 
 | Command or option | Result |
 |-------------------|--------|
-| `tessera-shell` | Run the supervised Wayland shell client hosting ordinary desktop chrome (Dock, Skylight, Control Center, Notifications, Pivot, Overview; [ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md)). |
+| `tessera-shell` | Run the supervised Wayland shell client hosting ordinary desktop chrome (Dock, Skylight, Control Center, Echo, Pivot; [ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md)). |
 | `tessera-shell --help` | Print local usage. |
 | `tessera-shell --version` | Print the package version. |
 

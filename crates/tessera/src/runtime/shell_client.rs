@@ -375,14 +375,14 @@ impl super::CompositorRuntime<'_> {
             };
             match request {
                 ShellRequest::Session(ShellSessionAction::Lock) => self.idle_process.lock_now(),
-                ShellRequest::OpenScreenshotSelector => {
+                ShellRequest::OpenAperture => {
                     let cursor = Self::capture_cursor_state_parts(
                         self.input_acc.cursor,
                         self.input_acc.display_size,
                         self.server,
                         &self.shell,
                     );
-                    self.capture.screenshot_freeze.request_open(Some(cursor));
+                    self.capture.aperture_freeze.request_open(Some(cursor));
                 }
                 ShellRequest::Session(ShellSessionAction::Suspend) => {
                     self.prompts
@@ -440,7 +440,7 @@ impl super::CompositorRuntime<'_> {
     pub(super) fn sync_shell_suppression(&mut self) {
         let suppressed = self.shell.modal_or_exclusive_active()
             || self.shell.vista_active()
-            || self.shell.screenshot_active();
+            || self.shell.aperture_active();
         self.server.set_shell_suppressed(suppressed);
     }
 }

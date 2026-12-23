@@ -59,7 +59,7 @@ Tessera links three native libraries from the
 release this workspace pins, or build that release once from source:
 
 ```bash
-git clone --branch "v0.0.117" --depth 1 \
+git clone --branch "v0.0.119" --depth 1 \
   https://github.com/ming2k/optics.git ../optics
 meson setup ../optics/build ../optics \
   -Dtests=false -Dbuildtype=debugoptimized
@@ -70,7 +70,7 @@ pkg-config --modversion optics-gfx optics-ui optics-text
 ```
 
 Each version printed by the last command must equal the release the workspace
-pins (`v0.0.117` here; the `tag` on the `optics-gfx` dependency in `Cargo.toml` is
+pins (`v0.0.119` here; the `tag` on the `optics-gfx` dependency in `Cargo.toml` is
 authoritative — move both together). Pre-1.0 the Rust bindings and the library
 `SONAME` reject any other release instead of silently reading a different
 descriptor layout.
@@ -84,11 +84,12 @@ directory of its own executable:
 ```bash
 cargo build --locked --profile release-fast \
   -p tessera -p tessera-shell-client -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-settings -p tessera-mcp
+  -p tessera-network-system -p tessera-bluetooth-system -p tessera-settings -p tessera-mcp
 ```
 
-`tessera-shell-client` provides `tessera-shell` (the supervised desktop shell)
-and `tessera-network-system` provides the `tessera-networkd` service. When a
+`tessera-shell-client` provides `tessera-shell` (the supervised desktop shell),
+`tessera-network-system` provides `tessera-networkd`, and
+`tessera-bluetooth-system` provides `tessera-bluetoothd`. When a
 service is missing, the matching Control Center page reports it as unavailable
 instead of showing stale state. `tessera-settings` is the standalone Settings
 application; the compositor admits a sibling `tessera-settings` in its own
@@ -121,6 +122,7 @@ never replaces a `release-fast` sibling in `target/release-fast`.
 | `tessera-idle` | `tessera-idle` | `cargo build --locked --profile release-fast -p tessera-idle` |
 | `tessera-lock` | `tessera-lock` | `cargo build --locked --profile release-fast -p tessera-lock` |
 | `tessera-networkd` | `tessera-network-system` | `cargo build --locked --profile release-fast -p tessera-network-system` |
+| `tessera-bluetoothd` | `tessera-bluetooth-system` | `cargo build --locked --profile release-fast -p tessera-bluetooth-system` |
 | `tessera-cast` / `tessera-castd` / `tessera-cast-capture` | `tessera-cast`, `tessera-cast-capture` | `cargo build --locked --profile release-fast -p tessera-cast -p tessera-cast-capture` |
 | `tessera-settings` | `tessera-settings` | `cargo build --locked --profile release-fast -p tessera-settings` |
 | `tessera-mcp` | `tessera-mcp` | `cargo build --locked --profile release-fast -p tessera-mcp` |
@@ -240,6 +242,7 @@ include the optional Miracast binaries. Pass `make install-data DESTDIR=...`
 | `target/release/tessera-shell` | `/usr/bin/tessera-shell` | core |
 | `target/release/tessera-mcp` | `/usr/bin/tessera-mcp` | agent |
 | `target/release/tessera-networkd` | `/usr/bin/tessera-networkd` | core |
+| `target/release/tessera-bluetoothd` | `/usr/bin/tessera-bluetoothd` | core |
 | `target/release/tessera-cast` | `/usr/bin/tessera-cast` | casting |
 | `target/release/tessera-castd` | `/usr/bin/tessera-castd` | casting |
 | `target/release/tessera-cast-capture` | `/usr/bin/tessera-cast-capture` | casting |
@@ -387,8 +390,8 @@ D-Bus before starting `tessera.service`.
 | Missing an `optics-gfx`, `optics-ui`, or `optics-text` pkg-config file | Install the matching Optics release, or point `PKG_CONFIG_PATH` at its `.pc` files |
 | `error while loading shared libraries: liboptics_gfx*.so` | Run `sudo ldconfig` after installing Optics, or configure the loader cache for your prefix |
 | Building Optics fails because `slangc` is not found | Install Slang 2026.17+ (a recent Vulkan SDK bundles it) and put `slangc` on `PATH` |
-| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics `v0.0.117` validates every shader artifact |
-| Control Center reports the network service as unavailable (or casting when built with `--features miracast`) | The sibling `tessera-networkd` (or optional `tessera-castd`) is not built beside the compositor; rebuild it with the command in [Build the source tree](#build-the-source-tree) |
+| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics `v0.0.119` validates every shader artifact |
+| Control Center reports the network or Bluetooth service as unavailable (or casting when built with `--features miracast`) | The sibling `tessera-networkd`, `tessera-bluetoothd` (or optional `tessera-castd`) is not built beside the compositor; rebuild it with the command in [Build the source tree](#build-the-source-tree) |
 | `tessera.sock` is already in use, or startup logs `AuditError::Locked` | Another Tessera session of the same user already owns the session state; stop it first, or give this instance its own socket path as described in the [IPC reference](../reference/ipc.md#socket-path) |
 | Black screen from a hardware session | Check the modifier intersection in the log, and on a hybrid-GPU machine select the other card with `TESSERA_DRM_DEVICE` |
 | `cannot create a Vulkan renderer for KMS device` | The selected card has no matching Vulkan physical device; install the ICD for that GPU |
