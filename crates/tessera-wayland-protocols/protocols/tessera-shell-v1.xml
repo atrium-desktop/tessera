@@ -232,6 +232,8 @@
       <entry name="output" value="3" summary="playback moved to another audio output"/>
       <entry name="volume" value="4"/>
       <entry name="brightness" value="5"/>
+      <entry name="power_connected" value="6" summary="external power connected"/>
+      <entry name="power_disconnected" value="7" summary="external power disconnected"/>
     </enum>
 
     <event name="show_osd">

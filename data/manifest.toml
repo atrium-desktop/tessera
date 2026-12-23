@@ -43,6 +43,11 @@ dest = "@bindir@/tessera-mcp"
 component = "agent"
 
 [[binary]]
+name = "tessera-nora"
+dest = "@bindir@/tessera-nora"
+component = "agent"
+
+[[binary]]
 name = "tessera-networkd"
 dest = "@bindir@/tessera-networkd"
 component = "core"

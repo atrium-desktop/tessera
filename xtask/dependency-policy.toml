@@ -130,6 +130,13 @@ normal = ["serde", "serde_json", "tessera-authority", "tessera-desktop", "tesser
 build = []
 dev = []
 
+# Nora: first-party out-of-process AI desktop steward (ADR-0341, `[INV-NORA-01]`).
+# The compositor, Wayland server, renderer, and shell never depend on this crate.
+[tessera-nora]
+normal = ["log", "serde", "serde_json", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-protocol"]
+build = []
+dev = []
+
 [tessera-protocol]
 normal = ["serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-telemetry", "zeroize"]
 build = []

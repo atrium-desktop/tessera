@@ -84,7 +84,7 @@ impl FromStr for Shell {
 
 impl Shell {
     pub fn generate(self, out: &mut dyn Write) {
-        let cmds = "run calc query display window workspace notification journal interaction-domain permissions config system vista events doctor diagnose completions quit";
+        let cmds = "run calc query entry nora display window workspace notification journal interaction-domain permissions config system vista events doctor diagnose completions quit";
         match self {
             Self::Bash => {
                 let _ = writeln!(
@@ -206,6 +206,8 @@ fn main_help() -> String {
        run                  Start the compositor explicitly\n  \
        calc                 Evaluate arithmetic without connecting to a session\n  \
        query                Search locally or use @ to query session windows\n  \
+       entry                Discover and invoke canonical unified desktop entries (ADR-0340)\n  \
+       nora                 Ask Nora, the Tessera AI desktop steward (ADR-0341)\n  \
        display              Inspect displays and capture the focused display\n  \
        window               Inspect and control windows\n  \
        workspace            Inspect and control workspaces\n  \
@@ -315,6 +317,21 @@ fn parse_command(args: &[String]) -> Result<Command, ParseError> {
             }
             Ok(Command::Query {
                 query: rest[0].clone(),
+            })
+        }
+        "entry" => Ok(Command::Entry {
+            command: parse_entry(rest)?,
+        }),
+        "nora" => {
+            check_help(
+                rest,
+                "Ask Nora, the Tessera AI desktop steward (ADR-0341)\n\n\
+                 Usage: tessera nora [PROMPT...]\n\
+                        tessera nora --context\n\
+                        tessera nora --entries",
+            )?;
+            Ok(Command::Nora {
+                args: rest.to_vec(),
             })
         }
         "display" => Ok(Command::Display {
@@ -474,6 +491,64 @@ fn parse_config(args: &[String]) -> Result<Option<ConfigCmd>, ParseError> {
         "validate" => Ok(Some(ConfigCmd::Validate { path })),
         "migrate" => Ok(Some(ConfigCmd::Migrate { path })),
         other => Err(usage_err(format!("unknown config subcommand '{other}'"))),
+    }
+}
+
+fn parse_entry(args: &[String]) -> Result<EntryCmd, ParseError> {
+    let help = "Discover and invoke canonical unified desktop entries (ADR-0340)\n\n\
+                Usage: tessera entry <SUBCOMMAND>\n\n\
+                Subcommands:\n  \
+                  list                          List available desktop entries\n  \
+                  context                       Read the unified semantic desktop context\n  \
+                  call <ID> [JSON]              Invoke one desktop entry by id";
+    check_help(args, help)?;
+    let Some((sub, rest)) = args.split_first() else {
+        return Ok(EntryCmd::List);
+    };
+    match sub.as_str() {
+        "list" => {
+            ensure_no_extra(rest, "entry list")?;
+            Ok(EntryCmd::List)
+        }
+        "context" => {
+            ensure_no_extra(rest, "entry context")?;
+            Ok(EntryCmd::Context)
+        }
+        "call" => {
+            let Some((id, tail)) = rest.split_first() else {
+                return Err(usage_err(
+                    "Usage: tessera entry call <ID> [JSON] [--revision <REV>]",
+                ));
+            };
+            let mut params = None;
+            let mut expected_revision = None;
+            let mut i = 0;
+            while i < tail.len() {
+                if tail[i] == "--revision" {
+                    let Some(val) = tail.get(i + 1) else {
+                        return Err(usage_err("--revision requires a value"));
+                    };
+                    expected_revision = Some(parse_val(val, "revision")?);
+                    i += 2;
+                } else if let Some(val) = tail[i].strip_prefix("--revision=") {
+                    expected_revision = Some(parse_val(val, "revision")?);
+                    i += 1;
+                } else if params.is_none() {
+                    params = Some(tail[i].clone());
+                    i += 1;
+                } else {
+                    return Err(usage_err(format!("unexpected argument '{}'", tail[i])));
+                }
+            }
+            Ok(EntryCmd::Call {
+                id: id.clone(),
+                params,
+                expected_revision,
+            })
+        }
+        other => Err(usage_err(format!(
+            "unknown entry subcommand '{other}' (expected list, context, or call)"
+        ))),
     }
 }
 
@@ -1252,6 +1327,12 @@ pub enum Command {
     Query {
         query: String,
     },
+    Entry {
+        command: EntryCmd,
+    },
+    Nora {
+        args: Vec<String>,
+    },
     Display {
         command: Option<DisplayCmd>,
     },
@@ -1296,6 +1377,17 @@ pub enum Command {
         shell: Shell,
     },
     Quit,
+}
+
+#[derive(Debug)]
+pub enum EntryCmd {
+    List,
+    Context,
+    Call {
+        id: String,
+        params: Option<String>,
+        expected_revision: Option<u64>,
+    },
 }
 
 #[derive(Debug)]
@@ -1630,6 +1722,58 @@ impl From<Region> for Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entry_and_nora_cli_parsing() {
+        let list = Cli::try_parse_from(["tessera", "entry", "list"]).unwrap();
+        assert!(matches!(
+            list.command,
+            Some(Command::Entry {
+                command: EntryCmd::List
+            })
+        ));
+
+        let ctx = Cli::try_parse_from(["tessera", "--json", "entry", "context"]).unwrap();
+        assert!(ctx.json);
+        assert!(matches!(
+            ctx.command,
+            Some(Command::Entry {
+                command: EntryCmd::Context
+            })
+        ));
+
+        let call = Cli::try_parse_from([
+            "tessera",
+            "entry",
+            "call",
+            "audio.set_volume",
+            r#"{"level":50}"#,
+            "--revision",
+            "3",
+        ])
+        .unwrap();
+        match call.command {
+            Some(Command::Entry {
+                command:
+                    EntryCmd::Call {
+                        id,
+                        params,
+                        expected_revision,
+                    },
+            }) => {
+                assert_eq!(id, "audio.set_volume");
+                assert_eq!(params.as_deref(), Some(r#"{"level":50}"#));
+                assert_eq!(expected_revision, Some(3));
+            }
+            other => panic!("unexpected entry call parse: {other:?}"),
+        }
+
+        let nora = Cli::try_parse_from(["tessera", "nora", "mute", "audio"]).unwrap();
+        match nora.command {
+            Some(Command::Nora { args }) => assert_eq!(args, vec!["mute", "audio"]),
+            other => panic!("unexpected nora parse: {other:?}"),
+        }
+    }
 
     #[test]
     fn journal_cli_parses_topic_filters_and_rejects_removed_audit_command() {

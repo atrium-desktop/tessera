@@ -14,6 +14,29 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.133] - 2026-12-23
+
+### Added
+- Unified Desktop Entry and Context contract (`tessera-protocol::entry`,
+  protocol v51) providing a self-describing capability catalog
+  (`ListEntries`), scope-filtered semantic snapshot (`GetDesktopContext`), and
+  authority-checked invocation (`InvokeEntry`) shared across UI, CLI, MCP, and
+  Nora ([ADR-0340](docs/adr/0340-unified-desktop-entry-and-context-contract.md)).
+- First-party out-of-process AI desktop steward **Nora** (`tessera-nora`) with
+  deterministic local intent planning, OpenAI-compatible tool-calling support,
+  declarative policy precedence, risk-gated confirmation, and `tessera nora`
+  CLI integration ([ADR-0341](docs/adr/0341-nora-first-party-desktop-steward.md)).
+- Instant `NETLINK_KOBJECT_UEVENT` wakeups for `/sys/class/power_supply`
+  changes, paired with Skylight power-connected/disconnected OSDs and audio
+  cues.
+
+### Changed
+- Routed `tessera-shell-client`, `tessera-settings`, `tessera-control`
+  (`tessera entry list|context|call`), `tessera-mcp`, and Pivot launcher
+  desktop actions through the Unified Desktop Entry catalog.
+- Protocol 51 adds unified entry and desktop context RPCs; update first-party
+  components together.
+
 ## [0.0.132] - 2026-12-23
 
 ### Added

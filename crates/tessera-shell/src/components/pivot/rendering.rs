@@ -61,7 +61,7 @@ fn row_group(kind: &IntentKind) -> RowGroup {
         IntentKind::Math => RowGroup::Math,
         IntentKind::Window { .. } => RowGroup::Window,
         IntentKind::App { .. } => RowGroup::App,
-        IntentKind::System(_) => RowGroup::System,
+        IntentKind::System(_) | IntentKind::DesktopEntry { .. } => RowGroup::System,
         IntentKind::Agent => RowGroup::Agent,
     }
 }
@@ -204,6 +204,7 @@ fn item_icon(kind: &IntentKind, icons: &IconSet) -> ItemIcon {
             ItemIcon::App(app_icon_by_id(icons, app_id))
         }
         IntentKind::System(cmd) => cmd_to_icon(*cmd),
+        IntentKind::DesktopEntry { .. } => ItemIcon::Glyph(Glyph::Sliders.id()),
         IntentKind::Math => ItemIcon::Math,
         IntentKind::Agent => ItemIcon::Agent,
     }
@@ -229,7 +230,7 @@ fn action_whisper<'a>(item: &IntentItem, i18n: &'a Localizer) -> &'a str {
             }
         }
         PivotAction::FocusWindow(_) => Message::PivotActionSwitch,
-        PivotAction::SystemCommand(_) => Message::PivotActionRun,
+        PivotAction::SystemCommand(_) | PivotAction::DesktopEntry { .. } => Message::PivotActionRun,
         PivotAction::CopyCalculation(_) => Message::PivotActionCopy,
         PivotAction::AskAgent(_) => Message::PivotActionAsk,
     };
@@ -245,7 +246,9 @@ fn right_context<'a>(item: &'a IntentItem, i18n: &'a Localizer) -> Option<&'a st
         .filter(|s| !s.is_empty())
         .or(match item.kind {
             IntentKind::Window { .. } => Some(i18n.text(Message::PivotKindWindow)),
-            IntentKind::System(_) => Some(i18n.text(Message::PivotKindCommand)),
+            IntentKind::System(_) | IntentKind::DesktopEntry { .. } => {
+                Some(i18n.text(Message::PivotKindCommand))
+            }
             _ => None,
         })
 }

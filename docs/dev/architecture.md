@@ -34,9 +34,9 @@ layer boundaries are prohibited.
 │    `tessera-wl-client`, `tessera-dbus`                          │
 │  - Services & management: `tessera-launch-services`,            │
 │    `tessera-assets`, `tessera-audio`, `tessera-control`,        │
-│    `tessera-mcp`, `tessera-idle`, `tessera-network-system`,     │
-│    `tessera-bluetooth-system`, `tessera-config`,                │
-│    `tessera-design`, `tessera-env`                              │
+│    `tessera-mcp`, `tessera-nora`, `tessera-idle`,               │
+│    `tessera-network-system`, `tessera-bluetooth-system`,        │
+│    `tessera-config`, `tessera-design`, `tessera-env`            │
 │  - Optional Miracast (ADR-0338): `tessera-cast`,                │
 │    `tessera-cast-capture`                                       │
 ├─────────────────────────────────────────────────────────────────┤

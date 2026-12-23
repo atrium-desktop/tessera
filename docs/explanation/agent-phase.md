@@ -23,8 +23,11 @@ IPC. The `tessera-mcp` integration follows this boundary while shipping
 the platform adapter in the same distribution
 ([ADR-0047](../adr/0047-neenee-agent-realm-platform-bridge.md),
 [ADR-0087](../adr/0087-aegis-mcp-standalone-platform-bridge-crate.md)).
-Agent products themselves live out of tree
-([ADR-0113](../adr/0113-platform-ai-backend-and-agent-product-removal.md)).
+Nora, Tessera's first-party AI desktop steward (`tessera-nora`), also runs
+strictly out of process over the Unified Desktop Entry and Context Contract
+([ADR-0340](../adr/0340-unified-desktop-entry-and-context-contract.md),
+[ADR-0341](../adr/0341-nora-first-party-desktop-steward.md), superseding
+[ADR-0113](../adr/0113-platform-ai-backend-and-agent-product-removal.md)).
 
 The stack, from the rendering layer up:
 
@@ -35,8 +38,9 @@ The stack, from the rendering layer up:
 | The platform | `tessera-wayland`, `tessera-platform`, `tessera-composite`, `tessera-shell`, `tessera-shell-client` | Wayland, presentation, chrome host, and supervised shell process |
 | The seam | `tessera-protocol`, `tessera-ipc` | Versioned messages, transport, clients, and server admission |
 | IPC clients | any number, all equal | Native `tessera` commands, the agent, future bridges |
-| Platform adapter | `tessera-mcp` (separate process and crate) | Scoped Tessera tools and one bridge-managed Agent Interaction Domain over MCP |
-| Agent product | out of tree | Providers, credentials, sessions, skills, permissions, and the agent-facing CLI or frontend |
+| Platform adapter | `tessera-mcp` (separate process and crate) | Scoped Tessera tools, Unified Entry projection, and one bridge-managed Agent Interaction Domain over MCP |
+| First-party desktop steward | `tessera-nora` (separate process and crate) | Nora: semantic desktop steward over Unified Entry (`ListEntries`, `GetDesktopContext`, `InvokeEntry`) with risk-gated confirmation |
+| External agent products | out of tree | Third-party providers, credentials, sessions, skills, and frontends |
 | Other skill and tool layers | external projects | Other model-specific adapters, prompts, and schemas |
 
 The line that matters is between the seam and the clients. Above that line,

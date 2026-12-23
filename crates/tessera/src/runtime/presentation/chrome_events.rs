@@ -105,7 +105,7 @@ pub(super) struct ShellChromeDrainParts<'a> {
     pub(super) pending_confirm_pick: &'a mut Option<PendingConfirmPick>,
     pub(super) pending_capability_pick: &'a mut Option<PendingCapabilityPick>,
     pub(super) host_actions: &'a mut HostActions,
-    pub(super) status_refresh_tx: &'a std::sync::mpsc::SyncSender<()>,
+    pub(super) status_refresh_tx: &'a super::super::power_uevent::StatusRefreshHandle,
     pub(super) damage: &'a mut DamageTracking,
     pub(super) automatically_paused_interaction_domains: &'a mut std::collections::BTreeSet<
         tessera_authority::interaction_domain::InteractionDomainId,
@@ -370,7 +370,7 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
                         surface: tessera_wayland::ShellSurface::Skylight,
                         mode: tessera_wayland::ShellPresentMode::Toggle,
                     });
-                let _ = parts.status_refresh_tx.try_send(());
+                parts.status_refresh_tx.request_full();
             }
             HotZoneTarget::Vista => shell_client::toggle_vista(parts.shell, parts.server),
             HotZoneTarget::ControlCenter => {
@@ -380,7 +380,7 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
                     tessera_wayland::ShellSurface::ControlCenter,
                     tessera_wayland::ShellPresentMode::Open,
                 );
-                let _ = parts.status_refresh_tx.try_send(());
+                parts.status_refresh_tx.request_full();
             }
             HotZoneTarget::Notifications => shell_client::present_shell_surface(
                 parts.shell,

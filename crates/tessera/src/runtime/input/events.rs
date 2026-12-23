@@ -332,7 +332,7 @@ impl CompositorRuntime<'_> {
                                             mode: tessera_wayland::ShellPresentMode::Toggle,
                                         },
                                     );
-                                    let _ = self.probes.status_refresh_tx.try_send(());
+                                    self.probes.status_refresh_tx.request_full();
                                 }
                             }
                         } else if state.is_pressed() {

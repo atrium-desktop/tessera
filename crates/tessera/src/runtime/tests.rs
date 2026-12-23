@@ -399,7 +399,32 @@ fn icon_raster_scale_uses_effective_output_policy() {
 #[test]
 fn builtin_scopes_are_fail_closed_allowlists() {
     let scopes = builtin_ipc_scopes();
-    assert_eq!(scopes.len(), 7, "only the seven built-in component scopes");
+    assert_eq!(scopes.len(), 8, "only the eight built-in component scopes");
+
+    // Nora (ADR-0341) holds desktop observation, orchestration, settings, and
+    // PickConfirm, and explicitly excludes QuitSession, ControlHostPower,
+    // InjectInput, and policy/agent admin writes.
+    let nora = scopes
+        .get(tessera_protocol::LOCAL_NORA_SCOPE)
+        .expect("built-in nora scope");
+    assert!(
+        nora.ops
+            .as_deref()
+            .unwrap()
+            .contains(&tessera_protocol::ActorCapability::PickConfirm)
+    );
+    assert!(!nora.permits(&tessera_protocol::Command::Quit));
+    assert!(!nora.permits(&tessera_protocol::Command::System {
+        action: tessera_protocol::SystemAction::PowerOff,
+    }));
+    for capability in [
+        tessera_protocol::ActorCapability::InjectInput,
+        tessera_protocol::ActorCapability::QuitSession,
+        tessera_protocol::ActorCapability::ControlHostPower,
+        tessera_protocol::ActorCapability::WritePolicy,
+    ] {
+        assert!(!nora.ops.as_deref().unwrap().contains(&capability));
+    }
 
     // The shell (ADR-0297) holds exactly what its components emit: window,
     // workspace, launch, notification and system operations. It cannot inject
@@ -734,6 +759,21 @@ fn builtin_scope_executables_cover_every_builtin_scope() {
             .iter()
             .all(|path| path.file_name() == Some(std::ffi::OsStr::new("tessera-idle"))),
         "{idle:?}"
+    );
+    let nora = builtin_scope_executables(tessera_protocol::LOCAL_NORA_SCOPE).unwrap();
+    assert_eq!(
+        nora[..3],
+        [
+            std::path::PathBuf::from("/usr/bin/tessera-nora"),
+            std::path::PathBuf::from("/usr/libexec/tessera-nora"),
+            std::path::PathBuf::from("/usr/local/bin/tessera-nora"),
+        ]
+    );
+    assert!(
+        nora[3..]
+            .iter()
+            .all(|path| path.file_name() == Some(std::ffi::OsStr::new("tessera-nora"))),
+        "{nora:?}"
     );
     assert!(builtin_scope_executables("some-agent-scope").is_none());
 }

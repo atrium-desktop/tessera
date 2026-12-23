@@ -99,7 +99,7 @@ instance inside a live desktop session), these variables isolate volatile state:
 | `XDG_DATA_HOME` | `/tmp/tessera-dev` | Relocates the persistent principal and grant stores (`principals.json`, `grants.json`) so development runs do not mutate production agent credentials. |
 | `XDG_DATA_DIRS` | `$HOME/.local/share:...` | Preserves user asset discovery (`~/.local/share/tessera/avatars/avatar.vrm`, icons, and applications) when `XDG_DATA_HOME` is redirected. |
 | `XDG_CONFIG_HOME` | `/tmp/tessera-dev/config` | Isolates configuration changes from the host session's `config.toml`. |
-| `TESSERA_IPC_SOCKET` | `/tmp/tessera-dev/tessera.sock` | Overrides the session IPC socket path for the compositor and first-party IPC clients (`tessera` CLI, `tessera-settings`, `tessera-idle`, `tessera-mcp`; [ADR-0257](../adr/0257-explicit-ipc-socket-override-and-settings-preview-harness.md)). Must be an absolute path; empty or relative values fail closed. Explicit `--socket` flags take precedence. Never alters scope allowlists or lock-screen refusal. |
+| `TESSERA_IPC_SOCKET` | `/tmp/tessera-dev/tessera.sock` | Overrides the session IPC socket path for the compositor and first-party IPC clients (`tessera` CLI, `tessera-settings`, `tessera-idle`, `tessera-mcp`, `tessera-nora`; [ADR-0257](../adr/0257-explicit-ipc-socket-override-and-settings-preview-harness.md)). Must be an absolute path; empty or relative values fail closed. Explicit `--socket` flags take precedence. Never alters scope allowlists or lock-screen refusal. |
 
 ---
 
@@ -133,6 +133,7 @@ instance inside a live desktop session), these variables isolate volatile state:
 
 Tool-specific variables documented with their owning subsystem:
 
+- `TESSERA_NORA_ENDPOINT`, `TESSERA_NORA_MODEL`, `TESSERA_NORA_API_KEY` — optional OpenAI-compatible HTTP/1.1 tool-calling backend for `tessera-nora` ([ADR-0341](../adr/0341-nora-first-party-desktop-steward.md)); when unset, Nora uses its deterministic zero-network `LocalIntentProvider`.
 - `TESSERA_MCP_TRACE` — see the [tessera-mcp Bridge Reference](../reference/tessera-mcp.md).
 - `TESSERA_TARGET_DIR` — see [Overview Pacing](verification/overview-pacing.md).
 - `TESSERA_WAYLAND_ARCHIVES` — see [Testing Standards](standards/testing.md).

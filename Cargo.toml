@@ -13,6 +13,7 @@ default-members = [
     "crates/tessera-lock",
     "crates/tessera-idle",
     "crates/tessera-mcp",
+    "crates/tessera-nora",
     "crates/tessera-network",
     "crates/tessera-network-system",
     "crates/tessera-settings",
@@ -21,7 +22,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.0.132"
+version = "0.0.133"
 edition = "2024"
 # Workspace crates contain MIT-licensed source, including the bundled cursor
 # art under crates/tessera-assets/assets/cursors (original, generated in-tree).

@@ -355,10 +355,13 @@ The `tessera-mcp` integration closes the client-side Interaction Domain loop:
 an MCP-compatible agent discovers scoped tools through the bridge, while the
 bridge manages one recoverable Agent Interaction Domain across application
 launch, authority transfer, directed capture, bounded input, and revocation.
-Tessera ships the platform bridge and the authority backend. Agent runtimes
-and conversation interfaces live in the external product
+Alongside external MCP clients, Tessera ships **Nora** (`tessera-nora`) as a
+first-party, strictly out-of-process AI desktop steward over the Unified
+Desktop Entry and Context Contract
 ([ADR-0047](../adr/0047-neenee-agent-realm-platform-bridge.md),
 [ADR-0087](../adr/0087-aegis-mcp-standalone-platform-bridge-crate.md),
+[ADR-0340](../adr/0340-unified-desktop-entry-and-context-contract.md),
+[ADR-0341](../adr/0341-nora-first-party-desktop-steward.md), superseding
 [ADR-0113](../adr/0113-platform-ai-backend-and-agent-product-removal.md)).
 
 ## Sequencing Rationale

@@ -127,6 +127,39 @@ impl ActorScope {
         }
     }
 
+    /// Built-in scope for Nora (`tessera-nora`, ADR-0341): full desktop
+    /// observation, live device controls, persistent settings, window/workspace
+    /// orchestration, notifications, and `PickConfirm` for compositor-owned
+    /// confirmation of disruptive/sensitive entries. Explicitly excludes
+    /// `QuitSession`, `ControlHostPower`, `InjectInput`, and policy/agent admin
+    /// mutations.
+    pub fn nora() -> Self {
+        use ActorCapability as Cap;
+        let mut ops = Vec::from(Cap::ALL_OBSERVE);
+        ops.extend(Cap::ALL_LIVE_DEVICE_CONTROLS);
+        ops.extend(Cap::ALL_SETTINGS_WRITE);
+        ops.extend([
+            Cap::Focus,
+            Cap::Minimize,
+            Cap::Close,
+            Cap::SetWindowGeometry,
+            Cap::SetWindowMaximized,
+            Cap::SetWindowFullscreen,
+            Cap::SetWindowAlwaysOnTop,
+            Cap::SwitchWorkspace,
+            Cap::MoveToWorkspace,
+            Cap::Notify,
+            Cap::DismissNotification,
+            Cap::ToggleVista,
+            Cap::LaunchApp,
+            Cap::PickConfirm,
+        ]);
+        Self {
+            ops: Some(ops),
+            ..Self::default()
+        }
+    }
+
     pub fn owner_admin() -> Self {
         use ActorCapability as Cap;
         let mut ops = Vec::from(Cap::ALL_OBSERVE);

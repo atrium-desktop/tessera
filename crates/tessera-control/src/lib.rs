@@ -11,9 +11,9 @@ mod previous;
 mod sys_metrics;
 
 pub use cli::{
-    Cli, Command, ConfigCmd, DisplayCmd, InteractionDomainCmd, JournalCmd, NotificationCmd, OnOff,
-    ParseError, ParseErrorKind, PermissionsCmd, Region, RoleArg, Shell, SystemCmd, TopologyArg,
-    VirtualDisplayCmd, WindowCmd, WorkspaceCmd, WorkspaceTarget,
+    Cli, Command, ConfigCmd, DisplayCmd, EntryCmd, InteractionDomainCmd, JournalCmd,
+    NotificationCmd, OnOff, ParseError, ParseErrorKind, PermissionsCmd, Region, RoleArg, Shell,
+    SystemCmd, TopologyArg, VirtualDisplayCmd, WindowCmd, WorkspaceCmd, WorkspaceTarget,
 };
 pub use error::CliError;
 
@@ -106,6 +106,7 @@ fn dispatch_command(socket: &Path, cli: Cli) -> Result<String, CliError> {
             let items = IntentEngine {
                 apps: &apps,
                 windows: &windows,
+                entries: &[],
                 i18n: &i18n,
                 agent_available: true,
             }
@@ -127,6 +128,8 @@ fn dispatch_command(socket: &Path, cli: Cli) -> Result<String, CliError> {
                     .join("\n"))
             }
         }
+        Cmd::Entry { command } => dispatch_entry(socket, command, json),
+        Cmd::Nora { args } => dispatch_nora(socket, args, json),
         Cmd::Display { command } => dispatch_display(socket, command, json),
         Cmd::Window { command } => dispatch_window(socket, command, json),
         Cmd::Workspace { command } => dispatch_workspace(socket, command, json),
@@ -176,6 +179,99 @@ fn dispatch_command(socket: &Path, cli: Cli) -> Result<String, CliError> {
             Ok(receipt("quit requested", json))
         }
     }
+}
+
+fn dispatch_entry(socket: &Path, command: cli::EntryCmd, json: bool) -> Result<String, CliError> {
+    match command {
+        cli::EntryCmd::List => {
+            let mut client = owner_client(socket, control_caps()).map_err(connect_err)?;
+            let entries = client.list_entries().map_err(io_err)?;
+            if json {
+                serde_json::to_string_pretty(&entries).map_err(|e| CliError::Io(e.to_string()))
+            } else {
+                Ok(entries
+                    .iter()
+                    .map(|e| format!("{:<32} [{:?}/{:?}] {}", e.id, e.kind, e.risk, e.summary))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+        }
+        cli::EntryCmd::Context => {
+            let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
+            let context = client.get_desktop_context().map_err(io_err)?;
+            serde_json::to_string_pretty(&context).map_err(|e| CliError::Io(e.to_string()))
+        }
+        cli::EntryCmd::Call {
+            id,
+            params,
+            expected_revision,
+        } => {
+            let parsed_params: serde_json::Value = match params {
+                Some(raw) => serde_json::from_str(&raw)
+                    .map_err(|e| CliError::Io(format!("invalid JSON params: {e}")))?,
+                None => serde_json::json!({}),
+            };
+            let mut client = owner_client(socket, control_caps()).map_err(connect_err)?;
+            let (invoked_id, risk, result) = client
+                .invoke_entry(id, parsed_params, expected_revision)
+                .map_err(io_err)?;
+            if json {
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "id": invoked_id,
+                    "risk": risk,
+                    "result": result,
+                }))
+                .map_err(|e| CliError::Io(e.to_string()))
+            } else {
+                Ok(format!(
+                    "{invoked_id} ({risk:?}): {}",
+                    serde_json::to_string(&result).unwrap_or_default()
+                ))
+            }
+        }
+    }
+}
+
+fn dispatch_nora(socket: &Path, args: Vec<String>, json: bool) -> Result<String, CliError> {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|dir| dir.join("tessera-nora")))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| std::path::PathBuf::from("tessera-nora"));
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("--socket").arg(socket);
+    if json {
+        cmd.arg("--json");
+    }
+    let interactive = args.is_empty();
+    cmd.args(args);
+    if interactive {
+        let status = cmd.status().map_err(|e| {
+            CliError::Io(format!(
+                "failed to launch tessera-nora ({}): {e}",
+                exe.display()
+            ))
+        })?;
+        if !status.success() {
+            return Err(CliError::Io(format!("tessera-nora exited with {status}")));
+        }
+        return Ok(String::new());
+    }
+    let output = cmd.output().map_err(|e| {
+        CliError::Io(format!(
+            "failed to launch tessera-nora ({}): {e}",
+            exe.display()
+        ))
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let msg = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(CliError::Io(msg));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_string())
 }
 
 fn dispatch_config(command: ConfigCmd, json: bool) -> Result<String, CliError> {

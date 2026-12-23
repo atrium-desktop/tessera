@@ -10,6 +10,7 @@ superseded_by: null
 
 - Status: Accepted
 - Date: 2026-06-24
+- Amended by: [ADR-0341](0341-nora-first-party-desktop-steward.md) — *Nora — First-Party Out-of-Process AI Desktop Steward*: introduces Nora as a first-party out-of-process steward consuming the scoped IPC and Unified Entry contract
 
 ## Context
 

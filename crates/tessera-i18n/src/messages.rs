@@ -164,6 +164,9 @@ pub enum Message {
     Battery,
     OsdBatteryLow,
     OsdBatteryCritical,
+    OsdPowerCharging,
+    OsdPowerPluggedIn,
+    OsdPowerOnBattery,
     OsdVolumeLevel,
     OsdBrightnessLevel,
     OsdWirelessEnabled,
@@ -555,7 +558,7 @@ pub enum Message {
 
 impl Message {
     /// Every message, in catalog order.
-    pub const ALL: [Message; 525] = [
+    pub const ALL: [Message; 528] = [
         Message::Applications,
         Message::Untitled,
         Message::UntitledWindow,
@@ -694,6 +697,9 @@ impl Message {
         Message::Battery,
         Message::OsdBatteryLow,
         Message::OsdBatteryCritical,
+        Message::OsdPowerCharging,
+        Message::OsdPowerPluggedIn,
+        Message::OsdPowerOnBattery,
         Message::OsdVolumeLevel,
         Message::OsdBrightnessLevel,
         Message::OsdWirelessEnabled,
@@ -1225,6 +1231,9 @@ impl Message {
             Message::Battery => "battery",
             Message::OsdBatteryLow => "osd_battery_low",
             Message::OsdBatteryCritical => "osd_battery_critical",
+            Message::OsdPowerCharging => "osd_power_charging",
+            Message::OsdPowerPluggedIn => "osd_power_plugged_in",
+            Message::OsdPowerOnBattery => "osd_power_on_battery",
             Message::OsdVolumeLevel => "osd_volume_level",
             Message::OsdBrightnessLevel => "osd_brightness_level",
             Message::OsdWirelessEnabled => "osd_wireless_enabled",
@@ -1760,6 +1769,9 @@ pub(crate) fn english(message: Message) -> &'static str {
         Message::Battery => "Battery",
         Message::OsdBatteryLow => "Battery low · {percent}%",
         Message::OsdBatteryCritical => "Battery critically low · {percent}%",
+        Message::OsdPowerCharging => "Charging · {percent}%",
+        Message::OsdPowerPluggedIn => "Plugged in · {percent}%",
+        Message::OsdPowerOnBattery => "On battery · {percent}%",
         Message::OsdVolumeLevel => "Volume · {level}%",
         Message::OsdBrightnessLevel => "Brightness · {level}%",
         Message::OsdWirelessEnabled => "Wi-Fi on",
@@ -2294,6 +2306,9 @@ pub(crate) fn simplified_chinese(message: Message) -> &'static str {
         Message::Battery => "电池",
         Message::OsdBatteryLow => "电量偏低 · {percent}%",
         Message::OsdBatteryCritical => "电量极低 · {percent}%",
+        Message::OsdPowerCharging => "正在充电 · {percent}%",
+        Message::OsdPowerPluggedIn => "已接通电源 · {percent}%",
+        Message::OsdPowerOnBattery => "使用电池 · {percent}%",
         Message::OsdVolumeLevel => "音量 · {level}%",
         Message::OsdBrightnessLevel => "亮度 · {level}%",
         Message::OsdWirelessEnabled => "Wi-Fi 已开启",

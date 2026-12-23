@@ -612,6 +612,44 @@ impl TesseraPlatform {
                     "journal_cursor": snapshot.journal_cursor
                 })))
             }
+            ToolKind::DesktopContext => {
+                parse::<NoArgs>(arguments)?;
+                let context = run(&mut self.conn, self.config.io_timeout, |client| {
+                    client.get_desktop_context().map_err(PlatformError::from)
+                })?;
+                Ok(ToolCallResult::json(json!({ "context": context })))
+            }
+            ToolKind::DesktopEntryList => {
+                parse::<NoArgs>(arguments)?;
+                let entries = run(&mut self.conn, self.config.io_timeout, |client| {
+                    client.list_entries().map_err(PlatformError::from)
+                })?;
+                Ok(ToolCallResult::json(json!({ "entries": entries })))
+            }
+            ToolKind::DesktopEntryCall => {
+                #[derive(Deserialize)]
+                struct EntryCallArgs {
+                    id: String,
+                    #[serde(default = "default_empty_obj")]
+                    params: Value,
+                    #[serde(default)]
+                    expected_settings_revision: Option<u64>,
+                }
+                fn default_empty_obj() -> Value {
+                    json!({})
+                }
+                let args: EntryCallArgs = parse(arguments)?;
+                let (id, risk, result) = run(&mut self.conn, GRANT_TIMEOUT, |client| {
+                    client
+                        .invoke_entry(args.id, args.params, args.expected_settings_revision)
+                        .map_err(PlatformError::from)
+                })?;
+                Ok(ToolCallResult::json(json!({
+                    "id": id,
+                    "risk": risk,
+                    "result": result
+                })))
+            }
             ToolKind::DesktopJournal => {
                 let args: JournalArgs = parse(arguments)?;
                 let limit = args.limit.unwrap_or(MAX_JOURNAL_ENTRIES);

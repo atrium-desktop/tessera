@@ -339,8 +339,9 @@ pub(super) fn init_host_services(
     let pending_status = std::sync::Arc::new(std::sync::Mutex::new(None));
     let publish_status = std::sync::Arc::clone(&pending_status);
     let status_wake = capture_worker.wake_handle();
-    // A single outstanding request coalesces a burst of system actions.
-    let (status_refresh_tx, status_refresh_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    // Coalescing refresh handle shared with the status poller and the
+    // `power_supply` kernel uevent watcher.
+    let (status_refresh_tx, status_refresh_rx) = super::power_uevent::status_refresh_channel();
     let poller_host = host_system.clone();
     if let Err(error) = std::thread::Builder::new()
         .name("tessera-status".into())
@@ -378,13 +379,12 @@ pub(super) fn init_host_services(
             publish(probe.full(&*poller_host));
             let mut next_forked_deadline = std::time::Instant::now() + FORKED_STATUS_INTERVAL;
             loop {
-                let refresh = match status_refresh_rx.recv_timeout(SYSTEM_STATUS_INTERVAL) {
-                    Ok(()) => true,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                };
+                let kind = status_refresh_rx.wait_timeout(SYSTEM_STATUS_INTERVAL);
+                if kind == super::power_uevent::RefreshKind::Closed {
+                    return;
+                }
                 let now = std::time::Instant::now();
-                if refresh || now >= next_forked_deadline {
+                if kind == super::power_uevent::RefreshKind::Full || now >= next_forked_deadline {
                     publish(probe.full(&*poller_host));
                     next_forked_deadline = now + FORKED_STATUS_INTERVAL;
                 } else {
@@ -397,9 +397,14 @@ pub(super) fn init_host_services(
             "failed to spawn status poller thread: {error}; continuing without periodic status updates"
         );
     }
+    if !is_preview {
+        status_refresh_tx.spawn_power_supply_watcher();
+    }
     let quit_requested = false;
     let config_worker = ConfigWorker::spawn(config_source, capture_worker.wake_handle());
 
+    let initial_has_battery = system_status.battery.is_some();
+    let initial_on_battery = system_status.power.on_battery;
     Ok(ProbesBootstrap {
         probes: HostProbes {
             system_status,
@@ -409,6 +414,10 @@ pub(super) fn init_host_services(
             pending_status,
             status_refresh_tx,
             battery_latches: tessera_desktop::system::BatteryWarningLatches::default(),
+            power_source_tracker: super::battery::PowerSourceTracker::seed(
+                initial_has_battery,
+                initial_on_battery,
+            ),
             night_light: tessera_desktop::night_light::NightLight::default(),
             night_light_last_eval: std::time::Instant::now() - std::time::Duration::from_secs(2),
             input_status_last_probe: std::time::Instant::now() - std::time::Duration::from_secs(3),

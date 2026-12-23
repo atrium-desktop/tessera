@@ -1,10 +1,12 @@
 # IPC Reference
 
-The tessera IPC is protocol version 50, carried as length-framed JSON over the
+The tessera IPC is protocol version 51, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
-Profile selection and power settings mutations require version 50.
+Unified Desktop Entry discovery, context snapshots, and invocation
+(`ListEntries`, `GetDesktopContext`, `InvokeEntry`; [ADR-0340](../adr/0340-unified-desktop-entry-and-context-contract.md))
+require version 51. Profile selection and power settings mutations require version 50.
 The Settings snapshot now contains a profile collection. Upgrade Settings
 and the compositor together. Journals omit profile mutations for earlier peers.
 JSON messages are limited to 16 MiB. Large immutable capture and frame
@@ -22,8 +24,8 @@ The compositor binds one session socket and every first-party client finds it
 by the same rule
 ([ADR-0257](../adr/0257-explicit-ipc-socket-override-and-settings-preview-harness.md)):
 
-1. An explicit flag: `--socket PATH` for `tessera` and `tessera-settings`, or
-   `TESSERA_MCP_SOCKET` for `tessera-mcp`.
+1. An explicit flag: `--socket PATH` for `tessera`, `tessera-settings`, and
+   `tessera-nora`, or `TESSERA_MCP_SOCKET` for `tessera-mcp`.
 2. `TESSERA_IPC_SOCKET`, which must be an absolute path. The compositor
    refuses to start on an empty or relative value, and clients refuse to
    connect.

@@ -173,7 +173,11 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// Version 48 (ADR-0330) adds receiver-aware video settings.
 /// Version 49 adds in-place pacing of an owned capture stream.
 /// Version 50 replaces fixed power modes and flat idle settings with profiles.
-pub const PROTOCOL_VERSION: u32 = 50;
+/// Version 51 (ADR-0340) adds the Unified Desktop Entry and Context Contract
+/// (`Request::ListEntries`, `Request::GetDesktopContext`, `Request::InvokeEntry`
+/// and their matching replies).
+pub const PROTOCOL_VERSION: u32 = 51;
+pub const UNIFIED_ENTRY_VERSION: u32 = 51;
 pub const POWER_PROFILES_VERSION: u32 = 50;
 pub const CAST_VIDEO_SETTINGS_VERSION: u32 = 48;
 pub const WORKSPACE_STREAM_VERSION: u32 = 45;
@@ -230,6 +234,10 @@ pub const LOCAL_IDLE_SCOPE: &str = "tessera-idle";
 /// operations its components emit, plus revisioned settings transactions.
 /// Session commands are closed by name.
 pub const LOCAL_SHELL_SCOPE: &str = "tessera-shell";
+/// Built-in IPC scope for Nora, the first-party out-of-process AI desktop
+/// steward (ADR-0341). Bound to the `tessera-nora` executable by kernel peer
+/// identity (ADR-0128).
+pub const LOCAL_NORA_SCOPE: &str = "tessera-nora";
 
 /// The capability classes a client may hold (ADR-0027).
 ///
@@ -2260,6 +2268,26 @@ pub enum Request {
     /// changes without reconnecting), the lease, and the Actor session
     /// (version 28; the Observe primitive over connection state).
     GetConnectionState,
+    /// List canonical desktop entries available to this connection (version 51,
+    /// ADR-0340).
+    ListEntries,
+    /// Fetch the unified semantic desktop context in one round trip (version 51,
+    /// ADR-0340). Sections outside the caller's scope are omitted fail-closed.
+    GetDesktopContext,
+    /// Invoke one canonical desktop entry by id and JSON parameters (version 51,
+    /// ADR-0340). Enforces the exact same authority, scope, lease, and audit
+    /// checks as the underlying native IPC verb.
+    InvokeEntry {
+        id: String,
+        #[serde(default = "default_empty_object")]
+        params: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_settings_revision: Option<u64>,
+    },
+}
+
+fn default_empty_object() -> serde_json::Value {
+    serde_json::json!({})
 }
 
 /// A server → client message.
@@ -2510,6 +2538,20 @@ pub enum Response {
     Ok,
     /// Reply to [`Request::Subscribe`]: events will now be pushed.
     Subscribed,
+    /// Reply to [`Request::ListEntries`] (version 51, ADR-0340).
+    Entries {
+        entries: Vec<crate::entry::EntryDescriptor>,
+    },
+    /// Reply to [`Request::GetDesktopContext`] (version 51, ADR-0340).
+    DesktopContext {
+        context: crate::entry::DesktopContextSnapshot,
+    },
+    /// Reply to [`Request::InvokeEntry`] (version 51, ADR-0340).
+    EntryResult {
+        id: String,
+        risk: crate::entry::EntryRisk,
+        result: serde_json::Value,
+    },
     /// An error servicing a request. The connection stays open unless the
     /// error is a protocol violation (wrong version, missing handshake).
     Error {
@@ -2538,6 +2580,9 @@ impl std::fmt::Debug for Response {
             Self::Settings { .. } => "Settings",
             Self::SystemStatus { .. } => "SystemStatus",
             Self::FrameStats { .. } => "FrameStats",
+            Self::Entries { .. } => "Entries",
+            Self::DesktopContext { .. } => "DesktopContext",
+            Self::EntryResult { .. } => "EntryResult",
             Self::FlightRecorderLease { .. } => "FlightRecorderLease",
             Self::FlightRecorderData { .. } => "FlightRecorderData",
             Self::SettingsApplied { .. } => "SettingsApplied",

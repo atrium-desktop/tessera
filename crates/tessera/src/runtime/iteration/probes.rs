@@ -113,6 +113,7 @@ impl CompositorRuntime<'_> {
                             },
                         ));
                 }
+                self.poll_power_source_change();
             }
             // Evaluate unchanged samples too: a warning
             // skipped behind a lock or another modal retries on the next tick.

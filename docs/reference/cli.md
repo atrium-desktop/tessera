@@ -21,6 +21,16 @@ for per-domain usage.
 | `tessera calc <expression>` | Evaluate a calculator expression locally without contacting the compositor. |
 | `tessera query <query>` | Search applications and intent providers locally without contacting the compositor. |
 
+## Unified Entry and Nora Commands
+
+| Command | Result |
+|---------|--------|
+| `tessera entry` | List canonical unified desktop entries available to the connection ([ADR-0340](../adr/0340-unified-desktop-entry-and-context-contract.md)). |
+| `tessera entry list` | List available unified desktop entries explicitly, including kind, risk tier, and summary. |
+| `tessera entry context` | Read the single-round-trip `DesktopContextSnapshot` JSON for the live session. |
+| `tessera entry call <id> [json] [--revision <rev>]` | Invoke one canonical desktop entry by dot-namespaced id and optional JSON parameter object. |
+| `tessera nora [prompt...]` | Delegate to `tessera-nora`, the first-party out-of-process AI desktop steward ([ADR-0341](../adr/0341-nora-first-party-desktop-steward.md)). With no arguments, opens an interactive REPL; also supports `--context`, `--entries`, `--yes`, and `--json`. |
+
 ## Configuration Commands
 
 | Command | Result |

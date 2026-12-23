@@ -23,6 +23,7 @@ PACKAGES = {
     "tessera-network-system": "tessera-networkd",
     "tessera-bluetooth-system": "tessera-bluetoothd",
     "tessera-mcp": "tessera-mcp",
+    "tessera-nora": "tessera-nora",
 }
 BINARIES = tuple(PACKAGES.values())
 OPTICS_CLIENTS = {"tessera", "tessera-shell", "tessera-lock", "tessera-settings"}

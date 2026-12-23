@@ -1777,6 +1777,98 @@ impl Client {
         }
     }
 
+    /// Discover canonical desktop entries available to this connection
+    /// (protocol v51, ADR-0340).
+    pub fn list_entries(&mut self) -> io::Result<Vec<tessera_protocol::EntryDescriptor>> {
+        if self.protocol_version < tessera_protocol::UNIFIED_ENTRY_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "ListEntries requires protocol v{}",
+                    tessera_protocol::UNIFIED_ENTRY_VERSION
+                ),
+            ));
+        }
+        write_msg(&mut self.stream, &Request::ListEntries)?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::Entries { entries } => Ok(entries),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected Entries, got {other:?}"),
+            )),
+        }
+    }
+
+    /// Fetch the unified semantic desktop context in one round trip
+    /// (protocol v51, ADR-0340).
+    pub fn get_desktop_context(&mut self) -> io::Result<tessera_protocol::DesktopContextSnapshot> {
+        if self.protocol_version < tessera_protocol::UNIFIED_ENTRY_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "GetDesktopContext requires protocol v{}",
+                    tessera_protocol::UNIFIED_ENTRY_VERSION
+                ),
+            ));
+        }
+        write_msg(&mut self.stream, &Request::GetDesktopContext)?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::DesktopContext { context } => Ok(context),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected DesktopContext, got {other:?}"),
+            )),
+        }
+    }
+
+    /// Invoke one canonical desktop entry by id and JSON parameters
+    /// (protocol v51, ADR-0340).
+    pub fn invoke_entry(
+        &mut self,
+        id: impl Into<String>,
+        params: serde_json::Value,
+        expected_settings_revision: Option<u64>,
+    ) -> io::Result<(String, tessera_protocol::EntryRisk, serde_json::Value)> {
+        if self.protocol_version < tessera_protocol::UNIFIED_ENTRY_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "InvokeEntry requires protocol v{}",
+                    tessera_protocol::UNIFIED_ENTRY_VERSION
+                ),
+            ));
+        }
+        write_msg(
+            &mut self.stream,
+            &Request::InvokeEntry {
+                id: id.into(),
+                params,
+                expected_settings_revision,
+            },
+        )?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::EntryResult { id, risk, result } => Ok((id, risk, result)),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected EntryResult, got {other:?}"),
+            )),
+        }
+    }
+
+    /// Invoke a strongly typed [`tessera_protocol::EntryCall`] through the
+    /// unified entry surface (protocol v51, ADR-0340).
+    pub fn invoke_entry_call(
+        &mut self,
+        call: &tessera_protocol::EntryCall,
+        expected_settings_revision: Option<u64>,
+    ) -> io::Result<(String, tessera_protocol::EntryRisk, serde_json::Value)> {
+        let (id, params) = call.to_wire();
+        self.invoke_entry(id, params, expected_settings_revision)
+    }
+
     /// Opt into server-pushed events on this connection. After this returns,
     /// [`Client::next_event`] blocks until the next event arrives.
     pub fn subscribe(&mut self) -> io::Result<()> {

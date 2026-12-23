@@ -452,7 +452,7 @@ impl CompositorRuntime<'_> {
                                 shell_client::close_sheets(self.server);
                             }
                             swipe.control_center_fired = true;
-                            let _ = self.probes.status_refresh_tx.try_send(());
+                            self.probes.status_refresh_tx.request_full();
                         }
                     }
                     GestureAction::Vista => {
@@ -536,7 +536,7 @@ impl CompositorRuntime<'_> {
                 // counterpart was already current. The panel may be opening,
                 // and that is the one moment the user is looking at that list
                 // (ADR-0215).
-                let _ = self.probes.status_refresh_tx.try_send(());
+                self.probes.status_refresh_tx.request_full();
             }
             Action::CloseFocused => {
                 if let Some(id) = self.server.focused_toplevel_id() {
@@ -665,7 +665,7 @@ impl CompositorRuntime<'_> {
                         surface: tessera_wayland::ShellSurface::Skylight,
                         mode: tessera_wayland::ShellPresentMode::Toggle,
                     });
-                let _ = self.probes.status_refresh_tx.try_send(());
+                self.probes.status_refresh_tx.request_full();
             }
             Action::Lock => self.idle_process.lock_now(),
             Action::Quit => {

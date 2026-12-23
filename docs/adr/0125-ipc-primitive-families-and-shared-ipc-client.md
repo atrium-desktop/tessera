@@ -10,6 +10,7 @@ superseded_by: null
 
 - Status: Accepted
 - Date: 2026-08-16
+- Amended by: [ADR-0340](0340-unified-desktop-entry-and-context-contract.md) — *Unified Desktop Entry and Context Contract*: adds `ListEntries`, `GetDesktopContext`, and `InvokeEntry` as the canonical self-describing desktop entry surface on `tessera-ipc::Client`
 
 ## Context
 

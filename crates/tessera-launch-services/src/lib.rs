@@ -21,5 +21,6 @@ pub use launcher::{
     ManagedLaunch, launch, launch_managed, prepare_interaction_domain_host,
 };
 pub use search::{
-    IntentAction, IntentEngine, IntentItem, IntentKind, QueryMode, SystemCmd, eval_math,
+    DesktopEntrySpec, IntentAction, IntentEngine, IntentItem, IntentKind, QueryMode, SystemCmd,
+    eval_math,
 };

@@ -3126,3 +3126,128 @@ fn output_delivery_refuses_a_previous_desktop_activation_or_changed_ceiling() {
     handler.scope.ask_ops = None;
     assert!(!binding.output_authorized(&handler, Some(2)));
 }
+
+#[test]
+fn test_inv_entry_enforces_authority_fail_closed() {
+    let (mut client, mut server_end) = UnixStream::pair().unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    let subs = Mutex::new(HashMap::new());
+    let journal_subs = Mutex::new(HashMap::new());
+    let streams = Mutex::new(HashMap::new());
+    let next_sub = AtomicU64::new(1);
+    let next_lease = AtomicU64::new(1);
+    let shutdown = Arc::new(UnixStream::pair().unwrap().0);
+    let wake = RequestWake::default();
+
+    // Query-only connection: must discover only query entries, fail closed on
+    // mutating InvokeEntry, and return DesktopContext only for permitted classes.
+    let handler = ComputerUseTestHandler {
+        act_calls: AtomicU64::new(0),
+        scope: Scope {
+            ops: Some(vec![ActorCapability::ObserveWorkspaces]),
+            ..Scope::default()
+        },
+    };
+
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            drive_read_loop(
+                &mut server_end,
+                &tx,
+                &handler,
+                &subs,
+                &journal_subs,
+                &streams,
+                &next_sub,
+                &next_lease,
+                &shutdown,
+                &wake,
+                99,
+                std::process::id(),
+            )
+        });
+
+        write_msg(
+            &mut client,
+            &Request::Hello {
+                version: PROTOCOL_VERSION,
+                caps: ConnectionCapabilities {
+                    query: true,
+                    control: false,
+                    input: false,
+                    session: false,
+                    interaction_domain: false,
+                },
+                scope: Some("cu-test".into()),
+                lease: None,
+                agent: None,
+                delegated_subject: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(recv_response(&rx), Response::Hello { .. }));
+
+        // ListEntries must only expose entries permitted by BOTH connection
+        // capabilities AND the live ActorScope (fail-closed, ADR-0340).
+        write_msg(&mut client, &Request::ListEntries).unwrap();
+        match recv_response(&rx) {
+            Response::Entries { entries } => {
+                let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+                assert_eq!(
+                    ids,
+                    vec!["desktop.context", "workspace.list"],
+                    "ObserveWorkspaces-only scope must only discover desktop.context and workspace.list"
+                );
+            }
+            other => panic!("expected Entries, got {other:?}"),
+        }
+
+        // GetDesktopContext must populate only workspaces (the one granted observation)
+        // and omit outputs, windows, settings, system, notifications, interaction_domains.
+        write_msg(&mut client, &Request::GetDesktopContext).unwrap();
+        match recv_response(&rx) {
+            Response::DesktopContext { context } => {
+                assert!(context.workspaces.is_some());
+                assert!(context.outputs.is_none());
+                assert!(context.windows.is_none());
+                assert!(context.settings.is_none());
+                assert!(context.system.is_none());
+                assert!(context.notifications.is_none());
+                assert!(context.interaction_domains.is_none());
+            }
+            other => panic!("expected DesktopContext, got {other:?}"),
+        }
+
+        // InvokeEntry on a mutating action must fail closed without control cap.
+        write_msg(
+            &mut client,
+            &Request::InvokeEntry {
+                id: "audio.toggle_mute".into(),
+                params: serde_json::json!({}),
+                expected_settings_revision: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(recv_response(&rx), Response::Error { .. }));
+
+        // InvokeEntry on an authorized query succeeds with ReadOnly risk.
+        write_msg(
+            &mut client,
+            &Request::InvokeEntry {
+                id: "workspace.list".into(),
+                params: serde_json::json!({}),
+                expected_settings_revision: None,
+            },
+        )
+        .unwrap();
+        match recv_response(&rx) {
+            Response::EntryResult { id, risk, .. } => {
+                assert_eq!(id, "workspace.list");
+                assert_eq!(risk, tessera_protocol::EntryRisk::ReadOnly);
+            }
+            other => panic!("expected EntryResult, got {other:?}"),
+        }
+
+        drop(client);
+    });
+}

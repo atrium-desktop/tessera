@@ -368,6 +368,12 @@ impl MomentBody {
                     OsdKind::Volume if params.level == Some(0) => Glyph::VolumeX,
                     OsdKind::Volume => Glyph::Volume2,
                     OsdKind::Brightness => Glyph::Sun,
+                    OsdKind::PowerConnected => {
+                        return Mark(Glyph::BatteryCharging, Tone::Success);
+                    }
+                    OsdKind::PowerDisconnected => {
+                        return Mark(Glyph::Battery, Tone::Normal);
+                    }
                 };
                 Mark(glyph, tone)
             }
@@ -397,6 +403,20 @@ impl MomentBody {
         match self {
             MomentBody::Reading(params) if params.kind.is_level() => params.level,
             _ => None,
+        }
+    }
+
+    /// Fill color for a level bar, matching the moment's semantic tone.
+    pub(super) fn bar_fill(&self, design: &Design) -> Color {
+        match self {
+            MomentBody::Reading(params) if params.critical => design.colors.critical,
+            MomentBody::Reading(params) if params.kind == OsdKind::Battery => {
+                Tone::Warning.color(design)
+            }
+            MomentBody::Reading(params) if params.kind == OsdKind::PowerConnected => {
+                Tone::Success.color(design)
+            }
+            _ => design.colors.slider_fill,
         }
     }
 }
@@ -931,6 +951,32 @@ mod tests {
             battery.mark(&status),
             Mark(Glyph::AlertTriangle, Tone::Critical)
         );
+
+        let plugged = MomentBody::Reading(OsdParams {
+            kind: OsdKind::PowerConnected,
+            title: "Charging · 64%".into(),
+            detail: None,
+            level: Some(64),
+            critical: false,
+        });
+        let unplugged = MomentBody::Reading(OsdParams {
+            kind: OsdKind::PowerDisconnected,
+            title: "On battery · 64%".into(),
+            detail: None,
+            level: Some(64),
+            critical: false,
+        });
+        assert_eq!(plugged.level(), Some(64));
+        assert_eq!(unplugged.level(), Some(64));
+        // Power moments are self-contained and never depend on SystemStatus timing.
+        assert_eq!(
+            plugged.mark(&status),
+            Mark(Glyph::BatteryCharging, Tone::Success)
+        );
+        assert_eq!(unplugged.mark(&status), Mark(Glyph::Battery, Tone::Normal));
+        let design = Design::dark();
+        assert_eq!(plugged.bar_fill(&design), Tone::Success.color(&design));
+        assert_eq!(unplugged.bar_fill(&design), design.colors.slider_fill);
 
         // A radio's glyph follows its live state.
         let off = SystemStatus {

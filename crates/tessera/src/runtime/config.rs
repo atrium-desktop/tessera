@@ -570,6 +570,13 @@ pub(super) fn builtin_ipc_scopes() -> std::collections::HashMap<String, tessera_
             tessera_protocol::LOCAL_SHELL_SCOPE.to_string(),
             tessera_protocol::Scope::shell(),
         ),
+        // Nora, the first-party AI desktop steward (ADR-0341): full semantic
+        // desktop observation/orchestration + `PickConfirm`; excludes
+        // `QuitSession`, `ControlHostPower`, `InjectInput`, and admin writes.
+        (
+            tessera_protocol::LOCAL_NORA_SCOPE.to_string(),
+            tessera_protocol::Scope::nora(),
+        ),
         // The portal backend: explicit fail-closed ops; `PersistVirtualOutput`
         // is intentionally omitted so portal virtual outputs are always ephemeral.
         (
@@ -647,6 +654,16 @@ pub(super) fn builtin_scope_executables(name: &str) -> Option<Vec<std::path::Pat
             // directory after the trusted-sibling checks; that exact binary
             // may claim the scope.
             if let Ok(sibling) = super::session::trusted_sibling_program("tessera-shell") {
+                paths.push(std::path::PathBuf::from(sibling));
+            }
+            paths
+        }
+        tessera_protocol::LOCAL_NORA_SCOPE => {
+            let mut paths: Vec<std::path::PathBuf> = ["/usr/bin", "/usr/libexec", "/usr/local/bin"]
+                .into_iter()
+                .map(|dir| executable(dir, "tessera-nora"))
+                .collect();
+            if let Ok(sibling) = super::session::trusted_sibling_program("tessera-nora") {
                 paths.push(std::path::PathBuf::from(sibling));
             }
             paths

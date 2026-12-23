@@ -393,6 +393,10 @@ pub enum OsdKind {
     Volume,
     /// Output brightness moved.
     Brightness,
+    /// External power was connected.
+    PowerConnected,
+    /// External power was disconnected (running on battery).
+    PowerDisconnected,
 }
 
 impl OsdKind {
@@ -401,7 +405,11 @@ impl OsdKind {
     pub fn is_level(self) -> bool {
         matches!(
             self,
-            OsdKind::Battery | OsdKind::Volume | OsdKind::Brightness
+            OsdKind::Battery
+                | OsdKind::Volume
+                | OsdKind::Brightness
+                | OsdKind::PowerConnected
+                | OsdKind::PowerDisconnected
         )
     }
 }
@@ -566,6 +574,8 @@ pub struct ChromeEvents {
     pub toggle_vista: bool,
     /// Text to copy to the system clipboard (e.g. Pivot calculation result).
     pub clipboard_copy: Option<String>,
+    /// Unified Desktop Entry invocations emitted by Pivot (`(entry_id, params_json)`, ADR-0340).
+    pub entry_invocations: Vec<(String, String)>,
     /// Notification ids the user dismissed this frame (one card, or every
     /// card through "Clear all"), in order. Drained through the same
     /// command/journal path as an IPC dismissal.
@@ -743,6 +753,8 @@ pub enum ChromeUpdate<'a> {
     InteractionDomains(&'a InteractionDomainSnapshot),
     AgentActivity(&'a AgentActivity),
     AppCatalog(&'a AppCatalog),
+    /// Scope-filtered Unified Desktop Entries available to Pivot (ADR-0340).
+    DesktopEntries(&'a [tessera_launch_services::DesktopEntrySpec]),
     Windows {
         windows: &'a [Window],
         /// Whether the new snapshot can change anything a chrome surface

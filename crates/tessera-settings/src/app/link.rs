@@ -244,15 +244,27 @@ fn serve(
             Some(Request::Apply {
                 expected_revision,
                 action,
-            }) => match client.apply_settings(expected_revision, action) {
-                Ok(_receipt) => refresh(client, events),
-                Err(error) if is_transport_failure(&error) => Err(error),
-                Err(refusal) => {
-                    let _ = events.send(LinkEvent::Rejected(refusal.to_string()));
-                    // The refused draft must give way to the authoritative state.
-                    refresh(client, events)
+            }) => {
+                let res = if client.protocol_version() >= tessera_protocol::UNIFIED_ENTRY_VERSION {
+                    let call = tessera_protocol::EntryCall::Settings(action);
+                    client
+                        .invoke_entry_call(&call, expected_revision)
+                        .map(|_| ())
+                } else {
+                    client
+                        .apply_settings(expected_revision, action)
+                        .map(|_receipt| ())
+                };
+                match res {
+                    Ok(()) => refresh(client, events),
+                    Err(error) if is_transport_failure(&error) => Err(error),
+                    Err(refusal) => {
+                        let _ = events.send(LinkEvent::Rejected(refusal.to_string()));
+                        // The refused draft must give way to the authoritative state.
+                        refresh(client, events)
+                    }
                 }
-            },
+            }
         };
         if let Err(error) = outcome {
             return Served::Disconnected(error);
@@ -281,10 +293,16 @@ fn focus_self(client: &mut Client) -> io::Result<()> {
             "the Settings window is not in the compositor's window list",
         ));
     };
-    client.command(tessera_protocol::Command::Focus {
+    let cmd = tessera_protocol::Command::Focus {
         id: window.id,
         reveal: true,
-    })
+    };
+    if client.protocol_version() >= tessera_protocol::UNIFIED_ENTRY_VERSION {
+        let call = tessera_protocol::EntryCall::Command(cmd);
+        client.invoke_entry_call(&call, None).map(|_| ())
+    } else {
+        client.command(cmd)
+    }
 }
 
 /// When to renew the session lease: halfway through its lifetime.

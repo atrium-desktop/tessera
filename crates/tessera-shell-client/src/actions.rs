@@ -8,13 +8,13 @@ use tessera_protocol::Command;
 use tessera_shell::Shell;
 use tessera_shell::component::WindowAction;
 
-use crate::link::Action;
+use crate::link::EntryDispatch;
 use crate::protocol::tessera_shell_panel_v1::{Builtin, SessionAction};
 
 /// Where one drained intent goes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
-    Link(Action),
+    Entry(EntryDispatch),
     Copy(String),
     Session(SessionAction),
     /// A compositor-owned application to present.
@@ -27,7 +27,8 @@ pub enum Intent {
 /// stable order.
 pub fn drain(shell: &mut Shell) -> Vec<Intent> {
     let mut intents = Vec::new();
-    let mut command = |command: Command| intents.push(Intent::Link(Action::Command(command)));
+    let mut command =
+        |command: Command| intents.push(Intent::Entry(EntryDispatch::command(command)));
 
     if let Some(id) = shell.take_clicked_window() {
         command(Command::Focus { id, reveal: true });
@@ -62,10 +63,22 @@ pub fn drain(shell: &mut Shell) -> Vec<Intent> {
         command(Command::DismissNotification { id: *id });
     }
     for (expected_revision, action) in shell.take_settings_actions() {
-        intents.push(Intent::Link(Action::Settings {
+        intents.push(Intent::Entry(EntryDispatch::settings(
             expected_revision,
             action,
-        }));
+        )));
+    }
+    for (id, params_json) in shell.take_entry_invocations() {
+        match serde_json::from_str::<serde_json::Value>(&params_json)
+            .map_err(|e| e.to_string())
+            .and_then(|params| tessera_protocol::decode_entry(&id, params))
+        {
+            Ok(call) => intents.push(Intent::Entry(EntryDispatch {
+                call,
+                expected_revision: None,
+            })),
+            Err(err) => log::warn!("shell: ignoring invalid Pivot entry '{id}': {err}"),
+        }
     }
     intents.extend(dismissed.into_iter().map(Intent::DismissLocally));
     if shell.take_lock() {
@@ -144,5 +157,17 @@ mod tests {
     fn an_idle_shell_emits_nothing() {
         let mut shell = Shell::headless().unwrap();
         assert!(drain(&mut shell).is_empty());
+    }
+
+    #[test]
+    fn pivot_desktop_entry_invocations_decode_to_unified_entry_dispatch() {
+        let call =
+            tessera_protocol::decode_entry("dnd.set", serde_json::json!({ "enabled": true }))
+                .unwrap();
+        let dispatch = EntryDispatch {
+            call,
+            expected_revision: None,
+        };
+        assert_eq!(dispatch.call.id(), "dnd.set");
     }
 }

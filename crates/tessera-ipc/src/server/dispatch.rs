@@ -3,6 +3,7 @@ use super::*;
 mod authority;
 mod capture_stream;
 mod commands;
+mod entry;
 mod handshake;
 mod interaction;
 mod queries;
@@ -401,6 +402,19 @@ fn dispatch_request<H: Handler>(
             body,
             accept_label,
             remember_label,
+        )),
+        Request::ListEntries => DispatchFlow::Respond(entry::list_entries(ctx, state)),
+        Request::GetDesktopContext => DispatchFlow::Respond(entry::get_desktop_context(ctx)),
+        Request::InvokeEntry {
+            id,
+            params,
+            expected_settings_revision,
+        } => DispatchFlow::Respond(entry::invoke_entry(
+            ctx,
+            state,
+            id,
+            params,
+            expected_settings_revision,
         )),
     }
 }

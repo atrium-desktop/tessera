@@ -88,6 +88,9 @@ const INTERPOLATIONS: &[(&str, &str, &[&str])] = &[
     ("brightness_level", "osd_brightness_level", &["level"]),
     ("osd_battery_low", "osd_battery_low", &["percent"]),
     ("osd_battery_low", "osd_battery_critical", &["percent"]),
+    ("osd_power_source", "osd_power_charging", &["percent"]),
+    ("osd_power_source", "osd_power_plugged_in", &["percent"]),
+    ("osd_power_source", "osd_power_on_battery", &["percent"]),
     ("audio_output", "osd_audio_output", &["name"]),
     (
         "skylight_workspace_position",

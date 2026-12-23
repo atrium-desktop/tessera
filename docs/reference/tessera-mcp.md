@@ -277,6 +277,9 @@ transfer, observe, capture, act, lookup and wait.
 | `desktop_capture` | Active handoff | Return the focused output PNG. |
 | `desktop_act` | Active handoff | Dispatch one observation-bound batch to one visible window. |
 | `desktop_snapshot` | `query` / `ObserveWindows`, `ObserveWorkspaces`, `ObserveOutputs`, `ObserveInteractionDomains` | Actor-scoped windows, workspaces, outputs, Interaction Domains, the journal cursor, and the granted ceiling, read in a single round trip (protocol 28). |
+| `desktop_context` | `query` / permitted `Observe*` capabilities | Single-round-trip unified semantic desktop context snapshot (`DesktopContextSnapshot`, protocol 51, [ADR-0340](../adr/0340-unified-desktop-entry-and-context-contract.md)). |
+| `desktop_entry_list` | `query` | List scope-filtered canonical desktop entries with parameter schemas and risk tiers (protocol 51). |
+| `desktop_entry_call` ▲ | Entry's required capability / operation | Invoke any canonical desktop entry by id and JSON parameters through the unified authority-checked entry dispatcher (protocol 51). |
 | `desktop_journal` | `query` / `ObserveJournal` | Up to 200 principal- and resource-filtered mutations and a pagination cursor. |
 | `apps_list` | `query` | Filtered XDG applications with trusted `desktop_id` values. |
 | `launch_app` ▲ | `control` / `LaunchApp` | Launch a catalogued application on the desktop. `workspace_id` places its first window on an existing workspace, `new_workspace` (with optional `workspace_label`) on a fresh one; placement never switches the user's view. |

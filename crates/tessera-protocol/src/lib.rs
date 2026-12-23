@@ -1,7 +1,14 @@
 //! Versioned Tessera wire schema and audit vocabulary. No sockets or persistence.
 #![forbid(unsafe_code)]
+pub mod entry;
 pub mod journal;
 pub mod schema;
+
+pub use entry::{
+    DesktopContextSnapshot, EntryCall, EntryDescriptor, EntryKind, EntryQuery, EntryRisk,
+    catalog as entry_catalog, decode_entry, descriptor as entry_descriptor,
+    required_actor_capability as entry_required_actor_capability,
+};
 pub use tessera_authority::authority::{
     Action, ActorPrincipal, ActorResource, ActorSessionId, ActorSessionPolicy,
     ActorSessionSnapshot, ActorSessionState, AppIdentity, AuthorizationContext, ComponentId,
@@ -28,15 +35,15 @@ pub use schema::{
     FramePathCounts, FrameStageStats, FrameStatsSnapshot, InteractionDomainAction,
     InteractionDomainActionResult, InteractionDomainCapture, InteractionDomainObservation,
     JournalCursor, LOCAL_AGENT_ADMIN_SCOPE, LOCAL_IDLE_SCOPE, LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE,
-    LOCAL_OWNER_ADMIN_SCOPE, LOCAL_PORTAL_SCOPE, LOCAL_SETTINGS_SCOPE, LOCAL_SHELL_SCOPE,
-    LeaseGrant, LeaseRequest, MAX_TRANSACT_OPS, ObservationSnapshot, ObservationToken,
-    ObserveSnapshot, ObservedSurfaceRecord, ObservedWindow, OutputFlipSample, OutputInfo,
-    OutputKind, OutputRole, OutputScanoutStatus, OutputVrrStatus, PROTOCOL_VERSION, PickKind,
-    PickResult, PlaneRejectionStats, Request, ResolvedActorAction, Response,
+    LOCAL_NORA_SCOPE, LOCAL_OWNER_ADMIN_SCOPE, LOCAL_PORTAL_SCOPE, LOCAL_SETTINGS_SCOPE,
+    LOCAL_SHELL_SCOPE, LeaseGrant, LeaseRequest, MAX_TRANSACT_OPS, ObservationSnapshot,
+    ObservationToken, ObserveSnapshot, ObservedSurfaceRecord, ObservedWindow, OutputFlipSample,
+    OutputInfo, OutputKind, OutputRole, OutputScanoutStatus, OutputVrrStatus, PROTOCOL_VERSION,
+    PickKind, PickResult, PlaneRejectionStats, Request, ResolvedActorAction, Response,
     SOUND_SETTINGS_VERSION, Scope, SecretPromptResult, SettingsAction, SettingsReceipt,
     SettingsSnapshot, SlowFrameEntry, StreamCursorMode, StreamPixelFormat, StreamTarget,
     SystemAction, SystemStatus, TransactOp, TransactOpResult, TransactPrecondition,
-    TransactReceipt, TransactResult, VirtualOutputSpec, WORKSPACE_AUTHORITY_VERSION,
-    WORKSPACE_INPUT_MIN_PROTOCOL_VERSION, WindowCapture, check_settings_version,
-    settings_action_capability, system_action_capability,
+    TransactReceipt, TransactResult, UNIFIED_ENTRY_VERSION, VirtualOutputSpec,
+    WORKSPACE_AUTHORITY_VERSION, WORKSPACE_INPUT_MIN_PROTOCOL_VERSION, WindowCapture,
+    check_settings_version, settings_action_capability, system_action_capability,
 };

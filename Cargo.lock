@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "tessera"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "flate2",
  "libc",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-assets"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "flate2",
  "pkg-config",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-audio"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "crossbeam-queue",
  "log",
@@ -1160,7 +1160,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-audit"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "serde",
  "tessera-protocol",
@@ -1168,7 +1168,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-authority"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "serde",
  "serde_json",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-avatar"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-bluetooth"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "serde",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-bluetooth-system"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1219,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-cast"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-cast-capture"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "cc",
  "pkg-config",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-composite"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1256,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-config"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "serde",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-control"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "rustix",
  "serde",
@@ -1291,14 +1291,14 @@ dependencies = [
 
 [[package]]
 name = "tessera-dbus"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "tessera-design"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "optics-ui",
  "tessera-desktop",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-desktop"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "serde",
  "serde_json",
@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-env"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1325,11 +1325,11 @@ dependencies = [
 
 [[package]]
 name = "tessera-i18n"
-version = "0.0.132"
+version = "0.0.133"
 
 [[package]]
 name = "tessera-idle"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1345,14 +1345,14 @@ dependencies = [
 
 [[package]]
 name = "tessera-image"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "pkg-config",
 ]
 
 [[package]]
 name = "tessera-ipc"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "serde",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-launch-services"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-lock"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "ash",
  "libc",
@@ -1402,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-material"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "cc",
  "optics-build",
@@ -1413,7 +1413,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-mcp"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "serde",
  "serde_json",
@@ -1428,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-network"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "serde",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-network-system"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1451,8 +1451,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tessera-nora"
+version = "0.0.133"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "tessera-desktop",
+ "tessera-env",
+ "tessera-ipc",
+ "tessera-protocol",
+]
+
+[[package]]
 name = "tessera-platform"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "ash",
  "drm",
@@ -1471,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-primitives"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "proptest",
  "serde",
@@ -1479,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-protocol"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "proptest",
  "serde",
@@ -1494,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-scene"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "cc",
  "optics-build",
@@ -1505,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-settings"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "ash",
  "libc",
@@ -1533,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-shell"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "base64",
  "flate2",
@@ -1557,7 +1570,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-shell-client"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "ash",
  "libc",
@@ -1585,21 +1598,21 @@ dependencies = [
 
 [[package]]
 name = "tessera-telemetry"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tessera-test-support"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "tessera-tests"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "optics-ui",
@@ -1629,7 +1642,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-theme"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "palette",
  "serde",
@@ -1638,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-wallpaper"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1651,7 +1664,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-wayland"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "log",
@@ -1673,14 +1686,14 @@ dependencies = [
 
 [[package]]
 name = "tessera-wayland-protocols"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "tessera-wl-client"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "libc",
  "wayland-client",
@@ -1973,7 +1986,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xtask"
-version = "0.0.132"
+version = "0.0.133"
 dependencies = [
  "serde",
  "serde_json",

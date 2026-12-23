@@ -130,7 +130,7 @@ and the system-granted `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` / `LimitRTTI
 
 The script builds `tessera` together with its default supervised siblings
 (`tessera-shell`, `tessera-idle`, `tessera-lock`, `tessera-settings`,
-`tessera-networkd`, `tessera-bluetoothd`, `tessera-mcp`) in one profile, writes
+`tessera-networkd`, `tessera-bluetoothd`, `tessera-mcp`, `tessera-nora`) in one profile, writes
 `~/.config/systemd/user/tessera.service.d/99-tessera-dev.conf` with an empty
 leading `ExecStart=` followed by the checkout's `tessera` binary, and runs
 `systemctl --user daemon-reload`.
@@ -248,6 +248,7 @@ process, build only its package, in the same profile as the running compositor:
 | `tessera-castd` *(optional)* | `tessera-cast` | `cargo build --locked --profile release-fast -p tessera-cast` |
 | `tessera-settings` | `tessera-settings` | `cargo build --locked --profile release-fast -p tessera-settings` |
 | `tessera-mcp` | `tessera-mcp` | `cargo build --locked --profile release-fast -p tessera-mcp` |
+| `tessera-nora` | `tessera-nora` | `cargo build --locked --profile release-fast -p tessera-nora` |
 
 The default session set at once (excluding optional Miracast per
 [ADR-0338](../adr/0338-optional-miracast-module.md)):
@@ -255,7 +256,7 @@ The default session set at once (excluding optional Miracast per
 ```bash
 cargo build --locked --profile release-fast \
   -p tessera -p tessera-shell-client -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-settings -p tessera-mcp
+  -p tessera-network-system -p tessera-bluetooth-system -p tessera-settings -p tessera-mcp -p tessera-nora
 ```
 
 `tessera-cast` builds both the `tessera-cast` diagnostic CLI and

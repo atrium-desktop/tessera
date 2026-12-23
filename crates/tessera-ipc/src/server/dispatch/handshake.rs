@@ -13,6 +13,7 @@ fn is_builtin_scope_name(name: &str) -> bool {
             | LOCAL_SETTINGS_SCOPE
             | LOCAL_IDLE_SCOPE
             | LOCAL_SHELL_SCOPE
+            | LOCAL_NORA_SCOPE
     )
 }
 

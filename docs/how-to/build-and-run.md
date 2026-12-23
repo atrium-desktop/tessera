@@ -84,7 +84,7 @@ directory of its own executable:
 ```bash
 cargo build --locked --profile release-fast \
   -p tessera -p tessera-shell-client -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-bluetooth-system -p tessera-settings -p tessera-mcp
+  -p tessera-network-system -p tessera-bluetooth-system -p tessera-settings -p tessera-mcp -p tessera-nora
 ```
 
 `tessera-shell-client` provides `tessera-shell` (the supervised desktop shell),
@@ -126,6 +126,7 @@ never replaces a `release-fast` sibling in `target/release-fast`.
 | `tessera-cast` / `tessera-castd` / `tessera-cast-capture` | `tessera-cast`, `tessera-cast-capture` | `cargo build --locked --profile release-fast -p tessera-cast -p tessera-cast-capture` |
 | `tessera-settings` | `tessera-settings` | `cargo build --locked --profile release-fast -p tessera-settings` |
 | `tessera-mcp` | `tessera-mcp` | `cargo build --locked --profile release-fast -p tessera-mcp` |
+| `tessera-nora` | `tessera-nora` | `cargo build --locked --profile release-fast -p tessera-nora` |
 
 `tessera-cast` builds both the `tessera-cast` diagnostic CLI and
 `tessera-castd`; `--bin` selects one when running it. The contributor
@@ -241,6 +242,7 @@ include the optional Miracast binaries. Pass `make install-data DESTDIR=...`
 | `target/release/tessera-settings` | `/usr/bin/tessera-settings` | core |
 | `target/release/tessera-shell` | `/usr/bin/tessera-shell` | core |
 | `target/release/tessera-mcp` | `/usr/bin/tessera-mcp` | agent |
+| `target/release/tessera-nora` | `/usr/bin/tessera-nora` | agent |
 | `target/release/tessera-networkd` | `/usr/bin/tessera-networkd` | core |
 | `target/release/tessera-bluetoothd` | `/usr/bin/tessera-bluetoothd` | core |
 | `target/release/tessera-cast` | `/usr/bin/tessera-cast` | casting |

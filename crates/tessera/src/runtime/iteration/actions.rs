@@ -425,7 +425,7 @@ impl CompositorRuntime<'_> {
                 // Status widgets live in the shell client and commit their own
                 // surface damage; only repaint compositor chrome if active.
                 self.mark_compositor_chrome_dirty();
-                let _ = self.probes.status_refresh_tx.try_send(());
+                self.probes.status_refresh_tx.request_full();
             }
             let effect = match &result {
                 Ok(()) => tessera_protocol::Effect::Applied,
@@ -513,7 +513,7 @@ impl CompositorRuntime<'_> {
                             &self.ipc,
                         );
                         self.mark_compositor_chrome_dirty();
-                        let _ = self.probes.status_refresh_tx.try_send(());
+                        self.probes.status_refresh_tx.request_full();
                         tessera_protocol::Effect::Applied
                     }
                     Err(reason) => tessera_protocol::Effect::Refused { reason },

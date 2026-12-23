@@ -387,6 +387,7 @@ impl Chrome for Pivot {
     fn update(&mut self, update: ChromeUpdate<'_>) {
         match update {
             ChromeUpdate::AppCatalog(catalog) => self.update_app_catalog(catalog),
+            ChromeUpdate::DesktopEntries(entries) => self.state.set_desktop_entries(entries),
             ChromeUpdate::Windows {
                 windows,
                 identity_changed,

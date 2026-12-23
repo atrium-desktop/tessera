@@ -209,6 +209,9 @@ enum ToolKind {
     DesktopCapture,
     DesktopAct,
     DesktopSnapshot,
+    DesktopContext,
+    DesktopEntryList,
+    DesktopEntryCall,
     DesktopJournal,
     AppsList,
     LaunchApp,
@@ -241,12 +244,15 @@ pub(crate) fn known_tool(name: &str) -> bool {
 }
 
 impl ToolKind {
-    const ALL: [Self; 30] = [
+    const ALL: [Self; 33] = [
         Self::DesktopControl,
         Self::DesktopObserve,
         Self::DesktopCapture,
         Self::DesktopAct,
         Self::DesktopSnapshot,
+        Self::DesktopContext,
+        Self::DesktopEntryList,
+        Self::DesktopEntryCall,
         Self::DesktopJournal,
         Self::AppsList,
         Self::LaunchApp,
@@ -347,6 +353,14 @@ impl ToolKind {
                     ]
                     .into_iter()
                     .all(observes);
+            }
+            Self::DesktopContext | Self::DesktopEntryList => {
+                return grant.protocol_version >= tessera_protocol::UNIFIED_ENTRY_VERSION
+                    && grant.capabilities.query;
+            }
+            Self::DesktopEntryCall => {
+                return grant.protocol_version >= tessera_protocol::UNIFIED_ENTRY_VERSION
+                    && (grant.capabilities.query || grant.capabilities.control);
             }
             Self::DesktopJournal => {
                 return grant.capabilities.query && observes(ActorCapability::ObserveJournal);
@@ -500,6 +514,36 @@ impl ToolKind {
                 empty(),
                 true,
                 false,
+            ),
+            Self::DesktopContext => definition(
+                "desktop_context",
+                "Read the unified semantic desktop context (outputs, workspaces, windows, live system status, settings, notifications, interaction domains) in one round trip (ADR-0340).",
+                empty(),
+                true,
+                false,
+            ),
+            Self::DesktopEntryList => definition(
+                "desktop_entry_list",
+                "List canonical self-describing desktop entries available to this connection, including parameter schemas and risk tiers (ADR-0340).",
+                empty(),
+                true,
+                false,
+            ),
+            Self::DesktopEntryCall => definition(
+                "desktop_entry_call",
+                "Invoke any canonical desktop entry by id and JSON parameters through the unified authority-checked entry contract (ADR-0340).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1 },
+                        "params": { "type": "object" },
+                        "expected_settings_revision": { "type": ["integer", "null"] }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }),
+                false,
+                true,
             ),
             Self::DesktopJournal => definition(
                 "desktop_journal",
@@ -1697,10 +1741,13 @@ mod tests {
         assert!(names.contains(&"interaction_domain_lookup"));
         assert!(names.contains(&"interaction_domain_wait"));
         assert!(!names.contains(&"interaction_domain_input"));
+        assert!(names.contains(&"desktop_context"));
+        assert!(names.contains(&"desktop_entry_list"));
+        assert!(names.contains(&"desktop_entry_call"));
         assert!(names.contains(&"window_capture"));
         assert!(names.contains(&"apps_list"));
         assert!(names.contains(&"launch_app"));
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 33);
     }
 
     #[test]

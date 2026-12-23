@@ -13,10 +13,12 @@ pub enum Cue {
     WifiDisconnected,
     BluetoothConnected,
     BluetoothDisconnected,
+    PowerConnected,
+    PowerDisconnected,
 }
 
 impl Cue {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Tick,
         Self::Arrival,
         Self::Saved,
@@ -27,6 +29,8 @@ impl Cue {
         Self::WifiDisconnected,
         Self::BluetoothConnected,
         Self::BluetoothDisconnected,
+        Self::PowerConnected,
+        Self::PowerDisconnected,
     ];
 }
 
@@ -71,6 +75,9 @@ impl Cue {
                 Note(54, 587., 125, 0.59),
                 Note(108, 494., 175, 0.70),
             ],
+            // Crisp rising fourth/octave confirmation for external power; soft falling pair on unplug.
+            PowerConnected => &[Note(0, 587., 145, 0.66), Note(78, 880., 230, 0.78)],
+            PowerDisconnected => &[Note(0, 587., 140, 0.56), Note(82, 440., 195, 0.60)],
         }
     }
 }

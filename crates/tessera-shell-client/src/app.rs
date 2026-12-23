@@ -388,7 +388,7 @@ impl App {
                         log::warn!("shell: clipboard unavailable");
                     }
                 }
-                Intent::Link(action) => self.link.act(action),
+                Intent::Entry(dispatch) => self.link.act(dispatch),
                 Intent::Session(action) => self.panel.session_action(action),
                 Intent::OpenBuiltin(app) => self.panel.open_builtin(app),
                 Intent::DismissLocally(id) => {
@@ -494,6 +494,9 @@ impl App {
                     }
                 }
                 self.shell.set_system_status(*status);
+            }
+            LinkEvent::DesktopEntries(entries) => {
+                self.shell.set_desktop_entries(&entries);
             }
             #[cfg(feature = "chrome-control-center")]
             LinkEvent::ControlCenterChanged => {

@@ -15,12 +15,24 @@ use tessera_desktop::window::Window;
 use tessera_desktop::window::WindowId;
 use tessera_i18n::Localizer;
 
+/// Transport-neutral projection of a directly-invocable Unified Desktop Entry
+/// (ADR-0340) supplied to [`IntentEngine`] by the live shell or CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopEntrySpec {
+    pub id: String,
+    pub domain: String,
+    pub title: String,
+    pub summary: String,
+    pub params_json: String,
+}
+
 /// Concrete action triggered by an intent result item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntentAction {
     LaunchApp(String),
     FocusWindow(WindowId),
     SystemCommand(SystemCmd),
+    DesktopEntry { id: String, params_json: String },
     CopyCalculation(String),
     AskAgent(String),
 }
@@ -31,6 +43,7 @@ pub enum IntentKind {
     App { app_id: String },
     Window { window_id: WindowId, app_id: String },
     System(SystemCmd),
+    DesktopEntry { domain: String },
     Math,
     Agent,
 }
@@ -86,6 +99,7 @@ pub struct IntentItem {
 pub struct IntentEngine<'a> {
     pub apps: &'a [Entry],
     pub windows: &'a [Window],
+    pub entries: &'a [DesktopEntrySpec],
     pub i18n: &'a Localizer,
     /// Only offer agent actions to consumers that can handle or inspect them.
     pub agent_available: bool,
@@ -161,6 +175,28 @@ impl IntentEngine<'_> {
                     });
                 }
             }
+            let needle = q.to_lowercase();
+            for entry in self.entries {
+                if needle.is_empty()
+                    || entry.id.to_lowercase().contains(&needle)
+                    || entry.domain.to_lowercase().contains(&needle)
+                    || entry.title.to_lowercase().contains(&needle)
+                    || entry.summary.to_lowercase().contains(&needle)
+                {
+                    items.push(IntentItem {
+                        title: entry.title.clone(),
+                        subtitle: Some(format!("{} · {}", entry.id, entry.summary)),
+                        kind: IntentKind::DesktopEntry {
+                            domain: entry.domain.clone(),
+                        },
+                        is_running: false,
+                        action: IntentAction::DesktopEntry {
+                            id: entry.id.clone(),
+                            params_json: entry.params_json.clone(),
+                        },
+                    });
+                }
+            }
         }
         if unified || mode == QueryMode::Window {
             let needle = q.to_lowercase();
@@ -212,7 +248,7 @@ impl IntentEngine<'_> {
                 || (mode == QueryMode::Agent && !q.is_empty()))
         {
             items.push(IntentItem {
-                title: format!("Ask Agent: \"{q}\""),
+                title: format!("Ask Nora: \"{q}\""),
                 subtitle: None,
                 kind: IntentKind::Agent,
                 is_running: false,
@@ -231,6 +267,7 @@ mod tests {
         IntentEngine {
             apps: &[],
             windows,
+            entries: &[],
             i18n,
             agent_available: true,
         }
@@ -321,6 +358,7 @@ mod tests {
         let engine = IntentEngine {
             apps: &apps,
             windows: &[],
+            entries: &[],
             i18n: &Localizer::default(),
             agent_available: false,
         };
@@ -362,5 +400,38 @@ mod tests {
             tessera_desktop::app::BuiltInApplication::Aperture,
         );
         assert_eq!(running_window(&entry, &windows), None);
+    }
+
+    #[test]
+    fn desktop_entries_match_in_unified_and_command_modes() {
+        let i18n = Localizer::default();
+        let entries = [DesktopEntrySpec {
+            id: "audio.toggle_mute".into(),
+            domain: "audio".into(),
+            title: "Audio Toggle Mute".into(),
+            summary: "Toggle output audio mute.".into(),
+            params_json: "{}".into(),
+        }];
+        let engine = IntentEngine {
+            apps: &[],
+            windows: &[],
+            entries: &entries,
+            i18n: &i18n,
+            agent_available: false,
+        };
+        let unified = engine.query("mute");
+        assert_eq!(unified.len(), 1);
+        assert_eq!(
+            unified[0].action,
+            IntentAction::DesktopEntry {
+                id: "audio.toggle_mute".into(),
+                params_json: "{}".into(),
+            }
+        );
+        let cmd_mode = engine.query("> audio");
+        assert!(cmd_mode.iter().any(|item| matches!(
+            &item.action,
+            IntentAction::DesktopEntry { id, .. } if id == "audio.toggle_mute"
+        )));
     }
 }

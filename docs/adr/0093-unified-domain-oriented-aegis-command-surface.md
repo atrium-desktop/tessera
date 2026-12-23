@@ -10,6 +10,7 @@ superseded_by: null
 
 - Status: Accepted
 - Date: 2026-08-01
+- Amended by: [ADR-0340](0340-unified-desktop-entry-and-context-contract.md) — *Unified Desktop Entry and Context Contract*: unifies CLI, UI, MCP, and Nora onto the canonical `tessera_protocol::entry` catalog
 
 ## Context
 

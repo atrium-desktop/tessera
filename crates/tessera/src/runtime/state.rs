@@ -320,8 +320,9 @@ pub(super) struct HostProbes {
     pub(super) casting: crate::casting::CastHandle,
     pub(super) pending_status:
         std::sync::Arc<std::sync::Mutex<Option<tessera_shell::component::SystemStatus>>>,
-    pub(super) status_refresh_tx: std::sync::mpsc::SyncSender<()>,
+    pub(super) status_refresh_tx: super::power_uevent::StatusRefreshHandle,
     pub(super) battery_latches: tessera_desktop::system::BatteryWarningLatches,
+    pub(super) power_source_tracker: super::battery::PowerSourceTracker,
     pub(super) night_light: tessera_desktop::night_light::NightLight,
     pub(super) night_light_last_eval: std::time::Instant,
     pub(super) input_status_last_probe: std::time::Instant,

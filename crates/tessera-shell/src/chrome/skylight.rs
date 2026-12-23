@@ -405,10 +405,7 @@ impl Skylight {
                 design.colors.slider_track,
                 MOMENT_BAR_H * 0.5,
             );
-            let fill = match moment {
-                MomentBody::Reading(params) if params.critical => design.colors.critical,
-                _ => design.colors.slider_fill,
-            };
+            let fill = moment.bar_fill(design);
             fill_at(
                 frame,
                 "tessera-skylight-moment-fill",

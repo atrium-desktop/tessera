@@ -10,7 +10,7 @@ use tessera_desktop::app::Entry;
 use tessera_desktop::window::Window;
 use tessera_i18n::{Localizer, Message};
 use tessera_launch_services::{
-    IntentAction, IntentEngine, IntentItem, IntentKind, QueryMode, SystemCmd,
+    DesktopEntrySpec, IntentAction, IntentEngine, IntentItem, IntentKind, QueryMode, SystemCmd,
     search::running_window,
 };
 
@@ -29,6 +29,7 @@ pub struct PivotState {
     pub(super) field: TextField,
     pub(super) apps: Vec<Entry>,
     windows: Vec<Window>,
+    entries: Vec<DesktopEntrySpec>,
     i18n: Localizer,
     pub(super) items: Vec<IntentItem>,
     stale: bool,
@@ -52,6 +53,7 @@ impl PivotState {
             field: TextField::default(),
             apps: Vec::new(),
             windows: Vec::new(),
+            entries: Vec::new(),
             i18n: Localizer::default(),
             items: Vec::new(),
             stale: true,
@@ -122,6 +124,13 @@ impl PivotState {
         self.stale = true;
     }
 
+    pub(super) fn set_desktop_entries(&mut self, entries: &[DesktopEntrySpec]) {
+        if self.entries.as_slice() != entries {
+            self.entries = entries.to_vec();
+            self.stale = true;
+        }
+    }
+
     pub(super) fn set_locale(&mut self, i18n: Localizer) {
         self.stale |= self.i18n != i18n;
         self.i18n = i18n;
@@ -139,8 +148,10 @@ impl PivotState {
             let engine = IntentEngine {
                 apps: &self.apps,
                 windows: &self.windows,
+                entries: &self.entries,
                 i18n: &self.i18n,
-                // The panel has no agent submission contract.
+                // Pivot operates desktop behaviors directly via Unified Desktop Entries;
+                // Nora's dedicated user-facing surface stays decoupled (ADR-0340, ADR-0341).
                 agent_available: false,
             };
             engine.query(self.query())
@@ -333,6 +344,9 @@ impl PivotState {
                     out.open_builtin = cmd.to_builtin_app();
                 }
             }
+            PivotAction::DesktopEntry { id, params_json } => {
+                out.entry_invocations.push((id, params_json));
+            }
             PivotAction::CopyCalculation(res) => {
                 out.clipboard_copy = Some(res);
             }
@@ -390,6 +404,20 @@ mod tests {
         state.open();
         state.execute_action(PivotAction::CopyCalculation("42".into()), &mut events);
         assert_eq!(events.clipboard_copy.as_deref(), Some("42"));
+
+        state.toggle();
+        state.execute_action(
+            PivotAction::DesktopEntry {
+                id: "audio.toggle_mute".into(),
+                params_json: "{}".into(),
+            },
+            &mut events,
+        );
+        assert!(!state.is_open());
+        assert_eq!(
+            events.entry_invocations,
+            vec![("audio.toggle_mute".to_string(), "{}".to_string())]
+        );
         assert!(!state.is_open());
     }
 

@@ -1014,6 +1014,20 @@ fn presentation_commands_reach_the_panel_and_nothing_else() {
         level: None,
         critical: true,
     })));
+    assert!(server.send_shell_command(&ShellCommand::ShowOsd(ShellOsd {
+        kind: ShellOsdKind::PowerConnected,
+        title: "Charging · 64%".into(),
+        detail: None,
+        level: Some(64),
+        critical: false,
+    })));
+    assert!(server.send_shell_command(&ShellCommand::ShowOsd(ShellOsd {
+        kind: ShellOsdKind::PowerDisconnected,
+        title: "On battery · 64%".into(),
+        detail: None,
+        level: Some(64),
+        critical: false,
+    })));
     assert!(server.send_shell_command(&ShellCommand::DismissModal));
     // Text the wire cannot carry is refused rather than truncated.
     assert!(!server.send_shell_command(&ShellCommand::ShowOsd(ShellOsd {
@@ -1029,6 +1043,8 @@ fn presentation_commands_reach_the_panel_and_nothing_else() {
         vec![
             (4, "Volume 40%".into(), String::new(), 40, 0),
             (0, "Battery low".into(), "12% remaining".into(), -1, 1),
+            (6, "Charging · 64%".into(), String::new(), 64, 0),
+            (7, "On battery · 64%".into(), String::new(), 64, 0),
         ]
     );
     assert_eq!(client.peer.others, 1);

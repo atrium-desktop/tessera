@@ -81,11 +81,13 @@ pub enum Glyph {
     NetworkLock,
     /// Crossed-out eye for hiding sensitive input (e.g. passwords).
     EyeOff,
+    /// Battery outline without a charging bolt (unplugged / on battery).
+    Battery,
 }
 
 impl Glyph {
     /// Every glyph, in registration order.
-    pub const ALL: [Glyph; 48] = [
+    pub const ALL: [Glyph; 49] = [
         Glyph::AlertTriangle,
         Glyph::BatteryCharging,
         Glyph::Bell,
@@ -134,6 +136,7 @@ impl Glyph {
         Glyph::Appearance,
         Glyph::NetworkLock,
         Glyph::EyeOff,
+        Glyph::Battery,
     ];
 
     /// The Bluetooth glyph for a radio that is on (`true`) or off.
@@ -203,6 +206,7 @@ impl Glyph {
             Glyph::Appearance => glyphs::APPEARANCE,
             Glyph::NetworkLock => glyphs::NETWORK_LOCK,
             Glyph::EyeOff => glyphs::EYE_OFF,
+            Glyph::Battery => glyphs::BATTERY,
         }
     }
 }

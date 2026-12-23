@@ -35,6 +35,7 @@ crates/
   tessera-lock            standalone session lock client
   tessera-material        frosted and liquid-glass backdrop shaders on Optics gfx (ADR-0262)
   tessera-mcp             Model Context Protocol adapter daemon
+  tessera-nora            first-party out-of-process AI desktop steward over Unified Entry (ADR-0341)
   tessera-network         pure network snapshots, backend contract, and service protocol (ADR-0242)
   tessera-network-system  Kestrel/NetworkManager backends and the tessera-networkd service (ADR-0242)
   tessera-bluetooth       pure Bluetooth snapshots, backend contract, and service protocol (ADR-0339)

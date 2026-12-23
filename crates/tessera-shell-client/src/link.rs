@@ -26,7 +26,7 @@ use tessera_desktop::system::SystemStatus;
 use tessera_desktop::window::{SpaceUse, Window};
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_ipc::{Client, is_transport_failure};
-use tessera_protocol::{Command, ConnectionCapabilities, Event};
+use tessera_protocol::{Command, ConnectionCapabilities, EntryCall, Event};
 use tessera_wl_client::WakeSender;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -51,20 +51,36 @@ pub enum LinkEvent {
         visible: Vec<Window>,
         all: Vec<Window>,
     },
+    DesktopEntries(Vec<tessera_shell::DesktopEntrySpec>),
     SpaceUse(SpaceUse),
     /// The compositor refused an action; the snapshot that follows restores
     /// the authoritative state.
     Refused(String),
 }
 
-/// A component's intent, executed on the command connection in order.
+/// One unified semantic desktop intent executed on the command connection in
+/// order (ADR-0340). Replaces the historical split `Command` / `Settings`
+/// action enum with a single flat [`EntryCall`] stream.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Action {
-    Command(Command),
-    Settings {
-        expected_revision: Option<u64>,
-        action: SettingsAction,
-    },
+pub struct EntryDispatch {
+    pub call: EntryCall,
+    pub expected_revision: Option<u64>,
+}
+
+impl EntryDispatch {
+    pub fn command(command: Command) -> Self {
+        Self {
+            call: EntryCall::Command(command),
+            expected_revision: None,
+        }
+    }
+
+    pub fn settings(expected_revision: Option<u64>, action: SettingsAction) -> Self {
+        Self {
+            call: EntryCall::Settings(action),
+            expected_revision,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,19 +90,21 @@ enum Refresh {
     Workspaces,
     Windows,
     Notifications,
+    DesktopEntries,
 }
 
-const ALL_SNAPSHOTS: [Refresh; 5] = [
+const ALL_SNAPSHOTS: [Refresh; 6] = [
     Refresh::Settings,
     Refresh::SystemStatus,
     Refresh::Workspaces,
     Refresh::Windows,
     Refresh::Notifications,
+    Refresh::DesktopEntries,
 ];
 
 enum Request {
     Refresh(Refresh),
-    Act(Action),
+    Act(EntryDispatch),
 }
 
 const LINK_REQUEST_QUEUE_CAPACITY: usize = 128;
@@ -105,15 +123,16 @@ impl Link {
         thread::Builder::new()
             .name("shell-command".into())
             .spawn(move || command_loop(&command_socket, &inbox, &command_events))?;
+        let watch_socket = socket;
         let refresh = requests.clone();
         thread::Builder::new()
             .name("shell-watch".into())
-            .spawn(move || watch_loop(&socket, &refresh, &events))?;
+            .spawn(move || watch_loop(&watch_socket, &refresh, &events))?;
         Ok(Link { requests })
     }
 
-    pub fn act(&self, action: Action) {
-        if let Err(mpsc::TrySendError::Full(_)) = self.requests.try_send(Request::Act(action)) {
+    pub fn act(&self, dispatch: EntryDispatch) {
+        if let Err(mpsc::TrySendError::Full(_)) = self.requests.try_send(Request::Act(dispatch)) {
             log::warn!("shell: link command queue full; dropping action");
         }
     }
@@ -257,36 +276,36 @@ fn serve(
     }
 }
 
-/// Execute one action. Returns the snapshots it may have changed, or a
-/// transport failure.
+/// Execute one unified entry dispatch. Returns the snapshots it may have
+/// changed, or a transport failure.
 fn act(
     client: &mut Client,
     read_only: Option<&str>,
-    action: Action,
+    dispatch: EntryDispatch,
     events: &WakeSender<LinkEvent>,
 ) -> io::Result<Vec<Refresh>> {
     if let Some(reason) = read_only {
         let _ = events.send(LinkEvent::Refused(reason.to_owned()));
         return Ok(Vec::new());
     }
-    let (result, touched) = match action {
-        Action::Command(command) => {
-            let touched = match command {
-                Command::System { .. } => vec![Refresh::SystemStatus],
-                Command::DismissNotification { .. } => vec![Refresh::Notifications],
-                _ => Vec::new(),
-            };
-            (client.command(command), touched)
-        }
-        Action::Settings {
-            expected_revision,
-            action,
-        } => (
-            client
-                .apply_settings(expected_revision, action)
+    let touched = match &dispatch.call {
+        EntryCall::Command(Command::System { .. }) => vec![Refresh::SystemStatus],
+        EntryCall::Command(Command::DismissNotification { .. }) => vec![Refresh::Notifications],
+        EntryCall::Settings(_) => vec![Refresh::Settings],
+        _ => Vec::new(),
+    };
+    let result = if client.protocol_version() >= tessera_protocol::UNIFIED_ENTRY_VERSION {
+        client
+            .invoke_entry_call(&dispatch.call, dispatch.expected_revision)
+            .map(|_| ())
+    } else {
+        match dispatch.call {
+            EntryCall::Command(command) => client.command(command),
+            EntryCall::Settings(action) => client
+                .apply_settings(dispatch.expected_revision, action)
                 .map(|_receipt| ()),
-            vec![Refresh::Settings],
-        ),
+            EntryCall::Query(_) => Ok(()),
+        }
     };
     match result {
         Ok(()) => Ok(touched),
@@ -319,6 +338,15 @@ fn fetch(
             })
         }),
         Refresh::Notifications => client.notifications().map(LinkEvent::Notifications),
+        Refresh::DesktopEntries => {
+            if client.protocol_version() >= tessera_protocol::UNIFIED_ENTRY_VERSION {
+                client
+                    .list_entries()
+                    .map(|entries| LinkEvent::DesktopEntries(project_pivot_entries(&entries)))
+            } else {
+                Ok(LinkEvent::DesktopEntries(Vec::new()))
+            }
+        }
     };
     match event {
         Ok(event) => events.send(event).map_err(|_| Served::ShellClosed),
@@ -390,4 +418,100 @@ fn watch_loop(socket: &Path, refresh: &mpsc::SyncSender<Request>, events: &WakeS
         }
         backoff.wait();
     }
+}
+
+/// Project scope-filtered Unified Desktop Entries (`ListEntries`, ADR-0340)
+/// into directly-invocable Pivot palette items.
+fn project_pivot_entries(
+    entries: &[tessera_protocol::EntryDescriptor],
+) -> Vec<tessera_shell::DesktopEntrySpec> {
+    let mut out = Vec::new();
+    for entry in entries {
+        if entry.kind != tessera_protocol::EntryKind::Action {
+            continue;
+        }
+        let required_empty = entry
+            .input_schema
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .is_none_or(Vec::is_empty);
+
+        if required_empty {
+            out.push(tessera_shell::DesktopEntrySpec {
+                id: entry.id.clone(),
+                domain: entry.domain.clone(),
+                title: entry_display_title(&entry.id),
+                summary: entry.summary.clone(),
+                params_json: "{}".to_string(),
+            });
+            continue;
+        }
+
+        // Expand common binary/directional controls into one-keystroke Pivot actions.
+        match entry.id.as_str() {
+            "dnd.set" => {
+                for (enabled, label) in [
+                    (true, "Enable Do Not Disturb"),
+                    (false, "Disable Do Not Disturb"),
+                ] {
+                    out.push(tessera_shell::DesktopEntrySpec {
+                        id: entry.id.clone(),
+                        domain: entry.domain.clone(),
+                        title: label.to_string(),
+                        summary: entry.summary.clone(),
+                        params_json: format!(r#"{{"enabled":{enabled}}}"#),
+                    });
+                }
+            }
+            "network.set_wifi" => {
+                for (enabled, label) in [(true, "Enable Wi-Fi"), (false, "Disable Wi-Fi")] {
+                    out.push(tessera_shell::DesktopEntrySpec {
+                        id: entry.id.clone(),
+                        domain: entry.domain.clone(),
+                        title: label.to_string(),
+                        summary: entry.summary.clone(),
+                        params_json: format!(r#"{{"enabled":{enabled}}}"#),
+                    });
+                }
+            }
+            "bluetooth.set_enabled" => {
+                for (enabled, label) in [(true, "Enable Bluetooth"), (false, "Disable Bluetooth")] {
+                    out.push(tessera_shell::DesktopEntrySpec {
+                        id: entry.id.clone(),
+                        domain: entry.domain.clone(),
+                        title: label.to_string(),
+                        summary: entry.summary.clone(),
+                        params_json: format!(r#"{{"enabled":{enabled}}}"#),
+                    });
+                }
+            }
+            "workspace.switch_relative" => {
+                for (dir, label) in [("prev", "Previous Workspace"), ("next", "Next Workspace")] {
+                    out.push(tessera_shell::DesktopEntrySpec {
+                        id: entry.id.clone(),
+                        domain: entry.domain.clone(),
+                        title: label.to_string(),
+                        summary: entry.summary.clone(),
+                        params_json: format!(r#"{{"direction":"{dir}"}}"#),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn entry_display_title(id: &str) -> String {
+    id.split(['.', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }

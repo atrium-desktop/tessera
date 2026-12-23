@@ -19,6 +19,7 @@ pub(super) enum Event {
     BluetoothLink { connected: bool },
     ScreenshotSaved,
     BatteryLow { critical: bool },
+    PowerSource { on_battery: bool },
 }
 
 type Bank = [Arc<[i16]>; Cue::ALL.len()];
@@ -36,7 +37,9 @@ fn priority(cue: Cue) -> Priority {
         | Cue::WifiConnected
         | Cue::WifiDisconnected
         | Cue::BluetoothConnected
-        | Cue::BluetoothDisconnected => Priority::Interaction,
+        | Cue::BluetoothDisconnected
+        | Cue::PowerConnected
+        | Cue::PowerDisconnected => Priority::Interaction,
         Cue::Low => Priority::Warning,
         Cue::Critical => Priority::Critical,
     }
@@ -187,6 +190,14 @@ impl Feedback {
             ),
             Event::BatteryLow { critical: false } if cfg.battery => (Cue::Low, 1000),
             Event::BatteryLow { critical: true } if cfg.battery => (Cue::Critical, 1000),
+            Event::PowerSource { on_battery } if cfg.battery => (
+                if on_battery {
+                    Cue::PowerDisconnected
+                } else {
+                    Cue::PowerConnected
+                },
+                1200,
+            ),
             _ => return None,
         };
         let last = match event {
@@ -443,6 +454,37 @@ mod tests {
             f.settings = Some(cfg);
             assert_eq!(f.select(event, now, now), Some((cue, cfg)));
             assert_eq!(f.select(event, now, now), None);
+        }
+    }
+
+    #[test]
+    fn power_source_events_follow_battery_opt_in_with_distinct_cues_and_cooldowns() {
+        let mut f = Feedback::new(true);
+        let now = Instant::now();
+        for (event, cue) in [
+            (
+                Event::PowerSource { on_battery: false },
+                Cue::PowerConnected,
+            ),
+            (
+                Event::PowerSource { on_battery: true },
+                Cue::PowerDisconnected,
+            ),
+        ] {
+            f.settings = Some(SoundConfig {
+                battery: false,
+                ..Default::default()
+            });
+            assert_eq!(f.select(event, now, now), None);
+            let cfg = SoundConfig {
+                battery: true,
+                ..Default::default()
+            };
+            f.settings = Some(cfg);
+            assert_eq!(f.select(event, now, now), Some((cue, cfg)));
+            assert_eq!(f.select(event, now, now), None);
+            let after = now + Duration::from_millis(1200);
+            assert_eq!(f.select(event, after, after), Some((cue, cfg)));
         }
     }
 

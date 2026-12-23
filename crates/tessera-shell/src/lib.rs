@@ -15,6 +15,7 @@ pub use crate::component::{
 use optics_ui::Frame;
 use optics_ui::Ui;
 pub use tessera_i18n::Localizer;
+pub use tessera_launch_services::DesktopEntrySpec;
 
 pub(crate) mod callout;
 mod chrome;

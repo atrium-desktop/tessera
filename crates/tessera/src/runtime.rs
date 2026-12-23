@@ -31,6 +31,7 @@ mod iteration;
 mod output_target;
 mod output_target_render;
 mod pick;
+mod power_uevent;
 mod presentation;
 mod rendering;
 mod scanout;

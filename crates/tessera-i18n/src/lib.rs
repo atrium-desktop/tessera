@@ -225,6 +225,20 @@ impl Localizer {
         )
     }
 
+    /// The transient OSD headline for external power being connected or
+    /// disconnected. Distinguishes active charging from a full or
+    /// charge-limited battery that is still on external power.
+    pub fn osd_power_source(self, on_battery: bool, charging: bool, percent: u8) -> String {
+        let message = if on_battery {
+            Message::OsdPowerOnBattery
+        } else if charging {
+            Message::OsdPowerCharging
+        } else {
+            Message::OsdPowerPluggedIn
+        };
+        self.text_with(message, "percent", percent)
+    }
+
     /// The Skylight HUD's workspace position on its output (ADR-0255).
     pub fn skylight_workspace_position(self, current: usize, total: usize) -> String {
         let current = self.text_with(Message::SkylightWorkspacePosition, "current", current);
@@ -359,6 +373,12 @@ mod tests {
         assert_eq!(en.application_count(1), "1 application");
         assert_eq!(en.recent_notification_count(1), "1 recent notification");
         assert_eq!(zh.charging_battery(80), "80% · 充电中");
+        assert_eq!(en.osd_power_source(false, true, 64), "Charging · 64%");
+        assert_eq!(en.osd_power_source(false, false, 80), "Plugged in · 80%");
+        assert_eq!(en.osd_power_source(true, false, 64), "On battery · 64%");
+        assert_eq!(zh.osd_power_source(false, true, 64), "正在充电 · 64%");
+        assert_eq!(zh.osd_power_source(false, false, 80), "已接通电源 · 80%");
+        assert_eq!(zh.osd_power_source(true, false, 64), "使用电池 · 64%");
         assert_eq!(en.text(Message::AgentPointerMove), "Pointer move");
         assert_eq!(zh.text(Message::AgentKeyboard), "键盘输入");
         assert_eq!(zh.text(Message::NoActiveAgentWorkspaces), "暂无活动工作区");

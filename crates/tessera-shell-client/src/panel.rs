@@ -125,5 +125,7 @@ fn osd_kind(
         Wire::Output => OsdKind::Output,
         Wire::Volume => OsdKind::Volume,
         Wire::Brightness => OsdKind::Brightness,
+        Wire::PowerConnected => OsdKind::PowerConnected,
+        Wire::PowerDisconnected => OsdKind::PowerDisconnected,
     })
 }

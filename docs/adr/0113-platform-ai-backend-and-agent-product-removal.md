@@ -1,14 +1,14 @@
 ---
 id: ADR-0113
 title: "Platform AI backend and agent product removal"
-status: accepted
+status: superseded
 date: 2026-08-07
-superseded_by: null
+superseded_by: ADR-0341
 ---
 
 # ADR-0113: Platform AI backend and agent product removal
 
-- Status: Accepted
+- Status: Superseded by [ADR-0341](0341-nora-first-party-desktop-steward.md)
 - Date: 2026-08-07
 - Note (2026-11-25): the *command panel* this record names is the **Control Center**; the surface was renamed, and [ADR-0239](0239-the-control-center-is-a-right-anchored-sheet.md) removed its last `command_panel` aliases and fixes its current shape. The decision applies to it unchanged.
 

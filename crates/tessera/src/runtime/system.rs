@@ -340,7 +340,7 @@ impl CompositorRuntime<'_> {
                 self.finish_host_action(request, result);
                 // A multi-step host command may have changed the machine
                 // even when a later step failed.
-                let _ = self.probes.status_refresh_tx.try_send(());
+                self.probes.status_refresh_tx.request_full();
             }
         }
         for _ in 0..super::frame_mailbox::PER_ITERATION {

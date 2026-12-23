@@ -45,6 +45,8 @@ pub enum ShellOsdKind {
     Output = 3,
     Volume = 4,
     Brightness = 5,
+    PowerConnected = 6,
+    PowerDisconnected = 7,
 }
 
 /// One transient system reading for the shell (`show_osd`).

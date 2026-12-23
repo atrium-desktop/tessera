@@ -1,0 +1,21 @@
+[package]
+name = "tessera-nora"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Nora — Tessera's first-party out-of-process AI desktop steward (ADR-0341)"
+
+[lints]
+workspace = true
+
+[dependencies]
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tessera-desktop.workspace = true
+tessera-env.workspace = true
+tessera-ipc.workspace = true
+tessera-protocol.workspace = true

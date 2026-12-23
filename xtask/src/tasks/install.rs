@@ -534,6 +534,7 @@ mod tests {
             "tessera-settings",
             "tessera-shell",
             "tessera-mcp",
+            "tessera-nora",
             "tessera-networkd",
             "tessera-bluetoothd",
         ] {
@@ -548,6 +549,7 @@ mod tests {
 
         assert!(destdir.path().join("usr/bin/tessera").is_file());
         assert!(destdir.path().join("usr/bin/tessera-mcp").is_file());
+        assert!(destdir.path().join("usr/bin/tessera-nora").is_file());
         assert!(!destdir.path().join("usr/bin/tessera-cast").exists());
         assert!(!destdir.path().join("usr/bin/tessera-castd").exists());
         assert!(!destdir.path().join("usr/bin/tessera-cast-capture").exists());

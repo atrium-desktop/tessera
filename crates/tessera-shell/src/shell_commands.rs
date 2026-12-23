@@ -269,6 +269,20 @@ impl Shell {
         self.events.clipboard_copy.take()
     }
 
+    /// Drain Unified Desktop Entry invocations emitted by Pivot (ADR-0340).
+    pub fn take_entry_invocations(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.events.entry_invocations)
+    }
+
+    /// Publish the live, scope-filtered Unified Desktop Entries to interested
+    /// shell surfaces such as Pivot (ADR-0340).
+    pub fn set_desktop_entries(&mut self, entries: &[tessera_launch_services::DesktopEntrySpec]) {
+        self.dirty = true;
+        for component in self.components.iter_mut() {
+            component.update(ChromeUpdate::DesktopEntries(entries));
+        }
+    }
+
     /// Toggle vista mode on the component that owns it (M9). Mirrors
     /// [`Self::toggle_vista`]: fanned out to every component; static
     /// components ignore it.

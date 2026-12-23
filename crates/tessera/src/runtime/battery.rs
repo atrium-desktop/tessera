@@ -25,7 +25,108 @@
 
 use super::*;
 
+/// External power transition observed across system status samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PowerTransition {
+    /// External power was connected (`on_battery`: `true` -> `false`).
+    PluggedIn,
+    /// External power was disconnected (`on_battery`: `false` -> `true`).
+    Unplugged,
+}
+
+/// Tracks external power source transitions for Skylight and audible feedback.
+///
+/// Uses `power.on_battery` rather than `battery.charging` so charge-limit
+/// thresholds (e.g. holding at 80%) or full batteries never emit false
+/// unplug/plug events.
+#[derive(Debug, Default)]
+pub(super) struct PowerSourceTracker {
+    last_on_battery: Option<bool>,
+}
+
+impl PowerSourceTracker {
+    /// Establish a silent startup baseline from the initial system status.
+    pub(super) fn seed(has_battery: bool, on_battery: bool) -> Self {
+        Self {
+            last_on_battery: has_battery.then_some(on_battery),
+        }
+    }
+
+    /// Observe a sample and report a transition only when external power
+    /// actually flips on a machine with a system battery.
+    pub(super) fn observe(
+        &mut self,
+        has_battery: bool,
+        on_battery: bool,
+    ) -> Option<PowerTransition> {
+        if !has_battery {
+            self.last_on_battery = None;
+            return None;
+        }
+        let previous = self.last_on_battery.replace(on_battery)?;
+        match (previous, on_battery) {
+            (true, false) => Some(PowerTransition::PluggedIn),
+            (false, true) => Some(PowerTransition::Unplugged),
+            _ => None,
+        }
+    }
+}
+
 impl CompositorRuntime<'_> {
+    /// Report external power connection/disconnection to Skylight and feedback,
+    /// and cancel any open low-battery modal barrier on plug-in.
+    ///
+    /// Transitions observed while the session is locked or protected still
+    /// advance the baseline so unlocking later never replays stale plug events.
+    pub(super) fn poll_power_source_change(&mut self) {
+        let battery = self.probes.system_status.battery;
+        let on_battery = self.probes.system_status.power.on_battery;
+        let Some(transition) = self
+            .probes
+            .power_source_tracker
+            .observe(battery.is_some(), on_battery)
+        else {
+            return;
+        };
+        let Some(battery) = battery else {
+            return;
+        };
+        if transition == PowerTransition::PluggedIn && self.server.shell_panel_bound() {
+            self.server
+                .send_shell_command(&tessera_wayland::ShellCommand::CancelBatteryAlert);
+        }
+        if self.desktop_unavailable()
+            || self.protected_desktop()
+            || self.shell.reel_active()
+            || !self.server.shell_panel_bound()
+        {
+            return;
+        }
+        let on_battery = transition == PowerTransition::Unplugged;
+        self.feedback_event(
+            super::feedback::Event::PowerSource { on_battery },
+            std::time::Instant::now(),
+        );
+        let kind = if on_battery {
+            tessera_wayland::ShellOsdKind::PowerDisconnected
+        } else {
+            tessera_wayland::ShellOsdKind::PowerConnected
+        };
+        self.server
+            .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(
+                tessera_wayland::ShellOsd {
+                    kind,
+                    title: self.shell.localizer().osd_power_source(
+                        on_battery,
+                        battery.charging,
+                        battery.percent,
+                    ),
+                    detail: None,
+                    level: Some(battery.percent),
+                    critical: false,
+                },
+            ));
+    }
     /// Evaluate the latest battery sample against the live `[battery]`
     /// thresholds and open the alert chrome on a fresh crossing.
     ///
@@ -153,5 +254,41 @@ mod tests {
     fn an_empty_threshold_list_reports_nothing() {
         let mut latches = BatteryWarningLatches::default();
         assert_eq!(latches.poll(1, false, &[]), None);
+    }
+
+    #[test]
+    fn power_source_tracker_establishes_silent_baseline_and_detects_flips() {
+        use super::{PowerSourceTracker, PowerTransition};
+
+        let mut tracker = PowerSourceTracker::default();
+        assert_eq!(tracker.observe(true, true), None);
+        assert_eq!(tracker.observe(true, true), None);
+        assert_eq!(
+            tracker.observe(true, false),
+            Some(PowerTransition::PluggedIn)
+        );
+        assert_eq!(tracker.observe(true, false), None);
+        assert_eq!(
+            tracker.observe(true, true),
+            Some(PowerTransition::Unplugged)
+        );
+    }
+
+    #[test]
+    fn power_source_tracker_seeded_ignores_steady_state_and_desktops() {
+        use super::{PowerSourceTracker, PowerTransition};
+
+        let mut laptop = PowerSourceTracker::seed(true, false);
+        assert_eq!(laptop.observe(true, false), None);
+        assert_eq!(laptop.observe(true, true), Some(PowerTransition::Unplugged));
+
+        // Desktop without a system battery never emits transitions.
+        let mut desktop = PowerSourceTracker::seed(false, false);
+        assert_eq!(desktop.observe(false, false), None);
+        assert_eq!(desktop.observe(false, true), None);
+
+        // Losing the battery resets the baseline; re-attaching does not spuriously fire.
+        assert_eq!(laptop.observe(false, false), None);
+        assert_eq!(laptop.observe(true, false), None);
     }
 }

@@ -12,6 +12,7 @@ superseded_by: null
 - Date: 2026-06-23
 - Amended by: [ADR-0260](0260-unified-in-memory-observability-event-bus.md) — *Unified In-Memory Observability Event Bus and Removal of Durable Local Audit Chain*
 - Amended by: [ADR-0304](0304-fail-closed-authorization-reaches-every-first-party-client.md) — *Fail-closed IPC authorization reaches every first-party client*: the capability class and the scope are independent layers; both are checked
+- Amended by: [ADR-0340](0340-unified-desktop-entry-and-context-contract.md) — *Unified Desktop Entry and Context Contract*: adds `ListEntries`, `GetDesktopContext`, and `InvokeEntry` over IPC v51 as the canonical self-describing capability surface
 
 ## Context
 
