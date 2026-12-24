@@ -321,7 +321,7 @@ unsafe extern "C" fn seat_get_keyboard(
                 let serial = ffi::wl_display_next_serial((*state).display);
                 let pressed_keys = runtime
                     .client_pressed_keys
-                    .iter()
+                    .keys()
                     .copied()
                     .collect::<Vec<_>>();
                 let keys = keyboard::keycodes_wl_array(&pressed_keys);

@@ -704,20 +704,6 @@ impl Server {
         // Always posting modifiers (even when unchanged) is simpler; the
         // client-side xkbcommon treats a no-op update cheaply. A delta check
         // can be added if profiling ever shows it matters.
-        let now = std::time::Instant::now();
-        let filter_outcome = if state.is_pressed() {
-            self.state
-                .keyboard_accessibility
-                .process_press(evdev_code, now)
-        } else {
-            self.state
-                .keyboard_accessibility
-                .process_release(evdev_code, now)
-        };
-        if filter_outcome == crate::server::input::accessibility::FilterOutcome::Reject {
-            return None;
-        }
-
         let outcome = {
             let kb = self.state.keyboard.as_mut()?;
             kb.update_key(evdev_code, state.is_pressed())
@@ -766,6 +752,7 @@ impl Server {
             consumed_by_vt_switch,
         } = prepared;
         if consumed_by_vt_switch {
+            self.state.suppressed_shortcut_keys.insert(evdev_code);
             return None;
         }
         if !state.is_pressed() && self.state.suppressed_shortcut_keys.remove(&evdev_code) {
@@ -795,6 +782,20 @@ impl Server {
         } else {
             None
         };
+        if state.is_pressed()
+            && !locked
+            && self.state.active_seat == HUMAN_SEAT
+            && self.state.synthetic_target.is_none()
+            && outcome.keysym == tessera_primitives::input::XKB_KEY_Tab
+            && tessera_primitives::input::Mods(outcome.depressed)
+                .has(tessera_primitives::input::Mods::SUPER)
+        {
+            log::debug!(
+                "window cycle: mods={:#x} inhibited={shortcuts_inhibited} shell_capture={shell_captures_keyboard} focused={} matched={matched:?}",
+                outcome.depressed,
+                !self.state.keyboard_focus.is_null()
+            );
+        }
         if matched.is_some() {
             self.state.suppressed_shortcut_keys.insert(evdev_code);
             return matched;
@@ -809,6 +810,8 @@ impl Server {
                 .consume_latched_modifiers();
         }
         let time = self.epoch.elapsed().as_millis() as u32;
+        // A direct press predating a new grab still needs its client up.
+        // Also notify the grab so its physical modifier shadow stays current.
         // A targeted desktop batch must reach the validated focus directly.
         // An IME may forward hardware events long after the lease has ended.
         if !(self.state.active_seat == HUMAN_SEAT && self.state.synthetic_target.is_some())
@@ -821,6 +824,9 @@ impl Server {
                     time,
                 )
             }
+            && (state.is_pressed()
+                || self.state.client_pressed_keys.get(&evdev_code)
+                    != Some(&keyboard::KeySource::Seat))
         {
             return None;
         }
@@ -832,6 +838,7 @@ impl Server {
         // transitions and are dropped.
         let valid_transition = keyboard::apply_logical_key_state(
             &mut self.state.client_pressed_keys,
+            keyboard::KeySource::Seat,
             evdev_code,
             state.is_pressed(),
         );
@@ -1512,6 +1519,86 @@ impl Server {
 #[cfg(test)]
 mod resize_tests {
     use super::*;
+
+    #[test]
+    fn vt_release_restores_window_cycle_and_suppresses_both_tab_edges() {
+        use tessera_desktop::keybind::{Action, Keymap};
+        use tessera_primitives::input::ButtonState::{Pressed, Released};
+        let mut server = Server::new_without_listener().unwrap();
+        let map = Keymap::defaults();
+        for code in [29, 56, 60] {
+            server.keyboard_key(code, Pressed, Some(&map));
+        }
+        assert_eq!(server.take_vt_switch(), Some(2));
+        assert!(server.state.suppressed_shortcut_keys.contains(&60));
+        for code in [60, 56, 29] {
+            server.keyboard_key(code, Released, Some(&map));
+        }
+        assert_eq!(server.depressed_modifiers().0, 0);
+        server.keyboard_key(125, Pressed, Some(&map));
+        assert_eq!(
+            server.keyboard_key(15, Pressed, Some(&map)),
+            Some(Action::CycleFocus)
+        );
+        assert!(!server.state.client_pressed_keys.contains_key(&15));
+        assert!(server.state.suppressed_shortcut_keys.contains(&15));
+        server.keyboard_key(15, Released, Some(&map));
+        server.keyboard_key(125, Released, Some(&map));
+        assert!(server.state.suppressed_shortcut_keys.is_empty());
+        assert!(server.state.client_pressed_keys.is_empty());
+        assert_eq!(server.depressed_modifiers().0, 0);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn xkb_tracks_overlapping_modifiers_and_tab_ownership(
+            ops in proptest::collection::vec(0usize..7, 1..128)
+        ) {
+            use proptest::prelude::*;
+            use tessera_desktop::keybind::{Action, Keymap};
+            use tessera_primitives::input::{ButtonState::{Pressed, Released}, Mods};
+
+            let mut server = Server::new_without_listener().unwrap();
+            let map = Keymap::defaults();
+            let codes = [29, 56, 42, 125, 126, 15];
+            let masks = [Mods::CTRL.0, Mods::ALT.0, Mods::SHIFT.0, Mods::SUPER.0, Mods::SUPER.0, 0];
+            let mut held = [false; 6];
+            let mut cycle_owned = false;
+            for i in ops.into_iter().chain([6, 3, 5, 3, 5]) {
+                if i == codes.len() {
+                    for (index, code) in codes.into_iter().enumerate() {
+                        if held[index] {
+                            server.keyboard_key(code, Released, Some(&map));
+                        }
+                    }
+                    held.fill(false);
+                    cycle_owned = false;
+                    prop_assert!(server.state.suppressed_shortcut_keys.is_empty());
+                    prop_assert!(server.state.client_pressed_keys.is_empty());
+                } else {
+                    held[i] = !held[i];
+                    let edge = if held[i] { Pressed } else { Released };
+                    let action = server.keyboard_key(codes[i], edge, Some(&map));
+                    if codes[i] == 15 {
+                        cycle_owned = held[i] && (held[3] || held[4]) && !held[..3].contains(&true);
+                        if cycle_owned {
+                            prop_assert_eq!(action, Some(Action::CycleFocus));
+                        }
+                    }
+                }
+                if cycle_owned {
+                    prop_assert!(server.state.suppressed_shortcut_keys.contains(&15));
+                    prop_assert!(!server.state.client_pressed_keys.contains_key(&15));
+                }
+                let expected = held.iter().zip(masks).fold(0, |mods, (&down, mask)| {
+                    if down { mods | mask } else { mods }
+                });
+                prop_assert_eq!(server.depressed_modifiers().0, expected);
+            }
+            prop_assert!(server.state.suppressed_shortcut_keys.is_empty());
+            prop_assert!(server.state.client_pressed_keys.is_empty());
+        }
+    }
 
     #[test]
     fn desktop_target_cannot_switch_virtual_terminals() {

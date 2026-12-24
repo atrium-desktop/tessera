@@ -29,8 +29,8 @@ pub use extensions::{
 };
 pub(crate) use protocol::*;
 pub use server::{
-    ClientCursorSurface, ClipboardError, Derived, DesktopFrameSets, FilterOutcome,
-    KeyboardAccessibilityFilter, PresentedSurfaces, Signature, StickyState,
+    ClientCursorSurface, ClipboardError, Derived, DesktopFrameSets, KeyboardAccessibilityFilter,
+    PresentedSurfaces, Signature, StickyState,
 };
 
 use std::ffi::{CStr, CString, c_void};
@@ -1547,7 +1547,7 @@ pub(crate) struct SeatRuntime {
     /// snapshots and virtual-keyboard forwarding must describe only keys
     /// whose presses entered the client stream, so their later releases are
     /// never orphaned.
-    client_pressed_keys: std::collections::BTreeSet<u32>,
+    client_pressed_keys: std::collections::BTreeMap<u32, keyboard::KeySource>,
     keyboard: Option<keyboard::Keyboard>,
     interactive: Option<tessera_desktop::window::Interactive>,
     compositor_pointer_grab: bool,
@@ -1625,7 +1625,7 @@ impl SeatRuntime {
             client_pressed_buttons: std::collections::BTreeSet::new(),
             depressed_mods: tessera_primitives::input::Mods::NONE,
             suppressed_shortcut_keys: std::collections::HashSet::new(),
-            client_pressed_keys: std::collections::BTreeSet::new(),
+            client_pressed_keys: std::collections::BTreeMap::new(),
             keyboard: None,
             interactive: None,
             compositor_pointer_grab: false,

@@ -23,6 +23,9 @@ udev.workspace = true
 libc.workspace = true
 log.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [build-dependencies]
 pkg-config.workspace = true
 

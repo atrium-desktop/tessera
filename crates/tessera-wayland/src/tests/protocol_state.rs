@@ -3255,3 +3255,46 @@ fn interactive_resize_keeps_opposite_corner_fixed_at_size_limits() {
         );
     }
 }
+
+#[test]
+fn resize_at_minimum_width_preserves_super_tab_routing() {
+    use tessera_desktop::keybind::{Action, Keymap};
+    use tessera_desktop::window::{Interactive, ResizeEdges, WindowId};
+    use tessera_primitives::input::{
+        ButtonState::{Pressed, Released},
+        KEY_LEFTMETA,
+    };
+    use tessera_primitives::{Point, Size};
+
+    let mut server = Server::new_without_listener().unwrap();
+    let id = WindowId(20);
+    let mut surface = mapped_toplevel_fixture(id, 0x2010);
+    surface.state = &mut *server.state;
+    surface.position = Point { x: 100, y: 100 };
+    surface.window.size = Size { w: 800, h: 600 };
+    surface.window.size_hints.min_w = 120;
+    server.state.interactive = Some(Interactive::Resize {
+        window_id: id,
+        edges: ResizeEdges::LEFT,
+        origin: (100., 100.),
+        start_position: surface.position,
+        start_size: surface.window.size,
+    });
+    server.state.surfaces.push(Box::into_raw(surface));
+    server.state.compositor_pointer_grab = true;
+
+    let map = Keymap::defaults();
+    server.keyboard_key(KEY_LEFTMETA, Pressed, Some(&map));
+    assert!(server.apply_interactive_motion(895., 100.));
+    assert_eq!(registered_surface(&server, id).window.size.w, 120);
+    assert_eq!(
+        server.keyboard_key(15, Pressed, Some(&map)),
+        Some(Action::CycleFocus)
+    );
+    assert!(!server.state.client_pressed_keys.contains_key(&15));
+    server.keyboard_key(15, Released, Some(&map));
+    server.keyboard_key(KEY_LEFTMETA, Released, Some(&map));
+    assert_eq!(server.depressed_modifiers().0, 0);
+    assert!(server.state.client_pressed_keys.is_empty());
+    assert!(server.state.suppressed_shortcut_keys.is_empty());
+}

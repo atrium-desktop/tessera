@@ -1143,7 +1143,7 @@ impl Server {
             // on the outgoing seat before leaving keyboard focus (which also
             // tears down active text-input composition on this seat).
             if keyboard_moved || synthetic_matches {
-                let held_keys: Vec<u32> = self.state.client_pressed_keys.iter().copied().collect();
+                let held_keys: Vec<u32> = self.state.client_pressed_keys.keys().copied().collect();
                 let mut mods_state = (0u32, 0u32, 0u32, 0u32);
                 if let Some(kb) = self.state.keyboard.as_mut() {
                     for &code in &held_keys {

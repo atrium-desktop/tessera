@@ -580,6 +580,46 @@ fn xdg_popup_blocks_lower_floating_window_resize_halo() {
 }
 
 #[test]
+fn window_cycle_recovers_when_shell_releases_focus_with_super_held() {
+    use tessera_desktop::keybind::{Action, Keymap};
+    use tessera_primitives::input::{
+        ButtonState::{Pressed, Released},
+        KEY_LEFTMETA,
+    };
+
+    let mut server = shell_server();
+    let stream = server.connect_shell_client().unwrap();
+    let mut client = Client::new(&mut server, stream);
+    let mut panel = bind_panel(&mut server, &mut client);
+    panel.map(&mut server, &mut client);
+    let map = Keymap::defaults();
+    server.keyboard_key(KEY_LEFTMETA, Pressed, Some(&map));
+    panel
+        .panel
+        .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    panel.surface.commit();
+    assert!(client.roundtrip(&mut server));
+    assert_eq!(server.keyboard_key(15, Pressed, Some(&map)), None);
+    server.keyboard_key(15, Released, Some(&map));
+
+    panel
+        .panel
+        .set_keyboard_interactivity(KeyboardInteractivity::None);
+    panel.surface.commit();
+    assert!(client.roundtrip(&mut server));
+    assert_eq!(
+        server.keyboard_key(15, Pressed, Some(&map)),
+        Some(Action::CycleFocus)
+    );
+    assert!(!server.state.client_pressed_keys.contains_key(&15));
+    server.keyboard_key(15, Released, Some(&map));
+    server.keyboard_key(KEY_LEFTMETA, Released, Some(&map));
+    assert!(server.state.client_pressed_keys.is_empty());
+    assert!(server.state.suppressed_shortcut_keys.is_empty());
+    assert_eq!(server.depressed_modifiers().0, 0);
+}
+
+#[test]
 fn exclusive_shell_keyboard_restricts_global_keybindings() {
     use tessera_desktop::keybind::{Action, Keymap};
     use tessera_primitives::input::{ButtonState, InputEvent, KEY_LEFTMETA};

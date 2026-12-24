@@ -613,6 +613,23 @@ unsafe extern "C" fn input_method_keyboard_grab_resource_destroy(resource: *mut 
                 ffi::wl_resource_get_user_data((*rec).input_method) as *mut InputMethodRec;
             if !input_method_rec.is_null() && (*input_method_rec).keyboard_grab == resource {
                 (*input_method_rec).keyboard_grab = std::ptr::null_mut();
+                // Releasing a grab need not destroy its virtual keyboard.
+                // Finish the old forwarded stream before direct routing resumes.
+                let state = (*rec).state;
+                if !state.is_null()
+                    && let Some(_guard) = crate::ActiveSeatGuard::enter_existing(
+                        &mut *state,
+                        (*input_method_rec).seat,
+                    )
+                {
+                    let client = ffi::wl_resource_get_client(resource);
+                    let keyboards = (*state).virtual_keyboards.clone();
+                    for keyboard in keyboards {
+                        if resource_belongs_to_client(keyboard, client) {
+                            retire_virtual_keyboard(&mut *state, keyboard);
+                        }
+                    }
+                }
             }
         }
         if !(*rec).state.is_null() {
@@ -793,6 +810,7 @@ unsafe extern "C" fn virtual_keyboard_key(
         // legal press.
         if !crate::keyboard::apply_logical_key_state(
             &mut (*state).client_pressed_keys,
+            crate::keyboard::KeySource::Virtual(resource),
             key,
             key_state == 1,
         ) {
@@ -876,6 +894,57 @@ unsafe extern "C" fn virtual_keyboard_destroy(
     unsafe { ffi::wl_resource_destroy(resource) };
 }
 
+/// Close the disconnected keyboard's client-visible sequences without
+/// mutating physical XKB or delivering a key to a different seat.
+fn retire_virtual_keyboard(state: &mut State, resource: *mut ffi::wl_resource) {
+    let owner = crate::keyboard::KeySource::Virtual(resource);
+    let mut released = Vec::new();
+    state.client_pressed_keys.retain(|&key, source| {
+        if *source == owner {
+            released.push(key);
+            return false;
+        }
+        true
+    });
+    if state.keyboard_focus.is_null() || state.session_lock_phase.is_active() {
+        return;
+    }
+    let mods = state
+        .keyboard
+        .as_ref()
+        .map(crate::keyboard::Keyboard::modifiers)
+        .unwrap_or((state.depressed_mods.0, 0, 0, 0));
+    let time = crate::monotonic_ms();
+    // SAFETY: the seat guard selects the live seat. Focus and keyboard
+    // resources are removed by their destroy callbacks on this thread.
+    unsafe {
+        let client = ffi::wl_resource_get_client(state.keyboard_focus);
+        for code in released {
+            let serial = ffi::wl_display_next_serial(state.display);
+            for &k in &state.keyboard_resources {
+                if resource_belongs_to_client(k, client) {
+                    ffi::wl_resource_post_event(k, ffi::WL_KEYBOARD_KEY, serial, time, code, 0u32);
+                }
+            }
+        }
+        // A modifier-only virtual update may have no associated key edge.
+        let serial = ffi::wl_display_next_serial(state.display);
+        for &k in &state.keyboard_resources {
+            if resource_belongs_to_client(k, client) {
+                ffi::wl_resource_post_event(
+                    k,
+                    ffi::WL_KEYBOARD_MODIFIERS,
+                    serial,
+                    mods.0,
+                    mods.1,
+                    mods.2,
+                    mods.3,
+                );
+            }
+        }
+    }
+}
+
 unsafe extern "C" fn virtual_keyboard_resource_destroy(resource: *mut ffi::wl_resource) {
     unsafe {
         let rec = ffi::wl_resource_get_user_data(resource) as *mut VirtualKeyboardRec;
@@ -883,7 +952,10 @@ unsafe extern "C" fn virtual_keyboard_resource_destroy(resource: *mut ffi::wl_re
             return;
         }
         if !(*rec).state.is_null() {
-            let _guard = crate::ActiveSeatGuard::enter_existing(&mut *(*rec).state, (*rec).seat);
+            let guard = crate::ActiveSeatGuard::enter_existing(&mut *(*rec).state, (*rec).seat);
+            if guard.is_some() && (*rec).keymap_set {
+                retire_virtual_keyboard(&mut *(*rec).state, resource);
+            }
             (*(*rec).state)
                 .virtual_keyboards
                 .retain(|candidate| *candidate != resource);
@@ -920,7 +992,11 @@ unsafe extern "C" fn input_method_resource_destroy(resource: *mut ffi::wl_resour
             }
         }
         if !state.is_null() {
-            let _guard = crate::ActiveSeatGuard::enter_existing(&mut *state, seat);
+            let Some(_guard) = crate::ActiveSeatGuard::enter_existing(&mut *state, seat) else {
+                (*state).untrack_seat_resource(resource);
+                drop(Box::from_raw(rec));
+                return;
+            };
             (*state)
                 .input_methods
                 .retain(|candidate| *candidate != resource);
@@ -928,7 +1004,9 @@ unsafe extern "C" fn input_method_resource_destroy(resource: *mut ffi::wl_resour
                 .virtual_keyboards
                 .iter()
                 .copied()
-                .filter(|keyboard| resource_belongs_to_client(*keyboard, client))
+                .filter(|keyboard| {
+                    !(*rec).unavailable && resource_belongs_to_client(*keyboard, client)
+                })
                 .collect::<Vec<_>>();
             for keyboard in virtual_keyboards {
                 ffi::wl_resource_destroy(keyboard);
@@ -1211,6 +1289,116 @@ unsafe fn update_input_popup_positions(state: *mut State, seat: SeatId, force_no
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervised_ime_crash_mid_chord_restores_direct_shortcuts() {
+        use ButtonState::{Pressed, Released};
+        use tessera_desktop::keybind::{Action, Keymap};
+        let mut server = crate::Server::new_without_listener().unwrap();
+        let map = Keymap::defaults();
+        let endpoint = server.connect_input_method_client().unwrap();
+        let client = server.state.input_method_client;
+        let state: *mut State = &mut *server.state;
+        // SAFETY: create actual libwayland resources on the test display.
+        // Only the test owns the peer. Disconnect runs production destructors.
+        unsafe {
+            let seat = ffi::wl_resource_create(client, &ffi::wl_seat_interface, 1, 0);
+            assert!(!seat.is_null());
+            server.state.track_seat_resource(seat, crate::HUMAN_SEAT);
+            input_method_manager_bind(client, state.cast(), 1, 2);
+            let manager = ffi::wl_client_get_object(client, 2);
+            assert!(!manager.is_null());
+            input_method_manager_get(client, manager, seat, 3);
+            let ime = ffi::wl_client_get_object(client, 3);
+            assert!(!ime.is_null());
+            virtual_keyboard_manager_bind(client, state.cast(), 1, 4);
+            let manager = ffi::wl_client_get_object(client, 4);
+            assert!(!manager.is_null());
+            virtual_keyboard_manager_create(client, manager, seat, 5);
+            let vk = ffi::wl_client_get_object(client, 5);
+            assert!(!vk.is_null());
+            let kb = server.state.keyboard.as_ref().unwrap();
+            virtual_keyboard_keymap(
+                client,
+                vk,
+                ffi::WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,
+                kb.dup_keymap_fd().unwrap(),
+                kb.keymap_size() as u32,
+            );
+            server.keyboard_key(29, Pressed, Some(&map));
+            input_method_grab_keyboard(client, ime, 6);
+            assert!(!ffi::wl_client_get_object(client, 6).is_null());
+            server.keyboard_key(29, Released, Some(&map));
+            assert!(server.state.client_pressed_keys.is_empty());
+            server.keyboard_key(125, Pressed, Some(&map));
+            assert!(server.state.client_pressed_keys.is_empty());
+            virtual_keyboard_key(client, vk, 1, 125, 1);
+            assert_eq!(
+                server.state.client_pressed_keys.get(&125),
+                Some(&crate::keyboard::KeySource::Virtual(vk))
+            );
+            server.state.untrack_seat_resource(seat);
+        }
+        drop(endpoint);
+        server.dispatch();
+        assert!(!server.input_method_client_connected());
+        assert!(server.state.virtual_keyboards.is_empty());
+        assert!(server.state.client_pressed_keys.is_empty());
+        assert_eq!(
+            server.keyboard_key(15, Pressed, Some(&map)),
+            Some(Action::CycleFocus)
+        );
+        server.keyboard_key(15, Released, Some(&map));
+        server.keyboard_key(125, Released, Some(&map));
+        assert_eq!(server.depressed_modifiers().0, 0);
+        assert!(server.state.client_pressed_keys.is_empty());
+    }
+
+    #[test]
+    fn ime_disconnect_retires_only_its_own_presses_and_allows_reuse() {
+        use crate::keyboard::{KeySource, apply_logical_key_state};
+        let mut server = crate::Server::new_without_listener().unwrap();
+        let first = std::ptr::dangling_mut::<ffi::wl_resource>();
+        let second = std::ptr::without_provenance_mut::<ffi::wl_resource>(32);
+        let keys = &mut server.state.client_pressed_keys;
+        assert!(apply_logical_key_state(keys, KeySource::Seat, 29, true));
+        assert!(apply_logical_key_state(
+            keys,
+            KeySource::Virtual(first),
+            125,
+            true
+        ));
+        assert!(apply_logical_key_state(
+            keys,
+            KeySource::Virtual(second),
+            56,
+            true
+        ));
+        assert!(!apply_logical_key_state(
+            keys,
+            KeySource::Virtual(second),
+            125,
+            false
+        ));
+        retire_virtual_keyboard(&mut server.state, first);
+        assert_eq!(
+            server
+                .state
+                .client_pressed_keys
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [29, 56]
+        );
+        assert!(apply_logical_key_state(
+            &mut server.state.client_pressed_keys,
+            KeySource::Virtual(second),
+            125,
+            true
+        ));
+        retire_virtual_keyboard(&mut server.state, first);
+        assert!(server.state.client_pressed_keys.contains_key(&125));
+    }
 
     #[test]
     fn destroyed_keyboard_resource_never_matches_a_client() {

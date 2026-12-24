@@ -130,6 +130,7 @@ struct State {
     /// changes accumulate here each dispatch; the main loop drains once per
     /// frame.
     input_events: Vec<InputEvent>,
+    seat_keys: crate::seat_keys::SeatKeys<()>,
     /// Axis callbacks accumulated until the host's `wl_pointer.frame`.
     pending_pointer_axis: PointerAxisFrame,
     pointer_gesture_events: Vec<PointerGestureEvent>,

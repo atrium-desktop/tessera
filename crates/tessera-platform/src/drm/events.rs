@@ -360,6 +360,10 @@ impl DrmBackend {
                 if let Some(input) = self.input.as_mut() {
                     input.suspend();
                 }
+                // Consume libinput's device-removal releases first. Close any
+                // remaining sequences through normal shell/IME/client routing.
+                self.drain_input_queue();
+                self.seat_keys.suspend(&mut self.input_events);
                 self.active = false;
                 if let Err(error) = self.seat.borrow_mut().disable() {
                     log::error!("libseat disable acknowledgement failed: {error:?}");
@@ -373,6 +377,8 @@ impl DrmBackend {
             // the fd in hand was revoked (ADR-0281).
             Some(PendingSeatEvent::Enable) if !self.active || self.master.is_lost() => {
                 log::info!("libseat: session enabled; resuming input and scanout");
+                // DRM master loss can bypass Disable entirely.
+                self.seat_keys.suspend(&mut self.input_events);
                 if self
                     .input
                     .as_mut()
@@ -471,13 +477,12 @@ impl DrmBackend {
                 self.remove_input_device(&event.device());
             }
             Event::Keyboard(KeyboardEvent::Key(event)) => {
-                self.input_events.push(InputEvent::Key {
-                    code: event.key(),
-                    state: match event.key_state() {
-                        input::event::keyboard::KeyState::Pressed => ButtonState::Pressed,
-                        input::event::keyboard::KeyState::Released => ButtonState::Released,
-                    },
-                });
+                let state = match event.key_state() {
+                    input::event::keyboard::KeyState::Pressed => ButtonState::Pressed,
+                    input::event::keyboard::KeyState::Released => ButtonState::Released,
+                };
+                self.seat_keys
+                    .update(event.device(), event.key(), state, &mut self.input_events);
             }
             Event::Pointer(event) => self.push_pointer_event(event),
             Event::Touch(event) => self.push_touch_event(event),
@@ -522,6 +527,7 @@ impl DrmBackend {
     }
 
     pub(super) fn remove_input_device(&mut self, device: &Device) {
+        self.seat_keys.remove_device(device, &mut self.input_events);
         let sysname = device.sysname();
         if self.touchpads.remove(sysname).is_some() {
             log::info!("libinput: touchpad removed: {} ({sysname})", device.name());

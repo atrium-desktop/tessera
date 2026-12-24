@@ -1416,6 +1416,7 @@ pub struct DrmBackend {
     hardware_cursor_retry_at: Option<std::time::Instant>,
     hardware_cursor_failures: u32,
     input_events: Vec<InputEvent>,
+    seat_keys: crate::seat_keys::SeatKeys<Device>,
     gesture_events: Vec<PointerGestureEvent>,
     pointer: (f32, f32),
     explicit_sync: bool,
@@ -1956,7 +1957,8 @@ impl Backend for DrmBackend {
     }
 
     fn take_input(&mut self) -> Vec<InputEvent> {
-        std::mem::take(&mut self.input_events)
+        self.seat_keys
+            .take_active(self.is_active(), &mut self.input_events)
     }
 
     fn take_resize(&mut self) -> Option<Size> {

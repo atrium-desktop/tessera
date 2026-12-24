@@ -47,6 +47,7 @@ impl NestedHost {
                 frame_callback: ptr::null_mut(),
                 frame_callback_deadline: None,
                 input_events: Vec::new(),
+                seat_keys: Default::default(),
                 pending_pointer_axis: PointerAxisFrame::default(),
                 pointer_gesture_events: Vec::new(),
                 text_input_events: Vec::new(),

@@ -219,6 +219,7 @@ impl CompositorRuntime<'_> {
             .next_deadline()
             .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
         let chrome_deadline = merge_wakes(chrome_deadline, shell_supervision_wait);
+        let chrome_deadline = merge_wakes(chrome_deadline, self.server.next_keyboard_wake_in());
         let input_method_supervision_wait = self
             .input_method_process
             .next_deadline(self.server.session_locked())

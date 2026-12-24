@@ -269,6 +269,7 @@ pub mod headless;
 pub mod host;
 pub mod nested;
 mod poll;
+mod seat_keys;
 pub mod sync;
 
 fn monotonic_time() -> Option<std::time::Duration> {

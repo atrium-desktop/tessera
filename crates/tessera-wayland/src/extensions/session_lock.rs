@@ -43,6 +43,7 @@ unsafe fn restore_unlocked_state(state: *mut State) {
         if state.is_null() {
             return;
         }
+        (*state).keyboard_accessibility.cancel_pending();
         (*state).session_lock_phase.unlock();
         (*state).pending_lock_focus = (*state).pre_lock_keyboard_focus;
         (*state).pre_lock_keyboard_focus = std::ptr::null_mut();
@@ -130,6 +131,7 @@ unsafe extern "C" fn session_lock_manager_lock(
         }
         (*state).session_lock = record_ptr as *mut c_void;
         (*state).session_lock_epoch = (*state).session_lock_epoch.wrapping_add(1);
+        (*state).keyboard_accessibility.cancel_pending();
         (*state).session_lock_phase.begin(std::time::Instant::now());
         log::info!("[server] session lock requested; normal content hidden");
         (*state).pre_lock_keyboard_focus = (*state).keyboard_focus;

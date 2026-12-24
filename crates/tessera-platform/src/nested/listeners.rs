@@ -181,6 +181,7 @@ pub(super) unsafe extern "C" fn on_seat_capabilities(
                 log::debug!("nested: host keyboard bound");
             }
         } else if !want_keyboard && !st.keyboard.is_null() {
+            st.seat_keys.release_all(&mut st.input_events);
             keyboard_release(st.keyboard);
             st.keyboard = std::ptr::null_mut();
         }
@@ -739,11 +740,14 @@ pub(super) unsafe extern "C" fn on_keyboard_enter(
 }
 
 pub(super) unsafe extern "C" fn on_keyboard_leave(
-    _data: *mut c_void,
+    data: *mut c_void,
     _keyboard: *mut ffi::wl_proxy,
     _serial: u32,
     _surface: *mut ffi::wl_proxy,
 ) {
+    // SAFETY: the host listener owns this State for its whole lifetime.
+    let st = unsafe { &mut *data.cast::<State>() };
+    st.seat_keys.release_all(&mut st.input_events);
 }
 
 pub(super) unsafe extern "C" fn on_keyboard_key(
@@ -759,10 +763,12 @@ pub(super) unsafe extern "C" fn on_keyboard_key(
         // The host delivers evdev scancodes (offset 8 from xkbcommon keycodes,
         // but the Wayland `wl_keyboard.key` event uses evdev scancodes directly,
         // so no shift needed for forwarding).
-        st.input_events.push(InputEvent::Key {
-            code: key,
-            state: tessera_primitives::input::ButtonState::from_wayland(state),
-        });
+        st.seat_keys.update(
+            (),
+            key,
+            tessera_primitives::input::ButtonState::from_wayland(state),
+            &mut st.input_events,
+        );
     }
 }
 

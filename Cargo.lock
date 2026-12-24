@@ -1474,6 +1474,7 @@ dependencies = [
  "log",
  "optics-gfx",
  "pkg-config",
+ "proptest",
  "tessera-desktop",
  "tessera-primitives",
  "tessera-telemetry",

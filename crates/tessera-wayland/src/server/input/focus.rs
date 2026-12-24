@@ -56,7 +56,7 @@ impl Server {
             let pressed_keys = self
                 .state
                 .client_pressed_keys
-                .iter()
+                .keys()
                 .copied()
                 .collect::<Vec<_>>();
             let keys = keyboard::keycodes_wl_array(&pressed_keys);

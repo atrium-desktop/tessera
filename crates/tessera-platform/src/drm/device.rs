@@ -566,6 +566,7 @@ impl DrmBackend {
             hardware_cursor_retry_at: None,
             hardware_cursor_failures: 0,
             input_events: Vec::new(),
+            seat_keys: Default::default(),
             gesture_events: Vec::new(),
             pointer: (size.0 as f32 * 0.5, size.1 as f32 * 0.5),
             explicit_sync: false,

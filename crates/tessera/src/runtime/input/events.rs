@@ -346,12 +346,14 @@ impl CompositorRuntime<'_> {
                     // on both edges and never forwarded, so a stuck modal
                     // cannot hold the session hostage. The press fires in
                     // the routing pass below.
-                    let escape_chord = !session_locked
+                    let escape_chord = state.is_pressed()
+                        && !session_locked
                         && is_modal_escape_chord(prepared.and_then(|prepared| prepared.key_char()));
                     modal_escape_chord_events[event_index] = escape_chord;
-                    let route = self.keyboard_capture.route(code, state, keyboard_captured);
-                    let chrome_owned =
-                        route == tessera_primitives::input::KeyRoute::Chrome || escape_chord;
+                    let route =
+                        self.keyboard_capture
+                            .route(code, state, keyboard_captured || escape_chord);
+                    let chrome_owned = route == tessera_primitives::input::KeyRoute::Chrome;
                     chrome_owned_key_events[event_index] = chrome_owned;
                     if !chrome_owned
                         && state.is_pressed()

@@ -194,6 +194,7 @@ impl CompositorRuntime<'_> {
         // The backend continues dispatching seat events but no rendering or
         // client input may occur until the enable event restores ownership.
         if !self.host.is_active() {
+            self.server.cancel_pending_keys();
             self.advance_host_actions();
             self.publish_stream_status();
             return Ok(None);

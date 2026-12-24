@@ -85,6 +85,14 @@ pub struct KeyOutcome {
     pub utf8: Option<char>,
 }
 
+/// Only the resource that opened a virtual sequence may retire it on
+/// disconnect. The resource is an identity token, never dereferenced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeySource {
+    Seat,
+    Virtual(*mut crate::ffi::wl_resource),
+}
+
 /// Apply one press/release to a client-facing logical key set.
 ///
 /// Returns `true` only for a valid state transition. This enforces the
@@ -93,14 +101,22 @@ pub struct KeyOutcome {
 /// presses submitted through virtual-keyboard-v1; focused clients perform
 /// repetition from `repeat_info` themselves.
 pub(crate) fn apply_logical_key_state(
-    pressed_keys: &mut std::collections::BTreeSet<u32>,
+    pressed_keys: &mut std::collections::BTreeMap<u32, KeySource>,
+    source: KeySource,
     key: u32,
     pressed: bool,
 ) -> bool {
-    if pressed {
-        pressed_keys.insert(key)
-    } else {
-        pressed_keys.remove(&key)
+    use std::collections::btree_map::Entry;
+    match pressed_keys.entry(key) {
+        Entry::Vacant(slot) if pressed => {
+            slot.insert(source);
+            true
+        }
+        Entry::Occupied(slot) if !pressed && *slot.get() == source => {
+            slot.remove();
+            true
+        }
+        _ => false,
     }
 }
 
@@ -306,12 +322,32 @@ mod tests {
 
     #[test]
     fn logical_key_state_accepts_exactly_one_press_release_pair() {
-        let mut keys = std::collections::BTreeSet::new();
-        assert!(apply_logical_key_state(&mut keys, 125, true));
-        assert!(!apply_logical_key_state(&mut keys, 125, true));
-        assert_eq!(keys.iter().copied().collect::<Vec<_>>(), vec![125]);
-        assert!(apply_logical_key_state(&mut keys, 125, false));
-        assert!(!apply_logical_key_state(&mut keys, 125, false));
+        let mut keys = std::collections::BTreeMap::new();
+        assert!(apply_logical_key_state(
+            &mut keys,
+            KeySource::Seat,
+            125,
+            true
+        ));
+        assert!(!apply_logical_key_state(
+            &mut keys,
+            KeySource::Seat,
+            125,
+            true
+        ));
+        assert_eq!(keys.keys().copied().collect::<Vec<_>>(), vec![125]);
+        assert!(apply_logical_key_state(
+            &mut keys,
+            KeySource::Seat,
+            125,
+            false
+        ));
+        assert!(!apply_logical_key_state(
+            &mut keys,
+            KeySource::Seat,
+            125,
+            false
+        ));
         assert!(keys.is_empty());
     }
 
@@ -326,18 +362,20 @@ mod tests {
 
     #[test]
     fn super_alt_logical_snapshot_survives_focus_handoff() {
-        let mut keys = std::collections::BTreeSet::new();
+        let mut keys = std::collections::BTreeMap::new();
         assert!(apply_logical_key_state(
             &mut keys,
+            KeySource::Seat,
             tessera_primitives::input::KEY_LEFTALT,
             true
         ));
         assert!(apply_logical_key_state(
             &mut keys,
+            KeySource::Seat,
             tessera_primitives::input::KEY_LEFTMETA,
             true
         ));
-        let focus_enter_snapshot = keys.iter().copied().collect::<Vec<_>>();
+        let focus_enter_snapshot = keys.keys().copied().collect::<Vec<_>>();
         assert_eq!(
             focus_enter_snapshot,
             vec![
@@ -347,11 +385,13 @@ mod tests {
         );
         assert!(apply_logical_key_state(
             &mut keys,
+            KeySource::Seat,
             tessera_primitives::input::KEY_LEFTMETA,
             false
         ));
         assert!(apply_logical_key_state(
             &mut keys,
+            KeySource::Seat,
             tessera_primitives::input::KEY_LEFTALT,
             false
         ));

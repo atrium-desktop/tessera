@@ -1164,7 +1164,9 @@ fn adr_0299_preview_rejects_membership_race_and_reclaim_clears_held_state() {
             .seat_runtime_mut(agent.seat)
             .expect("agent seat runtime");
         agent_seat.client_pressed_buttons.insert(0x110);
-        agent_seat.client_pressed_keys.insert(29); // KEY_LEFTCTRL
+        agent_seat
+            .client_pressed_keys
+            .insert(29, crate::keyboard::KeySource::Seat); // KEY_LEFTCTRL
         agent_seat.depressed_mods = tessera_primitives::input::Mods::CTRL;
         agent_seat.implicit_grab_active = true;
         agent_seat.synthetic_target = Some(win_a1);

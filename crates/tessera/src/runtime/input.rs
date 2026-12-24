@@ -776,13 +776,14 @@ impl CompositorRuntime<'_> {
         work: IterationWork,
     ) -> Result<FrameState, Box<dyn std::error::Error>> {
         let IterationWork {
-            events,
+            mut events,
             text,
             gestures,
             pending_synthetic_input,
         } = work;
         // Process client protocol traffic.
         self.server.dispatch();
+        self.server.filter_physical_keys(&mut events);
         let session_locked = self.server.session_locked();
         if session_locked {
             self.shell.finish_reel();
