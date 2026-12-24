@@ -15,9 +15,9 @@ from lib import build, optics, session
 SCRIPTS = Path(__file__).resolve().parents[1]
 
 
-TAG = "v1.2.3"
+VERSION = "1.2.3"
 REV = "a" * 40
-SOURCE = f"git+{optics.OPTICS}?tag={TAG}#{REV}"
+SOURCE = f"git+{optics.OPTICS}?rev={REV}#{REV}"
 
 
 class LogindSessionTests(unittest.TestCase):
@@ -62,7 +62,7 @@ class SessionBuildTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"XDG_CACHE_HOME": tmp.name}, clear=True))
         self.env = dict(os.environ)
         (self.root / "Cargo.toml").write_text(
-            f'[workspace.dependencies]\noptics-build = {{git="{optics.OPTICS}",tag="{TAG}"}}\n'
+            f'[workspace.dependencies]\noptics-build = {{git="{optics.OPTICS}",rev="{REV}"}}\n'
         )
         (self.root / "Cargo.lock").write_text(f'[[package]]\nsource = "{SOURCE}"\n')
         self.calls = []
@@ -82,7 +82,7 @@ class SessionBuildTests(unittest.TestCase):
         self.calls.append((args, env))
         if args[:2] == ("cargo", "metadata"):
             return json.dumps({"packages": [{
-                "name": "optics-build", "source": self.source,
+                "name": "optics-build", "version": VERSION, "source": self.source,
                 "manifest_path": str(self.local / "crates/optics-build/Cargo.toml"),
             }]})
         if args[0] == "git" and "rev-parse" in args:
@@ -149,7 +149,7 @@ class SessionBuildTests(unittest.TestCase):
         self.assertTrue(env["PKG_CONFIG_PATH"].endswith(":/other/pc"))
         for key in ("OPTICS_BUILD_DIR", "OPTICS_DYNAMIC", "OPTICS_SOURCE_DIR"):
             self.assertNotIn(key, env)
-        self.assertTrue(any(cmd[:2] == ("git", "clone") and TAG in cmd for cmd, _ in self.calls))
+        self.assertTrue(any("fetch" in cmd and REV in cmd for cmd, _ in self.calls))
 
     def test_local_uses_locked_graph_and_builds_dynamic(self):
         self.enable_patch()
@@ -190,28 +190,28 @@ class SessionBuildTests(unittest.TestCase):
         self.assertEqual(env["OPTICS_STATIC"], "1")
 
     def test_warm_cache_works_offline_and_incomplete_cache_is_repaired(self):
-        prefix = optics.install_release(TAG, REV, self.env)
+        prefix = optics.install_release(VERSION, REV, self.env)
         self.calls.clear()
         offline = dict(self.env, CARGO_NET_OFFLINE="true")
-        self.assertEqual(optics.install_release(TAG, REV, offline), prefix)
+        self.assertEqual(optics.install_release(VERSION, REV, offline), prefix)
         self.assertEqual(self.calls, [])
         (prefix / "lib/liboptics_ui.a").unlink()
         with self.assertRaisesRegex(ValueError, "OFFLINE"):
-            optics.install_release(TAG, REV, offline)
-        self.assertEqual(optics.install_release(TAG, REV, self.env), prefix)
+            optics.install_release(VERSION, REV, offline)
+        self.assertEqual(optics.install_release(VERSION, REV, self.env), prefix)
         self.assertTrue(optics.installed(prefix, "1.2.3"))
 
     def test_cache_detects_corruption_and_manifest_substitution(self):
-        prefix = optics.install_release(TAG, REV, self.env)
+        prefix = optics.install_release(VERSION, REV, self.env)
         offline = dict(self.env, CARGO_NET_OFFLINE="true")
         for path in ("lib/liboptics_gfx.a", "include/optics/ui.h", "include/optics/gfx/shader_abi.h", optics.MANIFEST):
             with self.subTest(path=path):
                 (prefix / path).write_bytes(b"corrupt")
                 with self.assertRaisesRegex(ValueError, "OFFLINE"):
-                    optics.install_release(TAG, REV, offline)
-                optics.install_release(TAG, REV, self.env)
-                self.assertTrue(optics.cached(prefix, TAG, REV))
-        self.assertFalse(optics.cached(prefix, TAG, "b" * 40))
+                    optics.install_release(VERSION, REV, offline)
+                optics.install_release(VERSION, REV, self.env)
+                self.assertTrue(optics.cached(prefix, VERSION, REV))
+        self.assertFalse(optics.cached(prefix, VERSION, "b" * 40))
 
     def test_invalid_install_is_never_published(self):
         def corrupt_staging(*args, **kwargs):
@@ -221,12 +221,24 @@ class SessionBuildTests(unittest.TestCase):
             return result
         with patch.object(optics, "run", corrupt_staging):
             with self.assertRaisesRegex(ValueError, "incomplete Optics"):
-                optics.install_release(TAG, REV, self.env)
+                optics.install_release(VERSION, REV, self.env)
         self.assertFalse(list(self.root.parent.rglob(optics.MANIFEST)))
 
-    def test_moved_tag_stops_before_meson(self):
+    def test_locked_source_must_match_the_manifest_commit(self):
+        self.assertEqual(optics.resolve_optics(None), (VERSION, REV))
+        for source in (SOURCE[:-1] + "b", SOURCE.replace(REV, "b" * 40)):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "locked Optics"):
+                self.source = source
+                optics.resolve_optics(None)
+
+    def test_native_build_preserves_existing_source_tree(self):
+        with self.assertRaises(FileExistsError):
+            optics.compile_release(self.local, self.local / "build", self.root, VERSION, REV, self.env)
+        self.assertFalse(self.calls)
+
+    def test_wrong_checkout_stops_before_meson(self):
         with self.assertRaisesRegex(ValueError, "Cargo.lock pins"):
-            optics.install_release(TAG, "b" * 40, self.env)
+            optics.install_release(VERSION, "b" * 40, self.env)
         self.assertFalse(any(cmd[0] == "meson" for cmd, _ in self.calls))
 
     def test_unused_patch_or_unexpected_path_dependency_fails(self):
@@ -283,7 +295,7 @@ class SessionBuildTests(unittest.TestCase):
     def test_partial_or_mixed_patch_cannot_rewrite_lock(self):
         self.enable_patch()
         with (self.root / "Cargo.toml").open("a") as file:
-            file.write(f'optics-ui = {{git="{optics.OPTICS}",tag="{TAG}"}}\n')
+            file.write(f'optics-ui = {{git="{optics.OPTICS}",rev="{REV}"}}\n')
         for extra in ("", 'optics-ui = {path="../other/crates/optics-ui"}\n'):
             with self.config.open("a") as file:
                 file.write(extra)

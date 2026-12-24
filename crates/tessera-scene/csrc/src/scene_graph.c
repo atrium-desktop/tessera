@@ -151,8 +151,6 @@ void sg_data_transfer(sg_scene_data *data, tessera_scene *sc) {
     data->roots = nullptr;
     sc->root_count = data->root_count;
     data->root_count = 0;
-    for (int i = 0; i < SG_HUMAN_BONE_COUNT; ++i)
-        sc->human_bones[i] = data->human_bones[i];
 }
 
 optics_gfx_result sg_data_build(optics_gfx_device *dev, sg_scene_data *data, tessera_scene *sc) {
@@ -216,7 +214,6 @@ optics_gfx_result sg_data_build(optics_gfx_device *dev, sg_scene_data *data, tes
     sg_data_transfer(data, sc);
     sg_data_free(data); /* nodes/skins/roots transferred; nothing left */
     sg_update_worlds(sc);
-    sg_update_rest_world_rotations(sc);
     sg_update_skin_palettes(sc);
     return OPTICS_GFX_OK;
 }
@@ -323,25 +320,6 @@ TESSERA_SCENE_API uint32_t tessera_scene_primitive_count(const tessera_scene *sc
     return scene ? scene->prim_count : 0;
 }
 
-TESSERA_SCENE_API bool
-tessera_scene_humanoid_bone_position(const tessera_scene *scene,
-                                    const tessera_scene_humanoid_bone_position_opts *opts) {
-    if (!scene || !opts || !opts->bone_name || !opts->out_position)
-        return false;
-    const char *bone_name = opts->bone_name;
-    optics_gfx_vec3 *out_position = opts->out_position;
-    int bone = sg_human_bone_index(bone_name, false);
-    if (bone < 0)
-        return false;
-    int node = scene->human_bones[bone];
-    if (node < 0 || (uint32_t)node >= scene->node_count)
-        return false;
-    *out_position =
-        optics_gfx_vec3_make(scene->nodes[node].world.m[12], scene->nodes[node].world.m[13],
-                             scene->nodes[node].world.m[14]);
-    return true;
-}
-
 static optics_gfx_mat4 node_local(const tessera_scene_node *node) {
     optics_gfx_mat4 t =
         optics_gfx_mat4_translate(node->translation.x, node->translation.y, node->translation.z);
@@ -354,14 +332,8 @@ static optics_gfx_mat4 node_local(const tessera_scene_node *node) {
  *
  * glTF node arrays are not required to be topologically sorted, and a node's
  * parent link never changes after parse/build (`sg_read_node`/glb.c set it;
- * nothing mutates it afterwards). The previous implementation iterated the
- * whole node array `node_count` times to converge such a tree — O(n^2) matrix
- * multiplies per animated frame, which dominated the frame budget for a
- * skinned VRM avatar. Instead, compute a parents-before-children order once
- * (a depth-first walk from every root; roots are derived from the parent
- * links, not `scene->roots`, because the animation retargeter's scratch scene
- * has parent links but no root list) and fold each node's world from its
- * parent's in one linear pass.
+ * nothing mutates it afterwards). Cache a parents-before-children order
+ * to compute all world matrices in one linear pass.
  *
  * The walk is iterative so a pathological deep chain cannot overflow the C
  * stack, and a malformed parent cycle is broken rather than followed (a node
@@ -465,20 +437,6 @@ void sg_update_worlds(tessera_scene *scene) {
                           ? local
                           : optics_gfx_mat4_multiply(scene->nodes[parent].world, local);
     }
-}
-
-void sg_update_rest_world_rotations(tessera_scene *scene) {
-    if (!scene)
-        return;
-    for (uint32_t i = 0; i < scene->node_count; ++i)
-        scene->nodes[i].rest_world_rotation = scene->nodes[i].rest_rotation;
-    for (uint32_t pass = 0; pass < scene->node_count; ++pass)
-        for (uint32_t i = 0; i < scene->node_count; ++i) {
-            tessera_scene_node *node = &scene->nodes[i];
-            if (node->parent >= 0 && (uint32_t)node->parent < scene->node_count)
-                node->rest_world_rotation = optics_gfx_quat_normalize(optics_gfx_quat_multiply(
-                    scene->nodes[node->parent].rest_world_rotation, node->rest_rotation));
-        }
 }
 
 void sg_update_skin_palettes(tessera_scene *scene) {
@@ -612,7 +570,7 @@ TESSERA_SCENE_API void tessera_scene_draw(optics_gfx_frame *frame,
 
     /* glTF alpha semantics require all depth-writing OPAQUE/MASK draws before
      * depth-reading, non-writing BLEND draws. Source order remains stable
-     * within each phase for layered avatar materials. */
+     * within each phase for layered materials. */
     for (int blend_phase = 0; blend_phase < 2; ++blend_phase) {
         for (uint32_t ni = 0; ni < scene->node_count; ++ni) {
             const tessera_scene_node *n = &scene->nodes[ni];

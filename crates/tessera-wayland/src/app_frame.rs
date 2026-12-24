@@ -51,12 +51,23 @@ pub(crate) unsafe fn commit(
 
 pub(crate) unsafe fn promoted(surface: *mut SurfaceRec, now_ns: u64, held_ns: u64, ready: bool) {
     unsafe {
+        // now_ns can be shared across a batch of surfaces. Sample this latch
+        // separately before the diagnostic ioctl.
+        let latched_ns = crate::monotonic_ns();
+        // The promoted buffer retains its owned sync_file until it is retired.
+        // Inspect only an already resolved fd. Tracing must never export a point.
+        let fd = (*surface).dmabuf.as_ref().and_then(|buffer| {
+            let fd = buffer.acquire_fence.get();
+            (fd >= 0).then(|| std::os::fd::BorrowedFd::borrow_raw(fd))
+        });
+        let signal = tessera_telemetry::fence::sync_file_signal_time(fd);
         let ids = FeedbackIds(&(*surface).presentation_feedback);
         event(
             surface,
             now_ns,
             format_args!(
-                "event=promote held_ns={held_ns} acquire_ready={ready} feedback_ids={ids:?}"
+                "event=promote held_ns={held_ns} acquire_ready={ready} feedback_ids={ids:?} latched_ns={latched_ns} acquire_signal_mono_us={:?} acquire_status={signal}",
+                signal.micros()
             ),
         );
     }

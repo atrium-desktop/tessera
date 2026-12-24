@@ -23,9 +23,6 @@ use tessera_primitives::input::KeyAction;
 use tessera_primitives::input::KeyChar;
 use tessera_primitives::input::key_action;
 
-const FADE_RATE: f32 = 18.0;
-const SLIDE_RATE: f32 = 15.0;
-
 /// Use the same half-open interval for positions and distances. On an even
 /// ring a half-turn must choose the same direction for every card, including
 /// cards whose canonical positions cross the seam.
@@ -149,17 +146,9 @@ impl Reel {
 
     fn advance_visibility(&mut self, dt: f32) {
         let target = if self.open { 1.0 } else { 0.0 };
-        self.visibility = crate::widgets::motion::approach(
-            self.visibility,
-            target,
-            FADE_RATE,
-            dt,
-            self.reduced_motion,
-        );
-        self.anim_active = (self.visibility - target).abs() > 0.002;
-        if !self.anim_active {
-            self.visibility = target;
-        }
+        self.visibility =
+            tessera_design::motion::FADE.unit(self.visibility, target, dt, self.reduced_motion);
+        self.anim_active = self.visibility != target;
     }
 
     fn prepare(
@@ -239,7 +228,7 @@ impl Reel {
         // Reduced motion is a one-frame resolve, expressed once by `optics_ui::motion`
         // (`blend == 1.0`), so no separate branch is needed for the panel or
         // the fixed strip.
-        let blend = crate::widgets::motion::blend(SLIDE_RATE, dt, self.reduced_motion);
+        let blend = tessera_design::motion::TRACK.blend(dt, self.reduced_motion);
         let target_panel = AnimRect::from_rect(target.panel);
         let panel_anim = match self.animated_panel {
             Some(mut current) => {
@@ -321,10 +310,9 @@ impl Reel {
                     // makes the canonical -2 -> +2 representation change on the
                     // seam a -1 slot step instead of a jump.
                     let target_slot = *current + wrapped_slot(canonical as f32 - *current, ring);
-                    *current = crate::widgets::motion::approach(
+                    *current = tessera_design::motion::TRACK.advance(
                         *current,
                         target_slot,
-                        SLIDE_RATE,
                         dt,
                         self.reduced_motion,
                     );
@@ -491,7 +479,7 @@ impl Chrome for Reel {
 
         // The whole strip fades through the optics-ui opacity switch; per-item
         // dimming multiplies on top of it below.
-        frame.set_opacity(presentation.visibility);
+        let frame = &mut *tessera_design::materials::fade(frame, presentation.visibility);
         let design = self.design;
         let panel = to_ui(presentation.panel);
         let panel_material = preview::panel_material(&design);
@@ -501,7 +489,6 @@ impl Chrome for Reel {
             tessera_design::SurfaceRole::FloatingPanel,
             &design,
             panel,
-            presentation.visibility,
             panel_material,
             |frame| {
                 frame
@@ -561,7 +548,7 @@ impl Chrome for Reel {
             } else {
                 presentation.inactive_content_brightness
             };
-            frame.set_opacity(presentation.visibility * item_opacity);
+            let frame = &mut *tessera_design::materials::fade(frame, item_opacity);
             if hovered
                 && !selected
                 && let Some(visible) = visible_rect(presented.geometry.outer, presentation.panel)
@@ -655,7 +642,6 @@ impl Chrome for Reel {
             );
         }
         frame.clip_end();
-        frame.set_opacity(1.0);
     }
 
     fn prepare_reel(
@@ -1096,7 +1082,7 @@ mod tests {
         let target_anim = AnimCard::from_card(target);
         let mut current = from;
         let mut frames = 0;
-        let blend = crate::widgets::motion::blend(SLIDE_RATE, 1.0 / 120.0, false);
+        let blend = tessera_design::motion::TRACK.blend(1.0 / 120.0, false);
         while current.is_moving(target_anim) && frames < 600 {
             current = current.lerp(target_anim, blend);
             frames += 1;

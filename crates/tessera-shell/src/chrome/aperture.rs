@@ -400,7 +400,6 @@ impl Aperture {
             tessera_design::SurfaceRole::Chip,
             design,
             rect,
-            1.0,
             material,
             |_| {},
         );

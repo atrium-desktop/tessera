@@ -5,8 +5,8 @@
 //! types, and a breaking change to the public contract must fail here.
 
 use tessera_composite::presentation::{
-    AuxPlaneChange, AuxPlaneFacts, AuxPlanePlacement, AuxPlaneRole, AuxPlaneState,
-    OverlaySceneFacts, OverlaySurfaceFacts, plan_overlay,
+    AuxPlaneChange, AuxPlaneFacts, AuxPlanePlacement, AuxPlaneRole, OverlaySceneFacts,
+    OverlaySurfaceFacts, PerOutputPlaneState, plan_overlay,
 };
 use tessera_desktop::window::WindowId;
 use tessera_primitives::Rect;
@@ -78,25 +78,35 @@ fn accepted_plan_becomes_a_placement_and_buffer_updates_do_not_repaint_primary()
     assert_eq!(placement.window, WindowId(7));
     assert_eq!(placement.surface_id, 11);
 
-    let mut state = AuxPlaneState::default();
+    let mut state = PerOutputPlaneState::default();
     assert_eq!(
-        state.reconcile(Some(placement.clone())),
+        state.reconcile_output("DP-1", Some(placement.clone())),
         AuxPlaneChange::Activated
     );
     assert!(AuxPlaneChange::Activated.requires_primary_repaint());
 
-    let next_buffer = AuxPlanePlacement {
-        window: placement.window,
-        surface_id: 12,
-        output: placement.output.clone(),
-        target: placement.target,
-        zpos: placement.zpos,
-        role: AuxPlaneRole::AbovePrimary,
-        primary_zpos: None,
-    };
-    assert_eq!(state.reconcile(Some(next_buffer)), AuxPlaneChange::Updated);
+    let mut next = candidate();
+    next.buffer_id += 1;
+    next.generation += 1;
+    let plan = plan_overlay(scene(), Some(surface()), Some(&next), plane());
+    let next_buffer = AuxPlanePlacement::from_plan(&plan, "DP-1".into(), placement.target).unwrap();
+    assert_eq!(
+        state.reconcile_output("DP-1", Some(next_buffer)),
+        AuxPlaneChange::Updated
+    );
     assert!(!AuxPlaneChange::Updated.requires_primary_repaint());
-    assert_eq!(state.active().map(|active| active.surface_id), Some(12));
+    let sibling = AuxPlanePlacement {
+        surface_id: 12,
+        ..placement
+    };
+    assert_eq!(
+        state.reconcile_output("DP-1", Some(sibling)),
+        AuxPlaneChange::Replaced
+    );
+    assert_eq!(
+        state.active_for("DP-1").map(|active| active.surface_id),
+        Some(12)
+    );
 }
 
 #[test]
@@ -104,9 +114,9 @@ fn movement_repaints_primary_and_rejected_plan_never_activates() {
     let plan = plan_overlay(scene(), Some(surface()), Some(&candidate()), plane());
     let placement =
         AuxPlanePlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).unwrap();
-    let mut state = AuxPlaneState::default();
+    let mut state = PerOutputPlaneState::default();
     assert_eq!(
-        state.reconcile(Some(placement.clone())),
+        state.reconcile_output("DP-1", Some(placement.clone())),
         AuxPlaneChange::Activated
     );
 
@@ -114,17 +124,23 @@ fn movement_repaints_primary_and_rejected_plan_never_activates() {
         target: rect(300, 40, 640, 480),
         ..placement
     };
-    assert_eq!(state.reconcile(Some(moved)), AuxPlaneChange::Replaced);
+    assert_eq!(
+        state.reconcile_output("DP-1", Some(moved)),
+        AuxPlaneChange::Replaced
+    );
     assert!(AuxPlaneChange::Replaced.requires_primary_repaint());
 
     let mut rejected_scene = scene();
-    rejected_scene.session_locked = true;
+    rejected_scene.blocker = Some(tessera_composite::presentation::SceneBlocker::SessionLocked);
     let rejected = plan_overlay(rejected_scene, Some(surface()), Some(&candidate()), plane());
     assert!(
         AuxPlanePlacement::from_plan(&rejected, "DP-1".into(), rect(100, 100, 640, 480)).is_none()
     );
-    assert_eq!(state.reconcile(None), AuxPlaneChange::Deactivated);
-    assert!(state.active().is_none());
+    assert_eq!(
+        state.reconcile_output("DP-1", None),
+        AuxPlaneChange::Deactivated
+    );
+    assert!(state.active_for("DP-1").is_none());
 }
 
 #[test]
@@ -158,7 +174,7 @@ fn floating_shadowed_window_is_an_overlay_candidate_until_feedback_modulates_it(
 
 #[test]
 fn unified_presentation_policy_and_per_output_plane_state_contract() {
-    use tessera_composite::presentation::{OutputPlaneAssignment, PerOutputPlaneState};
+    use tessera_composite::presentation::OutputPlaneAssignment;
     use tessera_primitives::PresentationPolicy;
 
     assert_eq!(
@@ -317,4 +333,73 @@ fn desktop_occlusion_tracks_mixed_buffers_and_yields_to_plane_ownership() {
     let split = assess(&video, &[video.id]);
     assert_eq!(split.primary_only, ClientDamage::None);
     assert_eq!(split.total, ClientDamage::Area(video.damage.clone()));
+}
+
+#[test]
+fn video_plane_fallback_and_recovery_are_local_to_the_affected_output() {
+    use tessera_composite::presentation::{OverlayRejectReason as Reject, SceneBlocker};
+    use tessera_primitives::color::{ColorRange, YuvCoefficients};
+    use tessera_primitives::dmabuf::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
+
+    for format in [DRM_FORMAT_NV12, DRM_FORMAT_P010] {
+        let frame = SurfaceDmabuf {
+            drm_format: format,
+            yuv_color: Some((YuvCoefficients::Bt709, ColorRange::Limited)),
+            ..candidate()
+        };
+        let clear = OverlaySceneFacts {
+            child_parent_bounds: Some(scene().output),
+            shm_surfaces_for_window: 1,
+            ..scene()
+        };
+        let mut state = PerOutputPlaneState::default();
+        let accepted = plan_overlay(clear, Some(surface()), Some(&frame), plane());
+        let placement = |output: &str| {
+            AuxPlanePlacement::from_plan(&accepted, output.into(), surface().target).unwrap()
+        };
+        for output in ["DP-1", "DP-2"] {
+            assert_eq!(
+                state.reconcile_output(output, Some(placement(output))),
+                AuxPlaneChange::Activated
+            );
+        }
+        for reason in [
+            Reject::NotTopmost,
+            Reject::SoftwareCursorOverlap,
+            Reject::ChromeOverlap,
+            Reject::Scene(SceneBlocker::AcquirePending),
+            Reject::Scene(SceneBlocker::CapturePending),
+            Reject::UnsupportedMapping,
+            Reject::NoOverlayPlane,
+            Reject::PlaneFormat,
+            Reject::KmsRejected,
+        ] {
+            let mut scene = clear;
+            let mut hardware = plane();
+            let mut video = surface();
+            match reason {
+                Reject::NotTopmost => scene.candidate_is_topmost = false,
+                Reject::SoftwareCursorOverlap => scene.software_cursor_overlaps_candidate = true,
+                Reject::ChromeOverlap => scene.chrome_overlaps_candidate = true,
+                Reject::Scene(blocker) => scene.blocker = Some(blocker),
+                Reject::UnsupportedMapping => video.source = None,
+                Reject::NoOverlayPlane => hardware.available = false,
+                Reject::PlaneFormat => hardware.modifier_supported = false,
+                Reject::KmsRejected => hardware.kms_rejected = true,
+                _ => unreachable!(),
+            }
+            let plan = plan_overlay(scene, Some(video), Some(&frame), hardware);
+            assert_eq!(plan.rejection().unwrap().reason, reason);
+            let next = AuxPlanePlacement::from_plan(&plan, "DP-1".into(), video.target);
+            let change = state.reconcile_output("DP-1", next);
+            assert_eq!(change, AuxPlaneChange::Deactivated);
+            assert!(change.requires_primary_repaint());
+            assert!(state.active_for("DP-1").is_none());
+            assert_eq!(state.active_for("DP-2"), Some(&placement("DP-2")));
+            assert_eq!(
+                state.reconcile_output("DP-1", Some(placement("DP-1"))),
+                AuxPlaneChange::Activated
+            );
+        }
+    }
 }

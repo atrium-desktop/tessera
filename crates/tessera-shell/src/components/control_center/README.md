@@ -50,7 +50,7 @@ reserved edges. Only the active sheet contributes a body to the frame.
 
 **Controls card**, top to bottom:
 
-- **Header** — the persona disc (photo, live VRM, or initials; shared with the
+- **Header** — the persona disc (photo or built-in silhouette shared with the
   lock screen), display name, and `@user · host`, battery gauge, Settings, Lock, and
   Power icon buttons with tooltips. Power discloses a session strip —
   Suspend, Restart, Power off — and every action leaves through the

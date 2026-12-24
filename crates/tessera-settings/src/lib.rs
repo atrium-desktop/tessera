@@ -16,7 +16,6 @@ pub mod catalog;
 pub mod host;
 pub mod module;
 
-mod editor;
 mod kit;
 mod modules;
 

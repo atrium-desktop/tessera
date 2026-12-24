@@ -2425,6 +2425,7 @@ fn page_drill_in_and_out_animate_directionally_and_snap_with_reduced_motion() {
     panel.show_page(Page::Bluetooth, &mut out);
     assert_eq!(panel.page_slide_dir, 1.0);
     assert_eq!(panel.page_reveal.value, 0.0);
+    assert_eq!(panel.outgoing_page, Some(Page::Main));
     assert!(panel.anim_pending());
 
     panel.advance(0.016);
@@ -2433,14 +2434,48 @@ fn page_drill_in_and_out_animate_directionally_and_snap_with_reduced_motion() {
         panel.advance(0.016);
     }
     assert!(panel.page_reveal_settled());
+    assert_eq!(panel.outgoing_page, None);
 
     panel.show_page(Page::Main, &mut out);
     assert_eq!(panel.page_slide_dir, -1.0);
     assert_eq!(panel.page_reveal.value, 0.0);
+    assert_eq!(panel.outgoing_page, Some(Page::Bluetooth));
 
     panel.set_reduced_motion(true);
     assert!(panel.page_reveal_settled());
     assert_eq!(panel.page_reveal.value, 1.0);
+    assert_eq!(panel.outgoing_page, None);
+}
+
+#[test]
+fn microphone_to_main_crossfade_freezes_outgoing_height_and_renders_microphone_layer() {
+    let mut panel = ControlCenter::presented_for_test();
+    panel.set_reduced_motion(false);
+    panel.status.microphone_volume = Some(75);
+    panel.status.volume = Some(50);
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let i18n = Localizer::default();
+    let (windows, ws) = no_windows();
+    let mut out = ChromeEvents::default();
+
+    panel.show_page(Page::Microphone, &mut out);
+    panel.page_reveal.snap_to(1.0);
+    panel.outgoing_page = None;
+    let input = Input::new(DISPLAY, 0.016);
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    let mic_inner_h = (panel.sheet.card.h - layout::CARD_PAD * 2.0).max(1.0);
+
+    // Returning to Main captures Microphone as the outgoing layer with its
+    // frozen inner height so the fading-out page neither squashes nor flips to
+    // the Sound page.
+    panel.show_page(Page::Main, &mut out);
+    assert_eq!(panel.outgoing_page, Some(Page::Microphone));
+    assert!((panel.outgoing_height - mic_inner_h).abs() < 0.01);
+
+    // Mid-transition frame renders both incoming Main and outgoing Microphone
+    // cleanly under the card clip.
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    assert!(panel.page_reveal.value > 0.0 && panel.page_reveal.value < 1.0);
 }
 
 #[test]
@@ -2737,12 +2772,6 @@ fn indicator_spring_actually_overshoots() {
     // Regression: the indicator was tuned critically damped (ζ = 1.0), so the
     // "bounce" the comments and docs promised could not occur. The under-damped
     // tuning must cross its target before settling.
-    const {
-        assert!(
-            crate::widgets::tiered::INDICATOR_SPRING.damping < 1.0,
-            "the indicator must be under-damped to overshoot"
-        )
-    };
     let mut indicator = TieredIndicator::at(0);
     let mut overshot = false;
     for _ in 0..600 {

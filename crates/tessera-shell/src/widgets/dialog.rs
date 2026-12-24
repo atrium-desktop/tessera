@@ -67,7 +67,6 @@ pub fn place_modal_panel(frame: &mut Frame, id: &str, panel_rect: Rect, design: 
         SurfaceRole::ProminentPanel,
         design,
         panel_rect,
-        1.0,
         materials::surface(design, SurfaceRole::ProminentPanel),
         |_| {},
     );

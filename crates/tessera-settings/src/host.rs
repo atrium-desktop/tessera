@@ -71,7 +71,6 @@ pub struct SettingsHost {
     pub(crate) portrait_status: Option<Message>,
     pub(crate) wallpaper_picked: Option<(kit::WallpaperPickTarget, String)>,
     pub(crate) wallpaper_status: Option<kit::WallpaperPreviewStatus>,
-    pub(crate) editor: Option<std::cell::RefCell<crate::editor::Editor>>,
     pub(crate) preview_only: bool,
     connection: Connection,
     notice: Option<Notice>,
@@ -109,7 +108,6 @@ impl SettingsHost {
             portrait_status: None,
             wallpaper_picked: None,
             wallpaper_status: None,
-            editor: None,
             preview_only: true,
             connection: Connection::Connecting,
             notice: None,
@@ -304,7 +302,7 @@ impl SettingsHost {
     /// through); otherwise Escape clears the search query. Returns whether
     /// the host consumed the key.
     pub fn escape(&mut self) -> bool {
-        !self.overlay_open && (self.editor.take().is_some() || self.clear_search())
+        !self.overlay_open && self.clear_search()
     }
 
     /// Clear the search query. Returns whether there was one.

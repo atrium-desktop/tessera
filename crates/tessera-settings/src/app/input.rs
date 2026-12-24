@@ -1,11 +1,9 @@
 //! Wayland seat events folded into one optics-ui input snapshot per frame.
 
 use optics_ui::{Input, MouseButton};
-use tessera_wl_client::{AxisScroll, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KeyEvent, Keysym, Modifiers};
-
-/// Pixels one discrete wheel notch scrolls when the device reports only
-/// notches.
-const LINE_PIXELS: f32 = 48.0;
+use tessera_wl_client::{
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KeyEvent, Keysym, Modifiers, Scroll, ScrollFrame,
+};
 
 /// Accumulated seat state between two frames. Levels (cursor, held buttons,
 /// modifiers) persist; edges (presses, releases, scroll, text, keys) are
@@ -16,7 +14,9 @@ pub struct InputState {
     down: [bool; 3],
     pressed: [bool; 3],
     released: [bool; 3],
-    scroll: (f32, f32),
+    pub(super) scroll_frame: ScrollFrame,
+    steps: (f32, f32),
+    pixels: (f32, f32),
     text: String,
     keys: Vec<(i32, bool, bool)>,
     mods: u32,
@@ -44,7 +44,9 @@ impl InputState {
 
     pub fn pointer_left(&mut self) {
         self.cursor = None;
-        self.scroll = (0., 0.);
+        self.scroll_frame = ScrollFrame::default();
+        self.steps = (0., 0.);
+        self.pixels = (0., 0.);
         // A button held across the window edge must not stay latched.
         for index in 0..3 {
             if self.down[index] {
@@ -66,18 +68,13 @@ impl InputState {
         }
     }
 
-    pub fn axis(&mut self, horizontal: AxisScroll, vertical: AxisScroll) {
-        let pixels = |axis: AxisScroll| {
-            if axis.absolute != 0.0 {
-                axis.absolute as f32
-            } else {
-                axis.discrete as f32 * LINE_PIXELS
-            }
+    pub fn scroll(&mut self, delta: Scroll) {
+        let (total, x, y) = match delta {
+            Scroll::Steps(x, y) => (&mut self.steps, x, y),
+            Scroll::Pixels(x, y) => (&mut self.pixels, x, y),
         };
-        // Wayland reports movement into the document (right/down positive).
-        // Optics accepts the displacement of the content (left/up negative).
-        self.scroll.0 -= pixels(horizontal);
-        self.scroll.1 -= pixels(vertical);
+        total.0 += x;
+        total.1 += y;
     }
 
     pub fn modifiers(&mut self, modifiers: Modifiers) {
@@ -120,7 +117,8 @@ impl InputState {
     pub fn has_edges(&self) -> bool {
         self.pressed.iter().any(|&p| p)
             || self.released.iter().any(|&r| r)
-            || self.scroll != (0.0, 0.0)
+            || self.steps != (0., 0.)
+            || self.pixels != (0., 0.)
             || !self.text.is_empty()
             || !self.keys.is_empty()
     }
@@ -135,9 +133,8 @@ impl InputState {
             input.set_mouse_pressed(button, self.pressed[index]);
             input.set_mouse_released(button, self.released[index]);
         }
-        if self.scroll != (0.0, 0.0) {
-            input.set_scroll_pixels(self.scroll.0, self.scroll.1);
-        }
+        input.set_scroll(self.steps.0, self.steps.1);
+        input.set_scroll_pixels(self.pixels.0, self.pixels.1);
         if !self.text.is_empty() {
             input.set_text(&self.text);
         }
@@ -147,7 +144,8 @@ impl InputState {
         input.set_mods(self.mods);
         self.pressed = [false; 3];
         self.released = [false; 3];
-        self.scroll = (0.0, 0.0);
+        self.steps = (0., 0.);
+        self.pixels = (0., 0.);
         self.text.clear();
         self.keys.clear();
         input
@@ -255,38 +253,14 @@ mod tests {
     #[test]
     fn pointer_frames_accumulate_without_double_counting_discrete_steps() {
         let mut input = InputState::default();
-        input.axis(
-            AxisScroll {
-                absolute: 2.25,
-                discrete: 1,
-            },
-            AxisScroll::default(),
-        );
-        input.axis(
-            AxisScroll {
-                absolute: 1.5,
-                discrete: 0,
-            },
-            AxisScroll {
-                absolute: 0.,
-                discrete: -1,
-            },
-        );
-        assert_eq!(
-            input.take_frame((420., 360.), 0.016).scroll_pixels(),
-            (-3.75, LINE_PIXELS)
-        );
-        assert_eq!(
-            input.take_frame((420., 360.), 0.016).scroll_pixels(),
-            (0., 0.)
-        );
-        input.axis(
-            AxisScroll {
-                absolute: -12.,
-                discrete: 0,
-            },
-            AxisScroll::default(),
-        );
+        input.scroll(Scroll::Steps(-1., 1.));
+        input.scroll(Scroll::Pixels(-1.5, 0.));
+        input.scroll(Scroll::Steps(-0.25, 0.));
+        let frame = input.take_frame((420., 360.), 0.016);
+        assert_eq!(frame.scroll(), (-1.25, 1.));
+        assert_eq!(frame.scroll_pixels(), (-1.5, 0.));
+        assert!(!input.has_edges());
+        input.scroll(Scroll::Pixels(12., 0.));
         input.pointer_left();
         assert!(!input.has_edges());
     }

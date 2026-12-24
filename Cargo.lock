@@ -677,8 +677,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "optics-build"
-version = "0.0.121"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.121#e66e30c276b73796d66d6a6a6f17d79a228c1b3d"
+version = "0.0.124"
+source = "git+https://github.com/ming2k/optics?rev=9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae#9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -686,8 +686,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx"
-version = "0.0.121"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.121#e66e30c276b73796d66d6a6a6f17d79a228c1b3d"
+version = "0.0.124"
+source = "git+https://github.com/ming2k/optics?rev=9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae#9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -695,16 +695,16 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx-sys"
-version = "0.0.121"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.121#e66e30c276b73796d66d6a6a6f17d79a228c1b3d"
+version = "0.0.124"
+source = "git+https://github.com/ming2k/optics?rev=9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae#9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae"
 dependencies = [
  "optics-build",
 ]
 
 [[package]]
 name = "optics-ui"
-version = "0.0.121"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.121#e66e30c276b73796d66d6a6a6f17d79a228c1b3d"
+version = "0.0.124"
+source = "git+https://github.com/ming2k/optics?rev=9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae#9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -713,8 +713,8 @@ dependencies = [
 
 [[package]]
 name = "optics-ui-sys"
-version = "0.0.121"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.121#e66e30c276b73796d66d6a6a6f17d79a228c1b3d"
+version = "0.0.124"
+source = "git+https://github.com/ming2k/optics?rev=9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae#9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1103,6 +1103,7 @@ dependencies = [
  "flate2",
  "libc",
  "log",
+ "optics-build",
  "optics-gfx",
  "optics-gfx-sys",
  "optics-ui",
@@ -1183,14 +1184,11 @@ version = "0.0.134"
 dependencies = [
  "libc",
  "log",
+ "optics-build",
  "optics-gfx",
- "serde",
- "serde_json",
- "sha2",
  "tempfile",
  "tessera-image",
  "tessera-launch-services",
- "tessera-scene",
 ]
 
 [[package]]
@@ -1245,6 +1243,7 @@ version = "0.0.134"
 dependencies = [
  "libc",
  "log",
+ "optics-build",
  "optics-gfx",
  "proptest",
  "serde",
@@ -1300,6 +1299,7 @@ dependencies = [
 name = "tessera-design"
 version = "0.0.134"
 dependencies = [
+ "optics-build",
  "optics-ui",
  "tessera-desktop",
  "tessera-theme",
@@ -1384,6 +1384,7 @@ dependencies = [
  "ash",
  "libc",
  "log",
+ "optics-build",
  "optics-gfx",
  "optics-gfx-sys",
  "optics-ui",
@@ -1472,6 +1473,7 @@ dependencies = [
  "libc",
  "libseat",
  "log",
+ "optics-build",
  "optics-gfx",
  "pkg-config",
  "proptest",
@@ -1522,6 +1524,7 @@ dependencies = [
  "ash",
  "libc",
  "log",
+ "optics-build",
  "optics-gfx",
  "optics-gfx-sys",
  "optics-ui",
@@ -1551,6 +1554,7 @@ dependencies = [
  "flate2",
  "libc",
  "log",
+ "optics-build",
  "optics-gfx",
  "optics-ui",
  "percent-encoding",
@@ -1574,6 +1578,7 @@ dependencies = [
  "ash",
  "libc",
  "log",
+ "optics-build",
  "optics-gfx",
  "optics-gfx-sys",
  "optics-ui",
@@ -1599,6 +1604,7 @@ dependencies = [
 name = "tessera-telemetry"
 version = "0.0.134"
 dependencies = [
+ "libc",
  "serde",
 ]
 
@@ -1613,8 +1619,10 @@ dependencies = [
 name = "tessera-tests"
 version = "0.0.134"
 dependencies = [
+ "drm",
  "libc",
  "optics-ui",
+ "serde",
  "serde_json",
  "tempfile",
  "tessera-audit",
@@ -1633,6 +1641,7 @@ dependencies = [
  "tessera-primitives",
  "tessera-protocol",
  "tessera-shell",
+ "tessera-telemetry",
  "tessera-test-support",
  "tessera-wayland",
  "wayland-client",
@@ -1654,6 +1663,7 @@ version = "0.0.134"
 dependencies = [
  "libc",
  "log",
+ "optics-build",
  "optics-gfx",
  "optics-ui",
  "tessera-composite",

@@ -10,7 +10,11 @@ composites the surface tree into the current output frame.
 - Evaluate direct-scanout eligibility from physical identity: buffer extent,
   transform, and origin, plus an identity `wp_viewport` and a
   destination-space `opaque_region` where one applies.
-- Draw mapped surfaces in compositor z-order.
+- Evaluate per-output primary and auxiliary plane assignments from scene
+  facts. Keep surface identity separate from buffer generation. See
+  [ADR-0343](../../docs/adr/0343-video-plane-assignment.md).
+- Draw mapped surfaces in compositor z-order. Preserve siblings and shadow
+  anchors when a single DMA-BUF is assigned to an overlay.
 - Cache textures by surface generation and release unused GPU resources.
 - Create the gfx device configuration required by the compositor.
 - Stage GPU pixel readbacks, encode PNG/RGBA frames, composite cursor footprints,

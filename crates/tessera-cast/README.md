@@ -56,5 +56,5 @@ target/debug/tessera-cast sink --connect 127.0.0.1:7236 --play
 
 The [architecture and hardware results](../../docs/explanation/miracast-source.md)
 distinguish a displayed pattern from live desktop and audio validation.
-Use the [maintainer runbook](../../docs/dev/runbooks/miracast.md) for
+Use the [maintainer runbook](../../docs/dev/guides/runbooks/miracast.md) for
 receiver-specific checks, firewall diagnostics and release evidence.

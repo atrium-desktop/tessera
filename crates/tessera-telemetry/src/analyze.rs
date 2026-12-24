@@ -52,6 +52,12 @@ pub struct DiagnosisReport {
     pub frames_submitted: u64,
     pub direct_scanout_frames: u64,
     pub composited_frames: u64,
+    /// Includes all paths, even unknown codes from newer producers.
+    #[serde(default)]
+    pub submitted_by_path: std::collections::BTreeMap<String, u64>,
+    /// Input observations, independent of submit success or decode method.
+    #[serde(default)]
+    pub dmabuf_inputs: std::collections::BTreeMap<String, u64>,
     pub vblank_gaps: u64,
     pub max_vblank_gap_vblanks: u32,
     pub max_vblank_gap_ms: u64,
@@ -92,6 +98,14 @@ impl DiagnosisReport {
             self.max_vblank_gap_vblanks,
             self.max_vblank_gap_ms
         );
+        for (path, count) in &self.submitted_by_path {
+            if path != "direct_scanout" && path != "composited" {
+                let _ = writeln!(out, "  {path} submissions: {count}");
+            }
+        }
+        for (input, count) in &self.dmabuf_inputs {
+            let _ = writeln!(out, "  DMA-BUF input {input} observations={count}");
+        }
         let _ = writeln!(
             out,
             "  retries: {} total (untracked EBUSY: {}, max streak: {}) | zero-timeout wakes: {} | max acquire hold: {} ms",
@@ -130,15 +144,15 @@ pub fn diagnose_snapshot(profile: DiagnosticProfile, snapshot: &FlightSnapshot) 
         .saturating_sub(snapshot.started_mono_us)
         / 1_000;
 
-    let mut frames_submitted = 0u64;
-    let mut direct_scanout_frames = 0u64;
-    let mut composited_frames = 0u64;
+    let mut submitted_by_path = std::collections::BTreeMap::new();
+    let mut dmabuf_inputs = std::collections::BTreeMap::new();
     let mut path_transitions = 0u64;
     let mut last_primary_path: Option<FramePathCode> = None;
 
     let mut vblank_gaps = 0u64;
     let mut max_vblank_gap_vblanks = 0u32;
     let mut max_vblank_gap_us = 0u64;
+    let mut longest_gap_commit_us = 0u64;
 
     let mut retry_events = 0u64;
     let mut untracked_busy_retries = 0u64;
@@ -164,18 +178,18 @@ pub fn diagnose_snapshot(profile: DiagnosticProfile, snapshot: &FlightSnapshot) 
                 max_retry_streak = max_retry_streak.max(ev.d);
             }
             EventKind::FrameSubmitted => {
-                frames_submitted = frames_submitted.saturating_add(1);
                 let path = FramePathCode::from_u32(ev.d);
+                *submitted_by_path
+                    .entry(path.as_str().to_owned())
+                    .or_insert(0u64) += 1;
                 match path {
                     FramePathCode::DirectScanout => {
-                        direct_scanout_frames = direct_scanout_frames.saturating_add(1);
                         if last_primary_path == Some(FramePathCode::Composited) {
                             path_transitions = path_transitions.saturating_add(1);
                         }
                         last_primary_path = Some(path);
                     }
                     FramePathCode::Composited => {
-                        composited_frames = composited_frames.saturating_add(1);
                         if last_primary_path == Some(FramePathCode::DirectScanout) {
                             path_transitions = path_transitions.saturating_add(1);
                         }
@@ -187,7 +201,24 @@ pub fn diagnose_snapshot(profile: DiagnosticProfile, snapshot: &FlightSnapshot) 
             EventKind::VblankGap => {
                 vblank_gaps = vblank_gaps.saturating_add(1);
                 max_vblank_gap_vblanks = max_vblank_gap_vblanks.max(ev.d);
-                max_vblank_gap_us = max_vblank_gap_us.max(ev.a);
+                if ev.a > max_vblank_gap_us {
+                    max_vblank_gap_us = ev.a;
+                    longest_gap_commit_us = ev.c;
+                }
+            }
+            EventKind::DmabufInput => {
+                let role = if ev.flags & 1 != 0 { "root" } else { "child" };
+                let bytes = ev.d.to_le_bytes();
+                let format = if bytes.iter().all(u8::is_ascii_graphic) {
+                    String::from_utf8_lossy(&bytes).into_owned()
+                } else {
+                    format!("{:#010x}", ev.d)
+                };
+                let key = format!(
+                    "window={} slot={} {role} {format} modifier={:#x}",
+                    ev.a, ev.c, ev.b
+                );
+                *dmabuf_inputs.entry(key).or_insert(0u64) += 1;
             }
             EventKind::AppPromote => {
                 max_acquire_hold_ns = max_acquire_hold_ns.max(ev.a);
@@ -198,6 +229,15 @@ pub fn diagnose_snapshot(profile: DiagnosticProfile, snapshot: &FlightSnapshot) 
         }
     }
 
+    let frames_submitted = submitted_by_path.values().sum();
+    let count = |path: FramePathCode| {
+        submitted_by_path
+            .get(path.as_str())
+            .copied()
+            .unwrap_or_default()
+    };
+    let direct_scanout_frames = count(FramePathCode::DirectScanout);
+    let composited_frames = count(FramePathCode::Composited);
     let max_vblank_gap_ms = max_vblank_gap_us / 1_000;
     let max_acquire_hold_ms = max_acquire_hold_ns / 1_000_000;
     let mut findings = Vec::new();
@@ -237,24 +277,35 @@ pub fn diagnose_snapshot(profile: DiagnosticProfile, snapshot: &FlightSnapshot) 
     }
 
     // 2. Multi-vblank gap detector
-    if max_vblank_gap_vblanks >= 6 || max_vblank_gap_ms >= 50 {
+    // A flip interval includes time when the client had no new frame.
+    // Peak sequence distance and peak duration can come from different flips.
+    if vblank_gaps > 0 {
+        let (code, severity, title) = if max_vblank_gap_vblanks >= 6 || max_vblank_gap_ms >= 50 {
+            (
+                "scanout.severe_vblank_gap",
+                Severity::Critical,
+                "Long interval between page flips",
+            )
+        } else {
+            (
+                "scanout.minor_vblank_gap",
+                Severity::Warning,
+                "Multiple refresh cycles between page flips",
+            )
+        };
+        let latency = if longest_gap_commit_us == 0 {
+            "unavailable".to_owned()
+        } else {
+            format!("{longest_gap_commit_us} us")
+        };
         findings.push(Finding {
-            code: "scanout.severe_vblank_gap".into(),
-            severity: Severity::Critical,
-            title: "Severe multi-vblank presentation freeze".into(),
+            code: code.into(),
+            severity,
+            title: title.into(),
             detail: format!(
-                "{vblank_gaps} multi-vblank gap(s); worst gap skipped {max_vblank_gap_vblanks} \
-                 vblanks ({max_vblank_gap_ms} ms)."
-            ),
-        });
-    } else if vblank_gaps > 0 {
-        findings.push(Finding {
-            code: "scanout.minor_vblank_gap".into(),
-            severity: Severity::Warning,
-            title: "Minor dropped refreshes observed".into(),
-            detail: format!(
-                "{vblank_gaps} multi-vblank gap(s); worst gap skipped {max_vblank_gap_vblanks} \
-                 vblanks ({max_vblank_gap_ms} ms)."
+                "{vblank_gaps} multi-vblank interval(s). Maximum span {max_vblank_gap_vblanks} \
+                 refresh cycles. Longest interval {max_vblank_gap_ms} ms (commit to flip {latency}). \
+                 Client cadence or idle time can also cause gaps."
             ),
         });
     }
@@ -312,6 +363,8 @@ pub fn diagnose_snapshot(profile: DiagnosticProfile, snapshot: &FlightSnapshot) 
         frames_submitted,
         direct_scanout_frames,
         composited_frames,
+        submitted_by_path,
+        dmabuf_inputs,
         vblank_gaps,
         max_vblank_gap_vblanks,
         max_vblank_gap_ms,
@@ -334,6 +387,43 @@ mod tests {
         start_lease, stop_lease,
     };
     use std::sync::Mutex;
+
+    #[test]
+    fn reports_all_submissions_separately_from_input_observations() {
+        let mut events: Vec<_> = (0..8)
+            .map(|code| FlightEvent::frame_submitted(10, 0, 0, FramePathCode::from_u32(code)))
+            .collect();
+        events.push(FlightEvent::dmabuf_input(
+            9,
+            23,
+            0,
+            1,
+            u32::from_le_bytes(*b"NV12"),
+            false,
+        ));
+        let report = diagnose_snapshot(
+            DiagnosticProfile::Full,
+            &FlightSnapshot {
+                lease_id: 1,
+                facets: Facet::SCANOUT | Facet::APP_FRAME,
+                started_mono_us: 0,
+                snapshot_mono_us: 20,
+                active: false,
+                triggered: false,
+                triggered_mono_us: None,
+                dropped_events: 0,
+                events,
+            },
+        );
+        assert_eq!(report.frames_submitted, 8);
+        assert_eq!(report.submitted_by_path.len(), 8);
+        assert_eq!(report.submitted_by_path.values().sum::<u64>(), 8);
+        assert!(
+            report
+                .format_human()
+                .contains("window=23 slot=1 child NV12 modifier=0x0")
+        );
+    }
 
     static RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -364,6 +454,7 @@ mod tests {
 
         let snap = snapshot_lease(lease.lease_id, false, false, 1_100_000).expect("active lease");
         assert!(snap.active);
+        assert_eq!(snap.snapshot_mono_us, 1_100_000);
         assert_eq!(snap.events.len(), 2);
 
         // At lease deadline: hot-path probes disarm immediately, while the
@@ -373,11 +464,13 @@ mod tests {
         let meta = snapshot_lease(lease.lease_id, false, true, 1_500_100)
             .expect("frozen metadata during grace window");
         assert!(!meta.active);
+        assert_eq!(meta.snapshot_mono_us, 1_500_000);
         assert!(meta.events.is_empty());
 
         let final_snap = snapshot_lease(lease.lease_id, true, false, 1_500_200)
             .expect("frozen events during grace window");
         assert!(!final_snap.active);
+        assert_eq!(final_snap.snapshot_mono_us, meta.snapshot_mono_us);
         assert_eq!(final_snap.events.len(), 2);
         // Reaped after final read.
         assert!(snapshot_lease(lease.lease_id, true, false, 1_500_300).is_none());
@@ -439,6 +532,7 @@ mod tests {
         assert_eq!(snap.events.len(), 9);
 
         let report = diagnose_snapshot(DiagnosticProfile::Stutter, &snap);
+        assert_eq!(report.duration_ms, 1_010);
         assert_eq!(report.overall, Severity::Ok);
         assert_eq!(report.untracked_busy_retries, 5);
         assert_eq!(report.vblank_gaps, 0);
@@ -457,6 +551,7 @@ mod tests {
             events.push(FlightEvent::wait_wake(1_000_000 + i * 20, 0, 2));
             events.push(FlightEvent::retry(1_000_010 + i * 20, 0, 120, false, false));
         }
+        events.push(FlightEvent::vblank_gap(1_100_000, 33_333, 378201, 0, 4));
         events.push(FlightEvent::vblank_gap(
             1_450_000, 450_000, 378255, 8_400, 54,
         ));
@@ -480,11 +575,22 @@ mod tests {
                 .iter()
                 .any(|f| f.code == "compositor.retry_spin")
         );
-        assert!(
-            report
-                .findings
-                .iter()
-                .any(|f| f.code == "scanout.severe_vblank_gap")
-        );
+        let gap = report
+            .findings
+            .iter()
+            .find(|f| f.code == "scanout.severe_vblank_gap")
+            .unwrap();
+        assert!(gap.detail.contains("54 refresh cycles"));
+        assert!(gap.detail.contains("450 ms (commit to flip 8400 us)"));
+        let mut cadence = snap;
+        cadence.events = vec![FlightEvent::vblank_gap(1_100_000, 33_333, 378201, 0, 4)];
+        let report = diagnose_snapshot(DiagnosticProfile::DirectScanout, &cadence);
+        let gap = report
+            .findings
+            .iter()
+            .find(|f| f.code == "scanout.minor_vblank_gap")
+            .unwrap();
+        assert!(gap.detail.contains("commit to flip unavailable"));
+        assert!(!gap.title.contains("dropped"));
     }
 }

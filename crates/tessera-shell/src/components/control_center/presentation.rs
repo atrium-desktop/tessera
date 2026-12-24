@@ -130,6 +130,9 @@ impl ControlCenter {
     /// Record the icon control under the pointer this frame; the tooltip
     /// appears after a short dwell.
     pub(super) fn hover_tip(&mut self, tip: Tip, anchor: Rect) {
+        if self.rendering_outgoing {
+            return;
+        }
         self.tip_seen = true;
         if self.tip.map(|(current, _)| current) != Some(tip) {
             self.tip_dwell = 0.0;
@@ -207,8 +210,8 @@ impl ControlCenter {
             w: width,
             h: 26.0,
         };
-        let original_opacity = f.opacity();
-        f.set_opacity(self.tip_reveal * original_opacity);
+
+        let f = &mut *tessera_design::materials::fade(f, self.tip_reveal);
         let original = f.theme();
         f.set_theme(themes::hud(&hud));
         let mut tip_body = materials::surface(&self.design, SurfaceRole::Tooltip);
@@ -219,7 +222,6 @@ impl ControlCenter {
             SurfaceRole::Tooltip,
             &self.design,
             rect,
-            self.tip_reveal * original_opacity,
             tip_body,
             |f| {
                 f.centered(rect.w, rect.h, |f| {
@@ -228,7 +230,6 @@ impl ControlCenter {
             },
         );
         f.set_theme(original);
-        f.set_opacity(original_opacity);
     }
 }
 

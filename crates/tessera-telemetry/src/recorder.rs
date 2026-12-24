@@ -81,6 +81,7 @@ pub struct FlightSnapshot {
     pub lease_id: u64,
     pub facets: u32,
     pub started_mono_us: u64,
+    /// End of the recorded interval. A later read cannot extend a frozen lease.
     pub snapshot_mono_us: u64,
     pub active: bool,
     pub triggered: bool,
@@ -270,7 +271,7 @@ pub fn snapshot_lease(
         lease_id: session.lease_id,
         facets: session.facets,
         started_mono_us: session.started_mono_us,
-        snapshot_mono_us: now_mono_us,
+        snapshot_mono_us: now_mono_us.min(session.expires_mono_us),
         active: !(stop || expired),
         triggered: session.triggered_mono_us.is_some(),
         triggered_mono_us: session.triggered_mono_us,

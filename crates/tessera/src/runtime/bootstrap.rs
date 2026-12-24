@@ -73,24 +73,6 @@ pub(super) fn init_shell_and_chrome(
     // compositor raises it with `ShellCommand::BatteryAlert` (ADR-0297).
     // The dock is registered after the config is loaded below, so the pushed
     // catalog already carries the resolved `[dock]` pinned list.
-    let mut input_acc = InputAccumulator::default();
-    // Seed the chrome's logical extent so widgets can lay out before the first
-    // resize arrives. The server's output geometry (backend + overrides) is
-    // authoritative; the host size is the nested fallback.
-    {
-        let logical = server
-            .output_infos()
-            .first()
-            .map(|o| o.geometry.logical_size());
-        let (w, h) = logical
-            .map(|s| (s.w as f32, s.h as f32))
-            .unwrap_or_else(|| {
-                let sz = host.size();
-                (sz.w as f32, sz.h as f32)
-            });
-        input_acc.display_size = (w, h);
-    }
-
     // Compositing of client surfaces.
     let interaction_domain_processes = InteractionDomainProcesses::default();
     let interaction_domain_render_targets: std::collections::BTreeMap<
@@ -115,6 +97,29 @@ pub(super) fn init_shell_and_chrome(
     // delivering it to the focused client.
     let keymap = build_keymap(config);
     log::info!("keybinds: {} active", keymap.len());
+
+    // Start on the primary output, even when the desktop spans multiple displays.
+    let primary = server.output_infos().first();
+    let size = primary
+        .map(|output| output.geometry.logical_size())
+        .unwrap_or_else(|| host.size());
+    let input_acc = InputAccumulator::new((size.w as f32, size.h as f32));
+    let (x, y) = input_acc.cursor;
+    if let Host::Drm(drm) = host {
+        // Invert the physical-to-logical conversion in dispatch_physical_input
+        // so the first relative motion continues from the visible cursor.
+        let scale = primary
+            .map(|output| output.geometry.scale.as_f32())
+            .unwrap_or_else(|| drm.scale());
+        let factor = scale / drm.scale();
+        drm.seed_pointer_position((x * factor, y * factor));
+    }
+    // A button press can precede the first hardware motion.
+    server.forward_input(
+        &[tessera_primitives::input::InputEvent::pointer_move_to(x, y)],
+        &keymap,
+    );
+
     // Touchpad swipe bindings, same layering: `[[gesture]]` entries over the
     // built-in defaults (ADR-0082). Rebuilt alongside the keymap on reload.
     let gesture_map = build_gesture_map(config);

@@ -19,8 +19,9 @@ use super::{
     layout::{MAX_VISIBLE, Stack, grows_up},
 };
 use crate::component::{IconSet, Reserved};
-use crate::components::sheet::{REVEAL_SPRING, SheetLayout, sheet_layout};
+use crate::components::sheet::{SheetLayout, sheet_layout};
 use crate::widgets::motion::Spring;
+use tessera_design::motion::SLIDE;
 use tessera_desktop::hot_zone::SheetAnchor;
 
 /// How long a toast stays on screen after it was posted.
@@ -97,13 +98,7 @@ impl EchoToast {
         let mut spring = Spring::new(from);
         let mut remaining = elapsed.as_secs_f32();
         while remaining > 0.0 {
-            spring.advance_substep(
-                1.0 - from,
-                REVEAL_SPRING,
-                remaining.min(0.1),
-                1.0 / 60.0,
-                false,
-            );
+            SLIDE.advance(&mut spring, 1.0 - from, remaining.min(0.1), false);
             remaining -= 0.1;
         }
         spring.value.clamp(0.0, 1.0)
@@ -200,8 +195,8 @@ impl Chrome for EchoToast {
             if opacity <= 0.001 {
                 continue;
             }
-            let original = f.opacity();
-            f.set_opacity(opacity);
+
+            let f = &mut *tessera_design::materials::fade(f, opacity);
             Cards {
                 design: &design,
                 icons: &self.icons,
@@ -211,7 +206,6 @@ impl Chrome for EchoToast {
                 dismiss_label: None,
             }
             .draw(f, &posted.notification, slot, visible_count - stack.visible);
-            f.set_opacity(original);
         }
     }
 
@@ -368,7 +362,7 @@ mod tests {
     fn banners_follow_the_sheet_spring_and_respect_reduced_motion() {
         let mut spring = Spring::new(0.0);
         for tick in 1..=7 {
-            spring.advance_substep(1.0, REVEAL_SPRING, 0.05, 1.0 / 60.0, false);
+            SLIDE.advance(&mut spring, 1.0, 0.05, false);
             let age = Duration::from_millis(tick * 50);
             let enter = EchoToast::opacity_for(age, false);
             let exit = EchoToast::opacity_for(TOAST_HOLD + age, false);

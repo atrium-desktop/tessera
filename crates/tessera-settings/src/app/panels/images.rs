@@ -4,13 +4,13 @@ use crate::kit::PortraitChange;
 use optics_gfx::Device;
 use std::io::Read;
 use std::path::Path;
-use tessera_avatar::persona::{Portrait, PortraitConfig, VrmCamera};
+use tessera_avatar::persona::PortraitConfig;
 use tessera_i18n::Message;
 use tessera_image::RgbaImage;
 use tessera_wl_client::{WakeReceiver, WakeSender, WakeSignal, wake_channel};
 
 struct Thumbnail {
-    image: Option<RgbaImage>,
+    image: RgbaImage,
     status: Option<Message>,
 }
 
@@ -106,29 +106,22 @@ impl Loader {
         panels: &mut Panels,
         host: &mut SettingsHost,
     ) -> bool {
-        let mut updated = panels.receive_editor(device, host);
+        let mut updated = false;
         if let Ok(result) = self.selected.try_recv() {
             host.portrait_status = match result {
                 Err(error) => Some(error),
                 Ok(result) => {
-                    let new_image = result
-                        .image
-                        .map(|image| {
-                            Image::from_bytes(
-                                device,
-                                image.width(),
-                                image.height(),
-                                optics_gfx::Format::Rgba8Unorm,
-                                image.as_raw(),
-                            )
-                        })
-                        .transpose();
+                    let image = result.image;
+                    let new_image = Image::from_bytes(
+                        device,
+                        image.width(),
+                        image.height(),
+                        optics_gfx::Format::Rgba8Unorm,
+                        image.as_raw(),
+                    );
                     match new_image {
                         Ok(texture) => {
-                            if panels.portrait.is_some() {
-                                device.wait_idle();
-                            }
-                            panels.portrait = texture;
+                            panels.portrait = Some(texture);
                             result.status
                         }
                         Err(_) => Some(Message::AccountFailed),
@@ -148,9 +141,6 @@ impl Loader {
                 optics_gfx::Format::Rgba8Unorm,
                 image.as_raw(),
             ) {
-                if panels.wallpaper.is_some() {
-                    device.wait_idle();
-                }
                 panels.wallpaper = Some(texture);
                 return true;
             }
@@ -159,12 +149,9 @@ impl Loader {
     }
 }
 
-// The VRM runtime owns device-local resources. A one-off offscreen render
-// on this worker avoids blocking the window or sharing its Vulkan queue.
-// Only the small premultiplied portrait crosses the thread boundary.
 fn thumbnail(action: Option<PortraitChange>, preview: bool, title: &str) -> PhotoResult {
     use Message::AccountFailed;
-    use optics_gfx::{Canvas, CanvasPassOptions, Surface};
+
     let config = PortraitConfig::current();
     let status = action.as_ref().map(|_| {
         if preview {
@@ -176,7 +163,9 @@ fn thumbnail(action: Option<PortraitChange>, preview: bool, title: &str) -> Phot
     let photo = if let Some(PortraitChange::Photo(path)) = &action {
         let path = match path {
             Some(path) => path.clone(),
-            None => match super::chooser::choose(title).map_err(|_| AccountFailed)? {
+            None => match super::chooser::choose_filtered(title, super::chooser::FileFilter::Image)
+                .map_err(|_| AccountFailed)?
+            {
                 Some(path) => path,
                 None => return Err(Message::AccountCancelled),
             },
@@ -191,48 +180,12 @@ fn thumbnail(action: Option<PortraitChange>, preview: bool, title: &str) -> Phot
     } else {
         None
     };
-    let device = Device::new(true, &[], &[], 1).map_err(|_| AccountFailed)?;
-    let portrait = if let Some(image) = &photo {
-        Some(Portrait::from_image(&device, image).map_err(|_| AccountFailed)?)
-    } else {
-        let custom;
-        let sources = match action {
-            Some(PortraitChange::Automatic) => {
-                custom = PortraitConfig::new(config.candidates().to_vec());
-                &custom
-            }
-            _ => &config,
-        };
-        let loaded = Portrait::load(&device, sources, VrmCamera::default());
-        loaded.map_err(|_| AccountFailed)?
-    };
-    let image = if let Some(portrait) = portrait {
-        let (w, h) = portrait.texture().size();
-        let surface = Surface::offscreen_readback(&device, w, h).map_err(|_| AccountFailed)?;
-        let mut canvas = Canvas::new(&surface).map_err(|_| AccountFailed)?;
-        let mut frame = surface.begin_frame().map_err(|_| AccountFailed)?;
-        let session = canvas
-            .begin_session(
-                &mut frame,
-                CanvasPassOptions {
-                    clear: Some(0),
-                    ..Default::default()
-                },
-            )
-            .map_err(|_| AccountFailed)?;
-        session.draw_image(portrait.texture(), 0., 0., w as f32, h as f32);
-        session.end().map_err(|_| AccountFailed)?;
-        frame
-            .submit()
-            .and_then(optics_gfx::SubmittedFrame::present)
-            .map_err(|_| AccountFailed)?;
-        let mut pixels = vec![0; (w * h * 4) as usize];
-        surface
-            .read_pixels(&mut pixels)
-            .map_err(|_| AccountFailed)?;
-        Some(RgbaImage::from_raw(w, h, pixels).ok_or(AccountFailed)?)
-    } else {
-        None
+    let image = match &photo {
+        Some(image) => PortraitConfig::photo_pixels(image),
+        None if matches!(action, Some(PortraitChange::Automatic)) => {
+            PortraitConfig::new(config.candidates().to_vec()).pixels()
+        }
+        None => config.pixels(),
     };
     if !preview {
         match action {
@@ -286,10 +239,9 @@ impl Panels {
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires Vulkan and a locally installed avatar.vrm"]
-fn installed_vrm_produces_a_masked_thumbnail_without_saving() {
+fn automatic_portrait_produces_a_masked_thumbnail_without_saving() {
     let result = thumbnail(Some(PortraitChange::Automatic), true, "").unwrap();
-    let image = result.image.unwrap();
+    let image = result.image;
     assert_eq!(image.get_pixel(0, 0)[3], 0);
     assert!(
         image

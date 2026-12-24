@@ -18,7 +18,6 @@ pub use runtime::run;
 /// `drain_input` pattern. Keeping level state separate from per-frame edges
 /// guarantees a press/release edge can never leak into the next frame and
 /// trigger phantom clicks in immediate-mode widgets.
-#[derive(Default)]
 struct InputAccumulator {
     cursor: (f32, f32),
     mouse_down: [bool; 3],
@@ -26,6 +25,15 @@ struct InputAccumulator {
 }
 
 impl InputAccumulator {
+    fn new(display_size: (f32, f32)) -> Self {
+        // The first frame already evaluates hot zones before any pointer motion.
+        Self {
+            cursor: (display_size.0 * 0.5, display_size.1 * 0.5),
+            mouse_down: [false; 3],
+            display_size,
+        }
+    }
+
     /// Mirror of `optics_ui::Input::set_mouse_down` so callers can update the
     /// level state alongside the per-frame snapshot through the same
     /// `optics_ui::MouseButton` key.
@@ -47,3 +55,9 @@ pub mod bluetooth;
 mod host_command;
 mod host_system;
 pub mod network;
+
+#[test]
+fn startup_cursor_is_centered_in_logical_space() {
+    let input = InputAccumulator::new((1280.0, 720.0));
+    assert_eq!(input.cursor, (640.0, 360.0));
+}

@@ -102,6 +102,10 @@ unsafe extern "C" fn feedback_resource_destroy(resource: *mut ffi::wl_resource) 
             return;
         }
         (*rec).presentation_feedback.retain(|&f| f != resource);
+        (*rec).submitted_feedback.retain_mut(|(_, batch)| {
+            batch.resources.retain(|&f| f != resource);
+            !batch.resources.is_empty()
+        });
         (*rec)
             .pending_presentation_feedback
             .retain(|&f| f != resource);

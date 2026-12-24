@@ -88,7 +88,7 @@ and the explicit `[[bin]]` names in each manifest, not by this record.
 Rules 1–3 are a repository convention enforced by a gate, not a System
 Invariant: a violation breaks consistency and tooling, not process correctness,
 so it does not meet the blast-radius condition of
-[Invariants](../dev/invariants.md) §3 and carries no `INV-` tag. Rule 4 is
+[Invariants](../dev/standards/invariants.md) §3 and carries no `INV-` tag. Rule 4 is
 review guidance and has no mechanical check.
 
 ## Consequences
@@ -151,7 +151,7 @@ review guidance and has no mechanical check.
 ## Verification
 
 `cargo run -p xtask -- package-conformity` (CI job `fmt-and-clippy`, Gate A in
-[Development Workflow](../dev/workflow.md)) runs
+[Development Workflow](../dev/guides/workflow.md)) runs
 `naming_violations` in `xtask/src/tasks/package_conformity.rs` over every
 package `cargo metadata` reports and fails on any package whose name breaks
 rule 1 or whose directory breaks rules 2–3. Its unit tests cover accepted

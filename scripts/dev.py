@@ -47,8 +47,8 @@ def main(command="", *args):
         build.verify_binaries(build.profile_dir(build.target_dir(), "release"), local=None)
     elif command == "ci-optics":
         src = Path(args[0]).resolve()
-        tag, revision = optics.resolve_optics(None)
-        optics.compile_release(src, src / "build", Path("/usr/local"), tag, revision, os.environ)
+        version, revision = optics.resolve_optics(None)
+        optics.compile_release(src, src / "build", Path("/usr/local"), version, revision, os.environ)
     elif command == "exec" and args:
         env = optics.build_env(optics.local_checkout(), for_command=True)
         env["TESSERA_OPTICS_READY"] = "1"

@@ -101,4 +101,4 @@ rendering, local compute or AI inference) and verify low baseline utilization
 (`intel_gpu_top`, `amdgpu_top`, or `nvidia-smi`). Note that switching to a
 spare VT transfers DRM master only and does **not** free VRAM or halt
 `/dev/dri/renderD*` queues on the original VT (see
-[Vertical Quality Assurance Architecture](../quality-assurance.md#critical-caveat-vt-switching-does-not-free-vt1-gpu-resources)).
+[Vertical Quality Assurance Architecture](../internals/quality-assurance.md#critical-caveat-vt-switching-does-not-free-vt1-gpu-resources)).

@@ -139,16 +139,12 @@ impl Chrome for Dock {
         let drag_removing = drag_active && drag_section == Some(DropSection::Remove);
         let remove_target = if drag_removing { 1.0 } else { 0.0 };
         if drag_active {
-            self.drag_remove_progress = crate::widgets::motion::approach(
+            self.drag_remove_progress = tessera_design::motion::FEEDBACK.unit(
                 self.drag_remove_progress,
                 remove_target,
-                DRAG_REMOVE_FADE_SPEED,
                 dt,
                 self.reduced_motion,
             );
-            if remove_target == 0.0 && self.drag_remove_progress < 0.01 {
-                self.drag_remove_progress = 0.0;
-            }
         } else {
             self.drag_remove_progress = 0.0;
         }
@@ -227,14 +223,12 @@ impl Chrome for Dock {
         out.scene_changed |= self.reanchor_app_menu(&tiles, &icon_rects, disp);
 
         let dock_material = materials::surface(&self.design, SurfaceRole::Dock);
-        f.set_opacity(surface_progress);
         materials::place_floating(
-            f,
+            &mut materials::fade(f, surface_progress),
             "tessera-dock",
             SurfaceRole::Dock,
             &self.design,
             panel_rect,
-            surface_progress,
             dock_material,
             |f| {
                 f.column()
@@ -242,7 +236,6 @@ impl Chrome for Dock {
                     .show(|_| {});
             },
         );
-        f.set_opacity(1.0);
 
         let previous_hit = self
             .hovered_tile
@@ -529,7 +522,7 @@ impl Chrome for Dock {
 
     fn damage_pending(&self) -> bool {
         self.menu_retire_frames > 0
-            || self.motion.settled_drain_frames > 0
+            || self.motion.settled_this_frame
             || self.hover_drain_frames > 0
             || self.drag_retire_frames > 0
     }
@@ -690,7 +683,7 @@ impl Chrome for Dock {
         }
         if self.effective_autohide()
             && self.autohide_reveal() <= 0.001
-            && self.motion.settled_drain_frames == 0
+            && !self.motion.settled_this_frame
             && self.menu_retire_frames == 0
             && self.hover_drain_frames == 0
             && self.drag_retire_frames == 0
@@ -1072,7 +1065,7 @@ impl Dock {
                     continue;
                 }
                 eased.push(Self::spring(state, target, dt, self.reduced_motion));
-                let drifting = (state.value - target).abs() > 0.15 || state.velocity.abs() > 0.5;
+                let drifting = !tessera_design::motion::MAGNIFY.settled(state, target);
                 unsettled |= drifting;
             }
             // The bubble's owner is released by `render`, which is the pass that
@@ -1081,7 +1074,7 @@ impl Dock {
             // resolution from a second copy of the geometry disagreed with the
             // painted frame and released the bubble the moment it appeared.
             if self.was_magnific_animating && !unsettled {
-                self.motion.settled_drain_frames = SETTLED_DRAIN_FRAMES;
+                self.motion.settled_this_frame = true;
             }
             self.was_magnific_animating = unsettled;
             self.sizes_stepped_in_prepass = true;
@@ -1110,8 +1103,7 @@ impl Dock {
             }
             let target = if wants_tooltip { 1.0 } else { 0.0 };
             self.motion.advance_tooltip(target, dt, self.reduced_motion);
-            if target == 0.0 && self.tooltip_alpha() < 0.001 {
-                self.motion.tooltip_alpha = 0.0;
+            if target == 0.0 && self.tooltip_alpha() == 0.0 {
                 self.tooltip_tile = None;
             }
         }
@@ -1128,12 +1120,12 @@ impl Dock {
             return false;
         }
         let tooltip_waiting = self.hovered_tile.is_some() && self.hover_elapsed < TOOLTIP_DWELL;
-        let target = if self.tooltip_tile.is_some() {
+        let target = if self.hovered_tile.is_some() && !tooltip_waiting {
             1.0
         } else {
             0.0
         };
-        let tooltip_fading = (target - self.tooltip_alpha()).abs() > 0.001;
+        let tooltip_fading = target != self.tooltip_alpha();
         tooltip_waiting || tooltip_fading
     }
 

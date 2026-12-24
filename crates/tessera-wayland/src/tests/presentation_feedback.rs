@@ -2,8 +2,7 @@
 
 use super::*;
 
-#[test]
-fn presentation_wire_reports_only_sampled_buffers_and_preserves_sequence_carry() {
+fn setup() -> (Server, WireClient, u32, u32, u32, u32) {
     let mut server = Server::new_without_listener().unwrap();
     server.set_outputs(vec![test_output()]);
     let mut client = WireClient::connect(&mut server);
@@ -17,12 +16,6 @@ fn presentation_wire_reports_only_sampled_buffers_and_preserves_sequence_carry()
     let presentation = client.send_bind(registry, global("wp_presentation"));
     let pixels = client.send_bind(registry, global("wp_single_pixel_buffer_manager_v1"));
     let wm = client.send_bind(registry, global("xdg_wm_base"));
-    let words = |values: &[u32]| {
-        values
-            .iter()
-            .flat_map(|v| v.to_ne_bytes())
-            .collect::<Vec<_>>()
-    };
     let surface = client.alloc_id();
     client.send(compositor, 0, &words(&[surface]));
     let xdg = client.alloc_id();
@@ -44,6 +37,16 @@ fn presentation_wire_reports_only_sampled_buffers_and_preserves_sequence_carry()
         .2
         .clone();
     client.send(xdg, 4, &serial);
+    (server, client, registry, surface, presentation, pixels)
+}
+
+fn words(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+}
+
+#[test]
+fn presentation_wire_reports_only_sampled_buffers_and_preserves_sequence_carry() {
+    let (mut server, mut client, registry, surface, presentation, pixels) = setup();
     let request_feedback = |client: &mut WireClient| {
         let id = client.alloc_id();
         client.send(presentation, 1, &words(&[surface, id]));
@@ -92,6 +95,7 @@ fn presentation_wire_reports_only_sampled_buffers_and_preserves_sequence_carry()
             assert_eq!(connector, "DP-1");
             std::num::NonZeroU64::new(91)
         },
+        None,
     );
     // Feedback for a subsequent bufferless commit can describe the retained content.
     let carried = request_feedback(&mut client);
@@ -132,4 +136,87 @@ fn presentation_wire_reports_only_sampled_buffers_and_preserves_sequence_carry()
         "same commit must receive one presentation time"
     );
     assert!(stamps[2] >= stamps[1]);
+}
+
+#[test]
+fn flip_feedback_survives_replacement_and_retirement_is_not_presentation() {
+    use tessera_primitives::completion::{FlipSignal, FlipStamp};
+    let (mut server, mut client, registry, surface, presentation, pixels) = setup();
+    let mut globals = Vec::new();
+    let registry2 = client.send_get_registry();
+    client
+        .roundtrip(&mut server, registry2, &mut globals)
+        .unwrap();
+    let output = globals.iter().find(|g| g.interface == "wl_output").unwrap();
+    let outputs = [
+        client.send_bind(registry2, output),
+        client.send_bind(registry2, output),
+    ];
+    let submit = |server: &mut Server, client: &mut WireClient, red| {
+        let id = client.alloc_id();
+        client.send(presentation, 1, &words(&[surface, id]));
+        let cb = client.alloc_id();
+        client.send(surface, 3, &words(&[cb]));
+        let buffer = client.alloc_id();
+        client.send(pixels, 1, &words(&[buffer, red, 0, 0, u32::MAX]));
+        client.send(surface, 1, &words(&[buffer, 0, 0]));
+        client.send(surface, 6, &[]);
+        client.roundtrip(server, registry, &mut Vec::new()).unwrap();
+        let (signal, receipt) = FlipSignal::pending();
+        server.send_frame_callbacks_with_output_samples(
+            104,
+            PresentedSurfaces::All,
+            Some(&["DP-1"]),
+            &|_| None,
+            Some(&mut |connector| {
+                assert_eq!(connector, "DP-1");
+                Some(receipt.clone())
+            }),
+        );
+        server.resolve_presentation_feedback();
+        client.roundtrip(server, registry, &mut Vec::new()).unwrap();
+        assert!(
+            client
+                .object_events
+                .iter()
+                .any(|(obj, op, _)| *obj == cb && *op == 0)
+        );
+        assert!(!client.object_events.iter().any(|(obj, _, _)| *obj == id));
+        (id, signal)
+    };
+    let (first, flip) = submit(&mut server, &mut client, 0);
+    let (second, retire) = submit(&mut server, &mut client, u32::MAX);
+    flip.presented(FlipStamp {
+        monotonic_ns: 3_000_000_042,
+        sequence: (1 << 32) + 5,
+        hardware_clock: true,
+        vsync: true,
+        variable_refresh: false,
+    });
+    retire.retired();
+    server.resolve_presentation_feedback();
+    server.resolve_presentation_feedback();
+    client
+        .roundtrip(&mut server, registry, &mut Vec::new())
+        .unwrap();
+    let events: Vec<_> = client
+        .object_events
+        .iter()
+        .filter(|(obj, _, _)| *obj == first || *obj == second)
+        .cloned()
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            (first, 0, words(&[outputs[0]])),
+            (first, 0, words(&[outputs[1]])),
+            (first, 1, words(&[0, 3, 42, 16_666_666, 1, 5, 7])),
+            (second, 2, vec![])
+        ]
+    );
+    let (_, late) = submit(&mut server, &mut client, 0);
+    drop(client);
+    server.dispatch();
+    late.presented(Default::default());
+    server.resolve_presentation_feedback();
 }

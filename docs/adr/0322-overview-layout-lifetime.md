@@ -184,7 +184,7 @@ The desktop automation suite checks spatial ordering, fractional scale,
 stacking, focus changes and minimization. The controlled SHM fixture checks
 whole-frame streaming and exact partial damage on a private socket.
 
-Follow the [overview verification guide](../dev/verification/overview-pacing.md)
+Follow the [overview verification guide](../dev/guides/verification/overview-pacing.md)
 for the workload matrix, trace collection, physical flips and gesture checks.
-The [trace reference](../dev/triage/overview-pacing.md) defines timing fields
+The [trace reference](../dev/internals/investigations/overview-pacing.md) defines timing fields
 and instrumentation limits. Rendering time alone cannot prove display cadence.

@@ -10,12 +10,11 @@ defaults; they are not the same as authenticated Actor principals.
 
 | Responsibility | Owner |
 |----------------|-------|
-| Presentation profile and account defaults | `tessera-shell::persona` |
-| Still-image and VRM source precedence | `tessera-shell::persona` with the `persona` feature |
-| Still-image normalization and live reload | `tessera-shell::persona::portrait` |
-| VRM parsing, animation, and offscreen texture | `tessera-shell::persona::portrait` |
+| Presentation profile and account defaults | `tessera_avatar::persona` |
+| Photo selection and built-in portrait | `tessera_avatar::persona` with the `persona` feature |
+| Still-image normalization and live reload | `tessera_avatar::persona::portrait` |
 | Ring, fallback colors, and initials scale | `tessera-design` |
-| Portrait size, placement, camera, and motion trigger | Presentation host |
+| Portrait size and placement | Presentation host |
 
 The complete source and reload contract is documented in the
 [Persona Reference](../../reference/persona.md). The
@@ -30,7 +29,7 @@ module boundary is recorded in
 | `LockHero` | 1 px neutral hairline | Appearance-aware disc and initials | Centered lock composition |
 
 The host supplies portrait size. Every role remains circular and uses the
-role's initials scale when no portrait is available. Dynamic host context may
+role's initials scale if texture upload fails. Dynamic host context may
 override fallback colors: the lock screen adapts its fallback to the selected
 appearance and background while retaining the `LockHero` ring and typography.
 
@@ -38,7 +37,7 @@ appearance and background while retaining the `LockHero` ring and typography.
 
 User customization changes profile content, not the design role. The ordered
 `PortraitConfig` contract resolves canonical Tessera still images,
-freedesktop-compatible faces, and the canonical VRM. The same immutable
+freedesktop-compatible faces, and the built-in silhouette. The same immutable
 configuration drives initial loading and filesystem observation, so custom
 content appears consistently across every consumer. Future display-name and
 behavior settings belong to the same presentation profile rather than the

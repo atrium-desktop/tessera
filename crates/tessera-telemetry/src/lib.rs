@@ -9,6 +9,7 @@
 pub mod analyze;
 pub mod event;
 pub mod facets;
+pub mod fence;
 pub mod recorder;
 
 pub use analyze::{DiagnosisReport, Finding, Severity, diagnose_snapshot};

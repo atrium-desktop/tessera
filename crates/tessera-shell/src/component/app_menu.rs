@@ -724,7 +724,6 @@ impl AppMenu {
             &design,
             main_layout,
             MENU_RADIUS,
-            1.0,
             |frame| {
                 render_menu_contents(
                     frame,
@@ -762,7 +761,6 @@ impl AppMenu {
                 &design,
                 sub_layout,
                 SUBMENU_RADIUS,
-                1.0,
                 |frame| {
                     render_menu_contents(
                         frame, &design, menu_theme, sub_rect.w, sub_rect.h, sub_groups, true,

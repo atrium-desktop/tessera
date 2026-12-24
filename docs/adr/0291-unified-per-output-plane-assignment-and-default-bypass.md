@@ -12,6 +12,7 @@ negative_knowledge: true
 
 - Status: Accepted
 - Date: 2026-12-06
+- Amended by: [ADR-0346](0346-video-plane-visibility-and-commit.md) for video visibility and mixed commits.
 - Deciders: Tessera Maintainers
 - Supersedes policy gates in: [ADR-0235](0235-overlay-offload-is-a-topmost-opaque-single-surface-candidate.md), [ADR-0268](0268-per-output-overlay-offload-and-overlay-only-commits.md), [ADR-0286](0286-video-underlay-is-its-own-policy.md)
 - Amends: [ADR-0277](0277-subsurface-video-underlay-with-primary-hole-punching.md), [ADR-0289](0289-frame-loop-lock-freedom-quiescent-chrome-and-underlay-fallthrough.md)

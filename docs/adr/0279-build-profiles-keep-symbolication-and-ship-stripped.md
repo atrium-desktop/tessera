@@ -119,14 +119,14 @@ It fails closed on:
 The public pages (`README.md`, the how-to, the tutorial) state the profile
 shape independently because the documentation scope firewall forbids them to
 link into `docs/dev/`. The maintainer page
-([Local Verification](../dev/local-verification.md#profiles)) owns the full
+([Local Verification](../dev/guides/local-verification.md#profiles)) owns the full
 table and the rationale. No page promises symbols that the linker removes.
 
 ### Invariants & Behavioral Boundaries
 
 This record mints no `INV-` tag. The contract is a build-time gate, not a
 system invariant with process-corruption blast radius, and the
-[admissibility rules](../dev/invariants.md) reject tagging it. The enforcement
+[admissibility rules](../dev/standards/invariants.md) reject tagging it. The enforcement
 mechanism is `cargo xtask check-profile`, which runs in CI's mechanical gate
 job.
 

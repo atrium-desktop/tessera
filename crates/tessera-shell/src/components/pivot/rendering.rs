@@ -274,7 +274,13 @@ pub(super) fn render_pivot(
     i18n: &Localizer,
 ) -> RenderOutcome {
     let progress = motion.visibility.clamp(0.0, 1.0);
+    let frame = &mut *materials::fade(frame, smoothstep(progress));
+    // Even a transparent first frame owns keyboard focus. Lay out the
+    // editor so the first IME commit includes its cursor rectangle.
     let focused = state.is_open();
+    if !focused && frame.opacity() <= 0.001 {
+        return RenderOutcome::None;
+    }
     let type_scale = design.typography;
     let muted = design.colors.menu_text_heading;
 
@@ -286,18 +292,9 @@ pub(super) fn render_pivot(
         tessera_design::SurfaceRole::ProminentPanel,
         design,
         panel,
-        progress,
         panel_mat,
         |_| {},
     );
-
-    // Harmonized interior opacity: slightly delayed fade-in so text never pops
-    // ahead of the floating surface.
-    let content_opacity = smoothstep(((progress - 0.12) / 0.88).clamp(0.0, 1.0));
-    if content_opacity <= 0.001 {
-        return RenderOutcome::None;
-    }
-    frame.set_opacity(content_opacity);
 
     let mut outcome = RenderOutcome::None;
 
@@ -661,7 +658,6 @@ pub(super) fn render_pivot(
         frame.clip_end();
     }
 
-    frame.set_opacity(1.0);
     outcome
 }
 

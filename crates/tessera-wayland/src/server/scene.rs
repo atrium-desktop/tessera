@@ -1017,13 +1017,13 @@ impl Server {
         let occluded = self.occluded_window_ids_with(visible);
         // A frame streamed offscreen still presents the surfaces it samples;
         // their presentation feedback completes with it (ADR-0122, ADR-0186).
-        self.complete_presentation_feedback(
+        self.submit_presentation_feedback(
             visible,
             &occluded,
-            false,
             PresentedSurfaces::All,
             None,
             &|_| None,
+            None,
         );
         let transition_now_ms = self.now_ms();
         let mut sent = 0;
@@ -1764,6 +1764,22 @@ impl Server {
     /// client toplevels and subsurfaces in that order.
     pub fn overlay_frames(&self) -> Vec<SurfacePixels<'_>> {
         self.overlay_frames_with_cursor(true)
+    }
+
+    /// Label a live overlay from this scene without exporting resource addresses.
+    pub fn overlay_role(&self, id: usize) -> &'static str {
+        if self.state.cursor_surface as usize == id {
+            "cursor"
+        } else if self
+            .state
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.icon as usize == id)
+        {
+            "drag-icon"
+        } else {
+            "input-popup"
+        }
     }
 
     /// Overlay frames with optional client-cursor inclusion. Input-method

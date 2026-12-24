@@ -763,7 +763,7 @@ fn retired_buffer_waits_for_display_and_gpu_completion() {
     );
     server.dispatch();
     assert_eq!(server.state.retired_buffer_releases.len(), 1);
-    flip.presented();
+    flip.presented(Default::default());
     server.dispatch();
     assert!(server.state.retired_buffer_releases.is_empty());
 }

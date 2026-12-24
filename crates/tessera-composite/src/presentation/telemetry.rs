@@ -45,6 +45,16 @@ pub enum FramePath {
 }
 
 impl FramePath {
+    /// One frame may submit several output groups. Report a stable auxiliary
+    /// path independent of group order, matching the aggregate commit rule.
+    pub fn note_aux_commit(&mut self, underlay: bool) {
+        if underlay {
+            *self = Self::Underlay;
+        } else if *self != Self::Underlay {
+            *self = Self::Overlay;
+        }
+    }
+
     /// Stable lowercase identifier for logs and IPC snapshots.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -569,6 +579,16 @@ fn percentile(sorted: &[u32], p: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auxiliary_only_commits_are_distinct_from_gpu_composition() {
+        let mut path = FramePath::default();
+        path.note_aux_commit(false);
+        assert_eq!(path, FramePath::Overlay);
+        path.note_aux_commit(true);
+        path.note_aux_commit(false);
+        assert_eq!(path, FramePath::Underlay);
+    }
+
     use super::*;
 
     fn sample_profile(total_us: u32, commit_us: u32, path: FramePath) -> FrameProfile {

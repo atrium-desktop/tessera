@@ -5,7 +5,7 @@ use super::{
 };
 use std::collections::HashMap;
 
-const REFLOW_SECONDS: f32 = 0.18;
+use tessera_design::motion::REFLOW_SECONDS;
 
 #[derive(Clone)]
 struct Track {

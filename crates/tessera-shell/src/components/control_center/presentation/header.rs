@@ -235,8 +235,7 @@ impl ControlCenter {
         )
     }
 
-    /// The portrait disc: the configured photo or VRM, else initials on a
-    /// flat disc, inside a thin accent ring.
+    /// User photo or built-in portrait inside a thin accent ring.
     fn render_avatar(&self, f: &mut Frame, center: (f32, f32)) {
         let hud = self.panel_colors();
         let style = self.design.avatars.for_role(AvatarRole::PersonaHeader);

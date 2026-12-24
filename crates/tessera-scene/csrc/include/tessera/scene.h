@@ -12,8 +12,7 @@
  *   - Indexed primitives with POSITION, NORMAL, optional TEXCOORD_0, and
  *     JOINTS_0/WEIGHTS_0 GPU skinning.
  *   - Single scene/node tree; mutable TRS poses compose into world matrices.
- *   - glTF animation sampling (STEP/LINEAR/CUBICSPLINE) and external VRM
- *     Animation 1.0 clips retargeted onto VRM 0.x or VRM 1.0 humanoid rigs.
+ *   - glTF animation sampling (STEP/LINEAR/CUBICSPLINE).
  *   - Per-primitive materials may be installed by the host; callers may
  *     still override every primitive with one material at draw time.
  */
@@ -113,23 +112,13 @@ typedef struct tessera_scene_bounds_opts {
 TESSERA_SCENE_API bool tessera_scene_bounds(const tessera_scene *scene,
                                           const tessera_scene_bounds_opts *opts);
 
-typedef struct tessera_scene_humanoid_bone_position_opts {
-    const char *bone_name;
-    optics_gfx_vec3 *out_position;
-} tessera_scene_humanoid_bone_position_opts;
-
-/* Current model-space position of a VRM humanoid bone (e.g. "head" or "hips"). */
-TESSERA_SCENE_API bool
-tessera_scene_humanoid_bone_position(const tessera_scene *scene,
-                                    const tessera_scene_humanoid_bone_position_opts *opts);
-
 typedef struct tessera_scene_load_animation_glb_opts {
     const void *bytes;
     size_t byte_count;
     tessera_scene_animation **out;
 } tessera_scene_load_animation_glb_opts;
 
-/* Load animation from a binary glTF/VRMA file and bind its channels to `target`. */
+/* Load animation from a binary glTF file and bind its channels to `target`. */
 OPTICS_GFX_NODISCARD TESSERA_SCENE_API optics_gfx_result tessera_scene_load_animation_glb(
     const tessera_scene *target, const tessera_scene_load_animation_glb_opts *opts);
 TESSERA_SCENE_API tessera_scene_animation *

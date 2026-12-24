@@ -6,7 +6,7 @@ Canonical terms for Tessera authority, automation, and Agent integration.
 |---|---|---|
 | Actor | An authenticated subject that can perceive or attempt actions: a human, Agent, or trusted system component. | An input device or Agent runtime process. |
 | Principal | Durable identity used by the compositor authority model. | A display label. |
-| Persona | User-facing profile content shared by shell surfaces, including account defaults, display name, portrait, and motion behavior. | An authenticated principal or authorization source. |
+| Persona | User-facing profile content shared by shell surfaces, including account defaults, display name and static portrait. | An authenticated principal or authorization source. |
 | Agent identity | A paired Agent principal and its approved capability ceiling. | One live IPC connection. |
 | Actor binding | One principal bound to one live broker connection. Observation leases use this binding. | Durable Agent identity. |
 | Actor session | One TTL/idle-bounded execution context tied to a connection and optional principal, with quotas and cascading revocation. | Durable principal or desktop login session. |

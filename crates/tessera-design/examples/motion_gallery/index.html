@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tessera · Motion gallery</title>
+<style>
+:root { color-scheme:dark; font:15px system-ui,sans-serif; background:#101315; color:#eff4f4; accent-color:#9bedc8 }
+body { max-width:1100px; margin:auto; padding:32px 5vw }
+h1 { font-size:clamp(28px,5vw,46px); letter-spacing:-.04em; margin:8px 0 }
+small,output { color:#9bedc8; font:13px monospace }
+p { color:#b7c2c6; margin:6px 0 22px; line-height:1.5 }
+header { position:sticky; top:0; background:#101315; padding:14px 0; z-index:1 }
+nav,section { display:flex; align-items:center; flex-wrap:wrap; gap:16px }
+button,select { padding:9px 16px; background:#253037; color:inherit; font:inherit; border:none; border-radius:20px; cursor:pointer }
+button:first-child { color:#112b23; background:#9bedc8; min-width:95px }
+input[type=range] { flex:1; min-width:90px }
+section { margin-top:14px }
+main { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); gap:12px }
+article { padding:18px; border-radius:16px; background:#1c2125 }
+b { font-weight:550 }
+output { float:right; font-variant-numeric:tabular-nums }
+svg { width:100%; display:block; margin:10px 0 }
+.track { height:4px; border-radius:4px; background:#39464a; margin:12px 7px 5px }
+i { display:block; width:14px; height:14px; border-radius:50%; background:#9bedc8; position:relative; transform:translate(-50%,-5px) }
+</style>
+<small>TESSERA &nbsp; / &nbsp; DESIGN</small>
+<h1>Motion gallery</h1>
+<p>Compare normalized responses over 500 ms. Dismiss starts at full visibility. Each dot follows the sampled value.</p>
+<header>
+<nav>
+<button id="play">Play</button>
+<button id="restart">Replay</button>
+<select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value=".5">0.5×</option><option value=".25" selected>0.25×</option></select>
+<label><input type="checkbox" id="reverse"> Reverse at 100 ms</label>
+<label><input type="checkbox" id="reduce"> Reduced motion</label>
+</nav>
+<section><input aria-label="Frame" type="range" min="0" max="60" value="12" id="time"><output id="ms"></output></section>
+</header>
+<main></main>
+<p>120 Hz samples from tessera-design and Optics. The plots show profile values before component-specific geometry and opacity mapping.</p>
+<script>
+const samples = {/*SAMPLES*/};
+const byId = id => document.getElementById(id);
+const [play,restart,speed,reverse,reduce,time,ms] = ['play','restart','speed','reverse','reduce','time','ms'].map(byId);
+reduce.checked = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const rows = Object.entries(samples).map(([name, tracks]) => {
+  const row = document.createElement('article');
+  row.innerHTML = '<output></output><b>'+ name +'</b><svg viewBox="0 0 300 80" aria-hidden="true">'+
+    '<path d="M0 10H300 M0 72H300 M60 0V80 M120 0V80 M180 0V80 M240 0V80" stroke="#364045"/>'+
+    '<polyline fill="none" stroke="#9bedc8" stroke-width="2"/><path stroke="#bccaff" d="M0 0V80"/></svg><div class="track"><i></i></div>';
+  document.querySelector('main').append(row);
+  return {tracks,line:row.querySelector('polyline'),cursor:row.querySelector('path:last-child'),
+          dot:row.querySelector('i'),value:row.querySelector('output')};
+});
+let request, start;
+function draw(updateCurve=false) {
+  const tick = +time.value;
+  ms.textContent = Math.round(tick*500/time.max)+' ms';
+  for (const row of rows) {
+    const values = row.tracks[Number(reverse.checked)+2*Number(reduce.checked)];
+    if (updateCurve) row.line.setAttribute('points',values.map((v,i)=>[i*5,72-v*62].join(',')).join(' '));
+    row.cursor.setAttribute('transform','translate('+tick*5+' 0)');
+    row.dot.style.left = row.value.textContent = (values[tick]*100).toFixed(1)+'%';
+  }
+}
+function pause() {
+  cancelAnimationFrame(request);
+  request = null;
+  play.textContent = 'Play';
+}
+function animate(now) {
+  time.value = Math.round((now-start)*speed.value*time.max/500);
+  draw();
+  if (time.value === time.max) pause();
+  else request = requestAnimationFrame(animate);
+}
+function resume() {
+  pause();
+  if (time.value === time.max) time.value = 0;
+  start = performance.now()-time.value*500/time.max/speed.value;
+  play.textContent = 'Pause';
+  request = requestAnimationFrame(animate);
+}
+play.onclick = () => request ? pause() : resume();
+restart.onclick = () => { time.value = 0; resume(); };
+speed.onchange = () => { if (request) resume(); };
+time.oninput = () => { pause(); draw(); };
+reverse.onchange = reduce.onchange = () => draw(true);
+draw(true);
+</script>
+</html>

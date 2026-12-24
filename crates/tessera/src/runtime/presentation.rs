@@ -22,6 +22,31 @@ pub(super) use output_pass::{
 };
 
 impl CompositorRuntime<'_> {
+    /// All submission paths share one boundary between callback pacing and
+    /// display completion. Resolve receipts only for sampled client requests.
+    pub(super) fn notify_submission(
+        &mut self,
+        time_ms: u32,
+        presented: PresentedSurfaces<'_>,
+        outputs: Option<&[&str]>,
+        sample: &dyn Fn(&str) -> Option<std::num::NonZeroU64>,
+    ) {
+        match self.host {
+            Host::Drm(drm) => self.server.send_frame_callbacks_with_output_samples(
+                time_ms,
+                presented,
+                outputs,
+                sample,
+                Some(&mut |name| drm.pending_flip_receipt(name)),
+            ),
+            Host::Nested(_) | Host::Headless(_) => {
+                self.server.send_frame_callbacks_with_output_samples(
+                    time_ms, presented, outputs, sample, None,
+                )
+            }
+        };
+    }
+
     /// Invalidate gfx's per-image damage history across the union surface and
     /// every per-output target, and mark every target as owing a presentation.
     pub(super) fn invalidate_all_surface_damage(&mut self) {
@@ -514,7 +539,7 @@ impl CompositorRuntime<'_> {
             // would be pure waste. Release any retired client buffers whose
             // prior composited GPU read is already fenced/complete so clients
             // never deadlock on `NoDamage` (ADR-0250, `[INV-ARCH-159]`).
-            self.release_idle_retired_buffers();
+            self.release_idle_retired_buffers()?;
             let callbacks_sent = self.presentation.frame_callbacks_allowed()
                 && self
                     .server
@@ -527,7 +552,6 @@ impl CompositorRuntime<'_> {
         }
         if let Some(outcome) =
             self.reconcile_plane_bypass_and_scanout(bypass::BypassFrameState {
-                session_locked,
                 cursor_hidden,
                 cursor_shape,
                 cursor_position,

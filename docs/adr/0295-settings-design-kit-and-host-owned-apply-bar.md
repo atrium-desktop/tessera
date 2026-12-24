@@ -30,7 +30,7 @@ page column capped at a reading measure.
 ## Decision
 
 1. **Tokens in `tessera-design`.** Visual styling is a design specification
-   (`docs/dev/invariants.md`). The Settings color planes (`SettingsColors`,
+   (`docs/dev/standards/invariants.md`). The Settings color planes (`SettingsColors`,
    with literals in `colors.rs` like every product color), page tints
    (`PageTint`), metrics (`SettingsMetrics`), and theme builder live in
    `tessera-design`. Type sizes come from the product `TypeScale`.

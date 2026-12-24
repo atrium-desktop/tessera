@@ -198,12 +198,9 @@ The change applies the next time `tessera-lock` starts.
 
 ## Set a Lock-Screen Avatar
 
-Avatars are loaded only by the `centered` presentation; `cinematic` and `bsod`
-remain typographic. Still images (`face.*` in
-`$XDG_DATA_HOME/tessera/avatars/` or `~/.face`), VRM models (`avatar.vrm`),
-VRMA motion libraries (`motions/idle/` and `motions/actions/`), and live
-transactional reload follow the single shared persona contract documented in
-the [Persona Reference](../reference/persona.md).
+The centered layout displays your [account photo](../reference/persona.md)
+or the built-in silhouette. Change it in **Settings → User Accounts**.
+The cinematic and BSOD layouts remain typographic.
 
 See [How to Configure Locking and Idle](lock-and-idle.md) for automatic
 timeouts and the [Session Service Commands](../reference/session-services.md)

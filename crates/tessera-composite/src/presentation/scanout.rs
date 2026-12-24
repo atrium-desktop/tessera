@@ -92,15 +92,7 @@ impl PrimaryPlanePlan {
 /// silent, ad-hoc `return None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ScanoutRejectReason {
-    SessionLocked,
-    CapturePending,
-    ApertureFreeze,
-    SurfaceTransition,
-    Vista,
-    Reel,
-    MirrorPresent,
-    WorkspaceGlow,
-    Ink,
+    Scene(super::SceneBlocker),
     VisibleShellPixels,
     ClientOverlay,
     SoftwareCursor,
@@ -152,15 +144,7 @@ impl std::fmt::Display for ScanoutRejection {
 impl ScanoutRejectReason {
     pub fn label(self) -> &'static str {
         match self {
-            Self::SessionLocked => "session-locked",
-            Self::CapturePending => "capture-pending",
-            Self::ApertureFreeze => "aperture-freeze",
-            Self::SurfaceTransition => "surface-transition",
-            Self::Vista => "vista",
-            Self::Reel => "window-switcher",
-            Self::MirrorPresent => "mirror-present",
-            Self::WorkspaceGlow => "workspace-glow",
-            Self::Ink => "ink",
+            Self::Scene(reason) => reason.label(),
             Self::VisibleShellPixels => "visible-shell-pixels",
             Self::ClientOverlay => "client-overlay",
             Self::SoftwareCursor => "software-cursor",
@@ -194,18 +178,7 @@ impl std::fmt::Display for ScanoutRejectReason {
 /// into them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScanoutSceneFacts {
-    pub session_locked: bool,
-    /// A mirrored physical output shares this scene. Direct scanout would
-    /// replace the shared framebuffer on the source CRTC only, leaving the
-    /// mirror on a stale composite.
-    pub mirror_present: bool,
-    pub capture_pending: bool,
-    pub aperture_freeze: bool,
-    pub transition_pending: bool,
-    pub vista_active: bool,
-    pub reel_active: bool,
-    pub workspace_glow_active: bool,
-    pub ink_active: bool,
+    pub blocker: Option<super::SceneBlocker>,
     pub shell_visible_pixels: bool,
     /// The first chrome component behind `shell_visible_pixels`, named in the
     /// rejection so the log points at the culprit.
@@ -235,32 +208,8 @@ impl ScanoutSceneFacts {
 }
 
 pub fn evaluate_scene(facts: ScanoutSceneFacts) -> Result<(), ScanoutRejectReason> {
-    if facts.session_locked {
-        return Err(ScanoutRejectReason::SessionLocked);
-    }
-    if facts.mirror_present {
-        return Err(ScanoutRejectReason::MirrorPresent);
-    }
-    if facts.capture_pending {
-        return Err(ScanoutRejectReason::CapturePending);
-    }
-    if facts.aperture_freeze {
-        return Err(ScanoutRejectReason::ApertureFreeze);
-    }
-    if facts.transition_pending {
-        return Err(ScanoutRejectReason::SurfaceTransition);
-    }
-    if facts.vista_active {
-        return Err(ScanoutRejectReason::Vista);
-    }
-    if facts.reel_active {
-        return Err(ScanoutRejectReason::Reel);
-    }
-    if facts.workspace_glow_active {
-        return Err(ScanoutRejectReason::WorkspaceGlow);
-    }
-    if facts.ink_active {
-        return Err(ScanoutRejectReason::Ink);
+    if let Some(blocker) = facts.blocker {
+        return Err(ScanoutRejectReason::Scene(blocker));
     }
     if facts.shell_visible_pixels {
         return Err(ScanoutRejectReason::VisibleShellPixels);
@@ -350,7 +299,9 @@ pub fn evaluate_surface(
         || surface.geometry.transition_size.is_some()
         || surface.geometry.minimize_warp.is_some()
     {
-        return Err(ScanoutRejectReason::SurfaceTransition);
+        return Err(ScanoutRejectReason::Scene(
+            crate::presentation::SceneBlocker::SurfaceTransition,
+        ));
     }
     if surface.geometry.transform != output_transform {
         return Err(ScanoutRejectReason::NonTrivialTransform);
@@ -740,12 +691,14 @@ mod tests {
     #[test]
     fn mirrored_output_prevents_direct_scanout() {
         let facts = ScanoutSceneFacts {
-            mirror_present: true,
+            blocker: Some(crate::presentation::SceneBlocker::MirrorPresent),
             ..eligible_scene()
         };
         assert_eq!(
             evaluate_scene(facts),
-            Err(ScanoutRejectReason::MirrorPresent)
+            Err(ScanoutRejectReason::Scene(
+                crate::presentation::SceneBlocker::MirrorPresent
+            ))
         );
     }
 
@@ -964,8 +917,13 @@ mod tests {
     #[test]
     fn reel_reclaims_primary_plane_without_mutating_fullscreen_state() {
         let mut facts = eligible_scene();
-        facts.reel_active = true;
-        assert_eq!(evaluate_scene(facts), Err(ScanoutRejectReason::Reel));
+        facts.blocker = Some(crate::presentation::SceneBlocker::Reel);
+        assert_eq!(
+            evaluate_scene(facts),
+            Err(ScanoutRejectReason::Scene(
+                crate::presentation::SceneBlocker::Reel
+            ))
+        );
     }
 
     fn blocked(reason: ScanoutRejectReason, detail: Option<&'static str>) -> ScanoutRejection {
@@ -1008,7 +966,7 @@ mod tests {
     fn detail_is_only_attached_to_the_reason_it_explains() {
         let plan = plan_scanout(
             ScanoutSceneFacts {
-                vista_active: true,
+                blocker: Some(crate::presentation::SceneBlocker::Vista),
                 shell_visible_pixels: true,
                 shell_blocker: Some("Vista"),
                 ..eligible_scene()
@@ -1019,7 +977,10 @@ mod tests {
             true,
         );
         let rejection = plan.rejection().expect("composited");
-        assert_eq!(rejection.reason, ScanoutRejectReason::Vista);
+        assert_eq!(
+            rejection.reason,
+            ScanoutRejectReason::Scene(crate::presentation::SceneBlocker::Vista)
+        );
         assert_eq!(rejection.detail, None);
     }
 
@@ -1043,7 +1004,10 @@ mod tests {
         assert_eq!(telemetry.current_block(), Some(pivot));
 
         // A different blocker is a new state and is logged once.
-        let reel = blocked(ScanoutRejectReason::Reel, None);
+        let reel = blocked(
+            ScanoutRejectReason::Scene(crate::presentation::SceneBlocker::Reel),
+            None,
+        );
         let at = start + std::time::Duration::from_secs(10);
         assert_eq!(
             blocked_events(&telemetry.observe_rejection(reel, at)),
@@ -1202,7 +1166,9 @@ mod tests {
         frame.geometry.output_clip = Some(tessera_primitives::Rect::new(0, 0, 100, 100));
         assert_eq!(
             evaluate(&frame),
-            Err(ScanoutRejectReason::SurfaceTransition)
+            Err(ScanoutRejectReason::Scene(
+                crate::presentation::SceneBlocker::SurfaceTransition
+            ))
         );
         assert!(
             frame

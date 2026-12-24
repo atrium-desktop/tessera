@@ -31,16 +31,8 @@
 use optics_ui::{Align, Color, Frame, LayoutOpts};
 use tessera_design::{ControlCenterColors, themes};
 
-use crate::widgets::motion::{Spring, SpringParams};
-
-/// Indicator spring tuning: under-damped (ζ = 0.72), so the highlight overshoots
-/// its target by ≈4% and settles in ≈0.29 s — one quick lift-and-settle that
-/// reads as physical without ringing.
-///
-/// This replaces a critically-damped (`ζ = 1.0`) tuning that, by construction, could
-/// not overshoot at all — the "bounce" the surrounding comments promised had
-/// never been real.
-pub const INDICATOR_SPRING: SpringParams = SpringParams::new(380.0, 0.72);
+use crate::widgets::motion::Spring;
+use tessera_design::motion::SEGMENT;
 
 /// What a [`tiered_control`] call observed this frame.
 ///
@@ -126,13 +118,12 @@ impl TieredIndicator {
             self.primed = true;
             return;
         }
-        self.spring
-            .advance(target, INDICATOR_SPRING, dt_seconds, reduced_motion);
+        SEGMENT.advance(&mut self.spring, target, dt_seconds, reduced_motion);
     }
 
     /// Whether the indicator is still travelling; keeps the frame loop alive.
     pub fn anim_pending(&self, index: usize) -> bool {
-        !self.spring.settled(index as f32, 0.01, 0.5)
+        !SEGMENT.settled(&self.spring, index as f32)
     }
 }
 

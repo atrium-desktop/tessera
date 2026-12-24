@@ -1346,6 +1346,15 @@ impl crate::Server {
             .collect()
     }
 
+    /// Global logical clip of the currently readable panel buffer. Without
+    /// explicit paint bounds a mapped panel can paint anywhere on its output.
+    pub fn shell_panel_paint_bounds(&self) -> Option<tessera_primitives::Rect> {
+        shell_panel_presented(&self.state).map(|surface| {
+            self.panel_paint_clip(surface)
+                .unwrap_or_else(|| self.output_logical_rect())
+        })
+    }
+
     /// The panel's dma-buf, when presented with dma-buf content.
     pub fn shell_panel_dmabuf_frames(&self) -> Vec<crate::SurfaceDmabuf> {
         shell_panel_presented(&self.state)

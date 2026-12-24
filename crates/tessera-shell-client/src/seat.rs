@@ -4,12 +4,11 @@
 use std::os::fd::AsFd;
 use std::time::Instant;
 
-use tessera_wl_client::AxisScroll;
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum,
     protocol::{
         wl_keyboard::{self, KeyState, WlKeyboard},
-        wl_pointer::{self, Axis, ButtonState, WlPointer},
+        wl_pointer::{self, ButtonState, WlPointer},
         wl_seat::{self, Capability, WlSeat},
     },
 };
@@ -92,22 +91,12 @@ impl Dispatch<WlPointer, ()> for App {
                 app.input_serial = serial;
                 app.pointer.button(button, state == ButtonState::Pressed);
             }
-            wl_pointer::Event::Axis {
-                axis: WEnum::Value(axis),
-                value,
-                ..
-            } => {
-                let scroll = AxisScroll {
-                    absolute: value,
-                    discrete: 0,
+            event => {
+                let Some(delta) = app.pointer.scroll_frame.handle(event) else {
+                    return;
                 };
-                match axis {
-                    Axis::HorizontalScroll => app.pointer.axis(scroll, AxisScroll::default()),
-                    Axis::VerticalScroll => app.pointer.axis(AxisScroll::default(), scroll),
-                    _ => return,
-                }
+                app.pointer.scroll(delta);
             }
-            _ => return,
         }
         app.dirty = true;
     }

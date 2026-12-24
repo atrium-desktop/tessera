@@ -17,6 +17,7 @@ fn closing_frame_interpolates_then_settles() {
         buffer_width: 800,
         buffer_height: 600,
         color: None,
+        yuv_color: None,
         transition: tessera_desktop::transition::WindowTransition::close(rect, 1000),
     };
 
@@ -97,6 +98,7 @@ fn closing_frame_capacity_drops_oldest() {
             buffer_width: 100,
             buffer_height: 100,
             color: None,
+            yuv_color: None,
             transition: tessera_desktop::transition::WindowTransition::close(rect, 0),
         });
     }
@@ -138,6 +140,7 @@ fn settling_a_ghost_owes_one_handoff_repaint() {
         buffer_width: 800,
         buffer_height: 600,
         color: None,
+        yuv_color: None,
         transition: tessera_desktop::transition::WindowTransition {
             duration_ms: 0,
             ..tessera_desktop::transition::WindowTransition::close(rect, 0)
@@ -206,6 +209,7 @@ fn a_settled_ghosts_handoff_is_localized_not_live() {
         buffer_width: 800,
         buffer_height: 600,
         color: None,
+        yuv_color: None,
         transition: tessera_desktop::transition::WindowTransition {
             duration_ms: 0,
             ..tessera_desktop::transition::WindowTransition::close(rect, 0)
@@ -254,6 +258,7 @@ fn an_evicted_ghost_also_owes_a_handoff_repaint() {
             buffer_width: 100,
             buffer_height: 100,
             color: None,
+            yuv_color: None,
             // Long enough that nothing settles on its own during the test.
             transition: tessera_desktop::transition::WindowTransition {
                 duration_ms: 60_000,

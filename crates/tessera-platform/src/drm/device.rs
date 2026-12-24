@@ -839,23 +839,11 @@ impl DrmBackend {
             tessera_primitives::color::ColorRange,
         )>,
     ) -> bool {
-        let is_yuv = tessera_primitives::dmabuf::is_yuv_fourcc(fourcc);
         if let Some(out) = self.displays.outputs.iter().find(|o| o.name == output) {
-            if !out.planes.primary.supports_scanout(fourcc, modifier) {
-                return false;
-            }
-            if is_yuv {
-                let Some((coeff, range)) = yuv_color else {
-                    return false;
-                };
-                return out
-                    .planes
-                    .primary
-                    .yuv_color
-                    .as_ref()
-                    .is_some_and(|yuv| yuv.supports(coeff, range));
-            }
-            return true;
+            return out
+                .planes
+                .primary
+                .accepts_scanout(fourcc, modifier, yuv_color);
         }
         // Foreign output on a secondary scanout card: check that card's own
         // primary plane formats and YUV COLOR_ENCODING/COLOR_RANGE support.
@@ -1639,34 +1627,15 @@ impl DrmBackend {
             );
             return Err(DrmError::ScanoutUnsupported);
         }
-        let yuv_color = if tessera_primitives::dmabuf::is_yuv_fourcc(client.drm_format) {
-            let Some((coeff, range)) = client.yuv_color else {
-                log::debug!(
-                    "drm: direct scanout on {target} rejected: YUV {format:?} missing color metadata"
-                );
-                return Err(DrmError::ScanoutUnsupported);
-            };
-            let Some(yuv_props) = self.displays.outputs[target_index]
+        let yuv_color = super::planes::YuvColorProps::resolve(
+            self.displays.outputs[target_index]
                 .planes
                 .primary
                 .yuv_color
-                .as_ref()
-            else {
-                log::debug!(
-                    "drm: direct scanout on {target} rejected: primary plane lacks YUV color props for {format:?}"
-                );
-                return Err(DrmError::ScanoutUnsupported);
-            };
-            let Some(values) = yuv_props.values_for(coeff, range) else {
-                log::debug!(
-                    "drm: direct scanout on {target} rejected: primary plane cannot represent {coeff:?}/{range:?}"
-                );
-                return Err(DrmError::ScanoutUnsupported);
-            };
-            Some(values)
-        } else {
-            None
-        };
+                .as_ref(),
+            client.drm_format,
+            client.yuv_color,
+        )?;
         let borrowed_fd = unsafe { BorrowedFd::borrow_raw(client.fd) };
         let dup_fence = None;
         let mut scanout = self.import_scanout_client(

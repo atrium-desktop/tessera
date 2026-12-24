@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use tessera_i18n::Localizer;
 use tessera_wl_client::{
-    AxisScroll, KeyEvent, Keysym, Modifiers, WakeReceiver, WakeSender, WakeSignal, XkbKeyboard,
-    pipe_pair, run_event_loop, wake_channel,
+    KeyEvent, Keysym, Modifiers, WakeReceiver, WakeSender, WakeSignal, XkbKeyboard, pipe_pair,
+    run_event_loop, wake_channel,
 };
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
@@ -41,15 +41,11 @@ use wayland_client::{
         wl_data_source::{self, WlDataSource},
         wl_keyboard::{self, KeyState, WlKeyboard},
         wl_output::WlOutput,
-        wl_pointer::{self, Axis, ButtonState, WlPointer},
+        wl_pointer::{self, ButtonState, WlPointer},
         wl_registry::{self, WlRegistry},
         wl_seat::{self, Capability, WlSeat},
         wl_surface::{self, WlSurface},
     },
-};
-use wayland_protocols::wp::pointer_gestures::zv1::client::{
-    zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
-    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
 };
 use wayland_protocols::wp::{
     cursor_shape::v1::client::{
@@ -112,13 +108,9 @@ struct App {
     surface: Option<RenderSurface>,
     keyboard: Option<WlKeyboard>,
     xkb: XkbKeyboard,
-    gestures: Option<ZwpPointerGesturesV1>,
-    pinch: Option<ZwpPointerGesturePinchV1>,
-    finger_scroll: bool,
     pointer: Option<WlPointer>,
     pointer_on_surface: bool,
     pointer_pos: (f64, f64),
-    pointer_axis: (AxisScroll, AxisScroll),
     cursor_device: Option<WpCursorShapeDeviceV1>,
     last_pointer_serial: u32,
     input_serial: u32,
@@ -258,13 +250,9 @@ fn run_with_device(
         surface: None,
         keyboard: None,
         xkb: XkbKeyboard::new(),
-        gestures: globals.bind(&qh, 1..=3, ()).ok(),
-        pinch: None,
-        finger_scroll: false,
         pointer: None,
         pointer_on_surface: false,
         pointer_pos: (0.0, 0.0),
-        pointer_axis: (AxisScroll::default(), AxisScroll::default()),
         cursor_device: None,
         last_pointer_serial: 0,
         input_serial: 0,

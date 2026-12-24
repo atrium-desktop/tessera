@@ -235,6 +235,10 @@ fn shell_panel_paint_bounds_follow_the_commit_and_preserve_input_coordinates() {
     let original = &server.shell_panel_frames()[0];
     assert_eq!(original.geometry.position, origin);
     assert!(original.geometry.output_clip.is_none());
+    assert_eq!(
+        server.shell_panel_paint_bounds(),
+        Some(server.output_logical_rect())
+    );
 
     panel.attach(&mut server, &mut client, 64, 48);
     let cropped = &server.shell_panel_frames()[0];
@@ -247,6 +251,10 @@ fn shell_panel_paint_bounds_follow_the_commit_and_preserve_input_coordinates() {
         }
     );
     assert_eq!(cropped.geometry.viewport_dst, Some(Size { w: 64, h: 48 }));
+    assert_eq!(
+        server.shell_panel_paint_bounds(),
+        cropped.geometry.output_clip
+    );
     assert_eq!(
         cropped.geometry.output_clip,
         Some(Rect::new(origin.x + 130, origin.y + 85, 40, 25))
@@ -264,6 +272,10 @@ fn shell_panel_paint_bounds_follow_the_commit_and_preserve_input_coordinates() {
     let restored = &server.shell_panel_frames()[0];
     assert_eq!(restored.geometry.position, origin);
     assert!(restored.geometry.output_clip.is_none());
+    assert_eq!(
+        server.shell_panel_paint_bounds(),
+        Some(server.output_logical_rect())
+    );
     assert!(restored.geometry.viewport_dst.is_none());
 }
 

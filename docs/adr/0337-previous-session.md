@@ -19,7 +19,7 @@ The December 21 journal retained a manager start, main exit, failure and
 stop, plus a compositor watchdog warning 38 seconds before SIGKILL.
 It retained service peaks but no timeline of memory pressure or signal
 sender. The next process was already running five seconds later.
-See the [incident](../dev/triage/session-failure-handoff.md).
+See the [incident](../dev/internals/investigations/session-failure-handoff.md).
 
 ## Decision Drivers
 

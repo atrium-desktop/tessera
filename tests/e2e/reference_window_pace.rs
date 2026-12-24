@@ -1,5 +1,6 @@
 //! Drive the same shm binary used on VT2, one presentation at a time.
 //! The oracle reads pixels from the compositor and does not use client logs.
+use crate::action::Action;
 use std::fs;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -442,8 +443,8 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
         (child, stream)
     }
 
-    fn query(server: &mut Server, stream: &mut UnixStream, cmd: u8) -> u64 {
-        stream.write_all(&[cmd]).unwrap();
+    fn query(server: &mut Server, stream: &mut UnixStream, cmd: Action) -> u64 {
+        stream.write_all(&[cmd as u8]).unwrap();
         let mut ack = [0; 8];
         let mut n = 0;
         assert!(wait_until(Duration::from_secs(3), || {
@@ -459,7 +460,7 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
         u64::from_be_bytes(ack)
     }
 
-    fn step(server: &mut Server, stream: &mut UnixStream, cmd: u8, count: u64) {
+    fn step(server: &mut Server, stream: &mut UnixStream, cmd: Action, count: u64) {
         assert_eq!(query(server, stream, cmd), count);
     }
 
@@ -475,14 +476,14 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
     });
     server.set_reduced_motion(true);
     let (_back, mut pattern) = client(&mut server, work.path(), "Pattern", "320", "200");
-    step(&mut server, &mut pattern, b'F', 1);
+    step(&mut server, &mut pattern, Action::Frame, 1);
     let (back, id) = {
         let f = &server.toplevel_frames()[0];
         (f.id, f.window.unwrap())
     };
     server.set_window_geometry(id, Rect::new(0, 0, 320, 200));
     let (_front, mut cover) = client(&mut server, work.path(), "Cover", "256", "160");
-    step(&mut server, &mut cover, b'F', 1);
+    step(&mut server, &mut cover, Action::Frame, 1);
     let (front, id) = {
         let frames = server.toplevel_frames();
         let f = frames.iter().find(|f| f.id != back).unwrap();
@@ -513,7 +514,7 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
         assess
     };
     server.acknowledge_presented_surface_damage([&back, &front], false);
-    step(&mut server, &mut pattern, b'F', 2);
+    step(&mut server, &mut pattern, Action::Frame, 2);
     #[cfg(feature = "native")]
     {
         // The real tracker must clip exactly the opaque interior, including
@@ -537,8 +538,8 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
             }
         }
     }
-    step(&mut server, &mut pattern, b'?', 2);
-    step(&mut server, &mut pattern, b'i', 2);
+    step(&mut server, &mut pattern, Action::Serial, 2);
+    step(&mut server, &mut pattern, Action::Pause, 2);
     let stable = server
         .toplevel_frames()
         .iter()
@@ -547,7 +548,7 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
         .generation;
     for n in 2..=6 {
         server.acknowledge_presented_surface_damage([&back, &front], false);
-        step(&mut server, &mut cover, b'P', n);
+        step(&mut server, &mut cover, Action::Patch, n);
         let frames = server.toplevel_frames();
         let f = frames.iter().find(|f| f.id == front).unwrap();
         assert!(f.format_opaque);
@@ -563,7 +564,7 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
         assert!(v.damage.is_empty() && !v.damage_full);
     }
     server.acknowledge_presented_surface_damage([&back, &front], false);
-    step(&mut server, &mut cover, b'F', 7);
+    step(&mut server, &mut cover, Action::Frame, 7);
     let frames = server.toplevel_frames();
     let f = frames.iter().find(|f| f.id == front).unwrap();
     assert!(f.pixels.chunks_exact(4).all(|p| p[..3] == [39; 3]));
@@ -571,10 +572,10 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
     // Check a timed frame after the initial command. A marker-only stream
     // would leave the rest of the window at its previous color.
     server.acknowledge_presented_surface_damage([&back, &front], false);
-    step(&mut server, &mut cover, b'f', 8);
+    step(&mut server, &mut cover, Action::Play, 8);
     // A counter read must leave streaming enabled. The next timed commit
     // can race the query, so use the acknowledged count as the baseline.
-    let baseline = query(&mut server, &mut cover, b'?');
+    let baseline = query(&mut server, &mut cover, Action::Serial);
     assert!(baseline >= 8);
     assert!(wait_until(Duration::from_secs(3), || {
         server.dispatch();

@@ -447,12 +447,12 @@ impl Dock {
             // A spring is still animating while it is meaningfully off its
             // target or still moving. Sub-pixel drift is ignored so we don't
             // tick forever chasing float noise.
-            let drifting = (state.value - target).abs() > 0.15 || state.velocity.abs() > 0.5;
+            let drifting = !tessera_design::motion::MAGNIFY.settled(state, target);
             unsettled |= drifting;
         }
         if !prestepped {
             if self.was_magnific_animating && !unsettled {
-                self.motion.settled_drain_frames = SETTLED_DRAIN_FRAMES;
+                self.motion.settled_this_frame = true;
             }
             self.was_magnific_animating = unsettled;
         }
@@ -489,10 +489,11 @@ impl Dock {
     ) {
         let centre = |i: usize| centres[i];
         let dock_colors = self.design.dock;
+        let f = &mut *tessera_design::materials::fade(f, content_progress);
         if content_progress > 0.01 {
             // Paint stationary strip icons first, then the floating dragged tile
             // last so it always renders above the bar and neighbouring icons.
-            f.set_opacity(content_progress);
+
             let paint_tile = |f: &mut Frame, i: usize, t: &Tile, opacity: f32| {
                 let s = icon_rects[i].w;
                 let cx = icon_rects[i].x + s * 0.5;
@@ -509,14 +510,13 @@ impl Dock {
                     t.icon.or_else(|| self.icons.default_icon())
                 };
                 if let Some(ptr) = icon {
-                    f.set_opacity(opacity);
+                    let f = &mut *tessera_design::materials::fade(f, opacity);
                     let icon_id = format!("tessera-dock-icon-{}", t.key);
                     f.place(&icon_id, &chrome_place(rect, tile_opts()), |f| {
                         // The pointer crosses from the binary's gfx binding type to
                         // optics-ui's ABI-identical optics_gfx_image.
                         unsafe { f.image(ptr as *mut optics_ui::sys::optics_gfx_image, s, s) }
                     });
-                    f.set_opacity(content_progress);
                 }
 
                 if t.running && Some(i) != drag_strip {
@@ -577,13 +577,13 @@ impl Dock {
                 if Some(i) == drag_strip {
                     continue;
                 }
-                paint_tile(f, i, t, content_progress);
+                paint_tile(f, i, t, 1.0);
             }
             if let Some(dragged) = drag_strip
                 && let Some(t) = tiles.get(dragged)
             {
                 let fade = 1.0 - (1.0 - DRAG_REMOVE_ICON_OPACITY) * self.drag_remove_progress;
-                paint_tile(f, dragged, t, content_progress * fade);
+                paint_tile(f, dragged, t, fade);
             }
         }
 
@@ -631,7 +631,6 @@ impl Dock {
                 },
             );
         }
-        f.set_opacity(1.0);
     }
 
     pub(super) fn handle_pointer_interactions(

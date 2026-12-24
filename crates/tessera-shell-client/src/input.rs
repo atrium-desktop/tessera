@@ -6,11 +6,8 @@ use std::time::{Duration, Instant};
 
 use optics_ui::{Input, MouseButton};
 use tessera_primitives::input::{KeyChar, Mods};
-use tessera_wl_client::{AxisScroll, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KeyEvent};
+use tessera_wl_client::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KeyEvent, Scroll, ScrollFrame};
 
-/// Pixels one discrete wheel notch scrolls when the device reports only
-/// notches.
-const LINE_PIXELS: f32 = 48.0;
 const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
 /// Where the cursor is reported while it is not over the panel's input
 /// region, so no widget is hovered.
@@ -33,7 +30,9 @@ pub struct Pointer {
     down: [bool; 3],
     pressed: [bool; 3],
     released: [bool; 3],
-    scroll: (f32, f32),
+    pub(super) scroll_frame: ScrollFrame,
+    steps: (f32, f32),
+    pixels: (f32, f32),
 }
 
 impl Pointer {
@@ -43,6 +42,9 @@ impl Pointer {
 
     pub fn left(&mut self) {
         self.cursor = None;
+        self.scroll_frame = ScrollFrame::default();
+        self.steps = (0., 0.);
+        self.pixels = (0., 0.);
         // A button held across the region edge must not stay latched.
         for index in 0..3 {
             if self.down[index] {
@@ -64,18 +66,13 @@ impl Pointer {
         }
     }
 
-    pub fn axis(&mut self, horizontal: AxisScroll, vertical: AxisScroll) {
-        let pixels = |axis: AxisScroll| {
-            if axis.absolute != 0.0 {
-                axis.absolute as f32
-            } else {
-                axis.discrete as f32 * LINE_PIXELS
-            }
+    pub fn scroll(&mut self, delta: Scroll) {
+        let (total, x, y) = match delta {
+            Scroll::Steps(x, y) => (&mut self.steps, x, y),
+            Scroll::Pixels(x, y) => (&mut self.pixels, x, y),
         };
-        // Wayland reports movement into the document (right/down positive).
-        // Optics accepts the displacement of the content (left/up negative).
-        self.scroll.0 -= pixels(horizontal);
-        self.scroll.1 -= pixels(vertical);
+        total.0 += x;
+        total.1 += y;
     }
 
     pub fn position(&self) -> Option<(f32, f32)> {
@@ -92,12 +89,12 @@ impl Pointer {
             input.set_mouse_pressed(button, self.pressed[index]);
             input.set_mouse_released(button, self.released[index]);
         }
-        if self.scroll != (0.0, 0.0) {
-            input.set_scroll_pixels(self.scroll.0, self.scroll.1);
-        }
+        input.set_scroll(self.steps.0, self.steps.1);
+        input.set_scroll_pixels(self.pixels.0, self.pixels.1);
         self.pressed = [false; 3];
         self.released = [false; 3];
-        self.scroll = (0.0, 0.0);
+        self.steps = (0., 0.);
+        self.pixels = (0., 0.);
         input
     }
 }

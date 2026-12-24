@@ -1,8 +1,8 @@
 # tessera-scene
 
-`tessera-scene` loads glTF 2.0 / VRM assets and draws them with a depth-tested
+`tessera-scene` loads glTF 2.0 assets and draws them with a depth-tested
 mesh renderer on the Optics gfx public RHI. It backs 3D model wallpapers
-(`tessera-wallpaper`) and VRM persona portraits (`tessera-avatar`). Optics
+(`tessera-wallpaper`). Optics
 carried this as `optics-scene` plus the gfx scene core until Optics ADR-0174;
 Tessera owns it since ADR-0262.
 
@@ -10,7 +10,6 @@ Tessera owns it since ADR-0262.
 
 - Parse binary glTF (`.glb`): indexed primitives, TRS node tree, skins,
   base-colour textures (decoded by the caller), and glTF animation.
-- Retarget VRM Animation 1.0 clips onto VRM 0.x and 1.0 humanoid rigs.
 - Draw Unlit and Blinn-Phong materials, static or GPU-skinned, with glTF
   opaque, mask and blend alpha modes, into an `optics_gfx::RenderPass`.
 

@@ -53,4 +53,4 @@ stall input, clients or presentation.
 
 - [Shell client decision](../../docs/adr/0297-shell-client-panel-role-and-supervision.md)
 - [Runtime ownership](../../docs/adr/0294-compositor-authority-and-restartable-desktop-shell.md)
-- [Runtime verification contract](../../docs/dev/verification/runtime-architecture.md)
+- [Runtime verification contract](../../docs/dev/guides/verification/runtime-architecture.md)

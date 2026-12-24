@@ -230,6 +230,13 @@ pub(super) fn plan(
 }
 
 impl BackdropPlan {
+    /// Does any material read from the physical output region?
+    pub(super) fn samples(&self, region: Rect) -> bool {
+        self.bodies
+            .iter()
+            .any(|body| region.intersect(body.reach).is_some())
+    }
+
     /// Widen `damage` so a body repaints when anything it samples changed.
     ///
     /// A frosted body shows a blur of the pixels around it: a window that
@@ -785,7 +792,10 @@ mod tests {
         let reach = plan.bodies[0].reach;
         // A window redrawing just above the dock: outside the body, inside
         // the blur's reach.
-        let beside = FrameDamage::from_rects(vec![Rect::new(700, 960, 40, 20)]);
+        let sample = Rect::new(700, 960, 40, 20);
+        assert!(plan.samples(sample));
+        assert!(!plan.samples(Rect::new(0, 0, 200, 200)));
+        let beside = FrameDamage::from_rects(vec![sample]);
         let widened = plan.widen(beside);
         let rects = widened.area_rects().expect("still partial damage");
         let covers = |x: i32, y: i32| {

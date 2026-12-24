@@ -20,7 +20,7 @@ negative_knowledge: true
 Five synthetic motion streams stuttered on the RS 10 Ultra. All five could
 enqueue every picture within budget. In the last run, repeated Wi-Fi Direct
 Notice of Absence schedules tracked long increases in socket memory. The
-[runbook](../dev/runbooks/miracast.md) records the measurement limits.
+[runbook](../dev/guides/runbooks/miracast.md) records the measurement limits.
 Local capture can also accumulate stale work independently of the radio.
 
 The WFD 2.1 [rate control rules](https://raw.githubusercontent.com/wiki/albfan/miraclecast/files/Wi-Fi_Display_Technical_Specification_v2.1_0.pdf#page=58)

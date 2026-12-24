@@ -57,13 +57,8 @@ window opening.
     requests its own repaints for gestures and animation.
   - `app/accounts.rs` reads local account names once. `app/panels/` renders
     the primary-display diagram, Dock animation and portrait. Worker threads
-    handle the file chooser, wallpaper decoding and offscreen VRM thumbnails.
+    handle the file chooser, wallpaper decoding and static portrait thumbnails.
     The preview executable suppresses portrait writes.
-  - `editor.rs` presents the 3D portrait controls. The editor session in
-    `app/panels/studio.rs` keeps the model and device on a worker, sends
-    one preview request at a time, and stops requesting frames while the
-    preview is outside the viewport. Profile storage belongs to
-    `tessera-avatar`.
   - `app/seat.rs` handles Wayland pointer events, keyboard shortcuts and cursor
     shapes. `app/input.rs` translates coordinates and accumulates input until
     the next build.
@@ -157,7 +152,7 @@ Tracing adds logging overhead and is disabled by default.
 ## Related Documentation
 
 - [Settings Reference](../../docs/reference/settings.md)
-- [First-Party Application Development](../../docs/dev/first-party-applications.md)
+- [First-Party Application Development](../../docs/dev/guides/first-party-applications.md)
 - [IPC Reference: persistent settings](../../docs/reference/ipc.md#persistent-settings)
 
 ## About this device

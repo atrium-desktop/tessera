@@ -242,6 +242,17 @@ fn start_shell() -> Fixture {
     }
 }
 
+// The 800×600 fixture places the search row at y=96 with height 54.
+// During reveal, every change in the rounded caret position commits a new
+// text-input-v3 serial. Our single-shot IME cannot acknowledge a newer
+// commit crossing its Done event, so start editing at the final position.
+fn pivot_ready(state: &tessera_primitives::input::TextInputState) -> bool {
+    state.enabled
+        && state
+            .cursor_rect
+            .is_some_and(|(_, y, _, h)| y == 96 + (54 - h + 1) / 2)
+}
+
 #[test]
 fn pivot_reports_the_editor_caret_and_applies_ime_transactions() {
     use tessera_primitives::input::{TextInputEvent as Event, TextInputState};
@@ -278,7 +289,7 @@ fn pivot_reports_the_editor_caret_and_applies_ime_transactions() {
         observed.unwrap()
     };
     present(server, ShellPresentMode::Open);
-    let initial = wait(server, shell, &|s| s.enabled && s.cursor_rect.is_some());
+    let initial = wait(server, shell, &pivot_ready);
     let (x, y, w, h) = initial.cursor_rect.unwrap();
     // Centered 540px Pivot panel on the 800x600 test output (x=130, y=96, search_h=54).
     assert!(
@@ -342,7 +353,7 @@ fn pivot_copies_a_calculation_to_the_private_test_seat() {
     }));
     assert_eq!(
         pump_frames(server, shell, Duration::from_secs(5), |s| {
-            s.take_text_input_states().iter().any(|state| state.enabled)
+            s.take_text_input_states().iter().any(pivot_ready)
         }),
         Some(true)
     );

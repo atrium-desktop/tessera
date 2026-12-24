@@ -95,10 +95,6 @@ install-data: check-destdir check-components
 		$(INSTALL) -Dm644 data/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg"; \
 		$(INSTALL) -Dm644 data/pam/tessera-lock "$(DESTDIR)$(SYSCONFDIR)/pam.d/tessera-lock"; \
 		$(INSTALL) -Dm644 LICENSE "$(DESTDIR)$(DATADIR)/licenses/tessera/LICENSE"; \
-		$(INSTALL) -Dm644 data/avatars/default/NOTICE "$(DESTDIR)$(DATADIR)/tessera/avatars/default/NOTICE"; \
-		$(INSTALL) -Dm644 data/avatars/default/avatar.vrm "$(DESTDIR)$(DATADIR)/tessera/avatars/default/avatar.vrm"; \
-		$(INSTALL) -Dm644 data/avatars/default/motions/actions/greeting.vrma "$(DESTDIR)$(DATADIR)/tessera/avatars/default/motions/actions/greeting.vrma"; \
-		$(INSTALL) -Dm644 data/avatars/default/motions/idle/breathe.vrma "$(DESTDIR)$(DATADIR)/tessera/avatars/default/motions/idle/breathe.vrma"; \
 	fi
 
 install: install-data

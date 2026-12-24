@@ -112,6 +112,16 @@ impl TrayProjection {
         cells
     }
 
+    /// Whether any visible SNI item is currently projected, without cloning
+    /// the cell list.
+    pub fn has_cells(&self) -> bool {
+        if let Ok(snapshot) = self.handle.snapshot().try_lock() {
+            snapshot.items.iter().any(|item| item.is_visible())
+        } else {
+            !self.cached.is_empty()
+        }
+    }
+
     /// The uploaded texture for `key`, if any, for the surface's glyph draw.
     pub fn texture(&self, key: &str) -> Option<&optics_gfx::Image> {
         self.textures.get(key).map(|(_, image)| image)

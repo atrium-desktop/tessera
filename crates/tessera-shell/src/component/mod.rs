@@ -163,9 +163,15 @@ impl IconSet {
     /// Resolve desktop-file identifiers and their application aliases.
     pub fn for_app(&self, id: &str) -> Option<*mut c_void> {
         let key = id.trim().to_ascii_lowercase();
-        let key = key.strip_suffix(".desktop").unwrap_or(&key);
-        self.get(key)
-            .or_else(|| key.rsplit_once('.').and_then(|(_, short)| self.get(short)))
+        // A runtime ID can itself end in ".desktop" (org.telegram.desktop).
+        // Only interpret it as a filename after checking the full ID.
+        self.get(&key).or_else(|| {
+            let stem = key.strip_suffix(".desktop");
+            stem.and_then(|id| self.get(id)).or_else(|| {
+                let (_, short) = stem.unwrap_or(&key).rsplit_once('.')?;
+                self.get(short)
+            })
+        })
     }
 
     /// The fallback default icon texture handle, if any.
@@ -541,6 +547,11 @@ pub struct ChromeEvents {
     /// that produces no animation and no snapshot revision. Without it a popup
     /// that opens and closes without animating never reaches the output.
     pub scene_changed: bool,
+    /// A component mutated its active navigation page during `render` (for
+    /// example a click on a detail back button). `Shell::build_scene` performs
+    /// one neutral follow-up build pass in the same frame so the transition
+    /// starts immediately without a 1-frame dead stall on the previous page.
+    pub immediate_rebuild: bool,
     /// The chrome asked to lock the session immediately (the Control Center's
     /// Lock now row). Drained by the main loop into the same lock path as the
     /// Super+L binding.

@@ -61,7 +61,6 @@ impl SettingsHost {
         kit.portrait_status = self.portrait_status;
         kit.wallpaper_picked = self.wallpaper_picked.take();
         kit.wallpaper_status = self.wallpaper_status;
-        kit.editor = self.editor.as_ref();
         let metadata = self.modules.get(self.selected);
         let explicit = metadata.is_some_and(|module| module.apply_policy == ApplyPolicy::Explicit);
         let mut events = ModuleEvents::default();
@@ -111,9 +110,7 @@ impl SettingsHost {
                                             );
                                             return;
                                         }
-                                        if let Some(module) = metadata
-                                            && kit.editor.is_none()
-                                        {
+                                        if let Some(module) = metadata {
                                             kit.page_header(
                                                 f,
                                                 module.icon,

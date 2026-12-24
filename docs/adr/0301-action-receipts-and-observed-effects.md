@@ -104,5 +104,5 @@ actual client events. Test the interleavings on both sides of wait
 registration, expiry, overflow and permission narrowing. A test client
 acknowledges the click then deliberately fails its save. The adapter must
 report dispatch and the observed failure without claiming task success.
-The [cutover RFC](../dev/rfc/rfc-0001-computer-use-contract.md) describes the
+The [cutover RFC](../dev/internals/rfc-0001-computer-use-contract.md) describes the
 breaking client change.

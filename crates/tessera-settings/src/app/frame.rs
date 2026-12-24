@@ -198,10 +198,6 @@ impl App {
                     surface
                         .panels
                         .portrait(&mut self.host, &self.images, &self.i18n);
-                let editing =
-                    surface
-                        .panels
-                        .editor_step(&mut self.host, &self.images.wake, &self.i18n);
                 let wallpaper_busy = surface.panels.wallpaper_step(
                     &self.graphics.device,
                     &mut self.host,
@@ -209,7 +205,7 @@ impl App {
                     &self.i18n,
                 );
                 self.frames
-                    .finish(outcome.animating || portrait_change || editing || wallpaper_busy);
+                    .finish(outcome.animating || portrait_change || wallpaper_busy);
                 trace.report(self.host.selected().as_str());
                 let shape = match surface.device_cursor(&input) {
                     Some(true) => Shape::Grabbing,

@@ -157,7 +157,6 @@ impl Chrome for PrivacyIndicator {
             SurfaceRole::Chip,
             &design,
             rect,
-            1.0,
             body,
             |f| {
                 if self.privacy.desktop_control {

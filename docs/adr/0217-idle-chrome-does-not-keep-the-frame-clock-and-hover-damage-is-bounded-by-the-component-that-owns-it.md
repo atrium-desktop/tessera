@@ -251,7 +251,8 @@ actually painting.
   goes through `scene_changed`; a continuous one belongs in the pre-pass.
 - **Keeping `Dock::settled_drain_frames` as a mirror of the motion state.**
   Rejected: it required six hand-written copy sites and gave two values the same
-  name. `DockMotion` owns the counter; `Dock` reads it through `motion`.
+  name. `DockMotion` owns the settle transition. The panel uses the
+  image history described in [ADR-0180](0180-single-pass-chrome-fades-backdrop-allocation-decoupling-and-dock-prepass-coherence.md).
 
 ## Consequences
 

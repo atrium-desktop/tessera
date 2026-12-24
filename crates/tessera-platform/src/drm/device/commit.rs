@@ -633,6 +633,7 @@ impl DrmBackend {
             return Err(DrmError::Inactive);
         };
         let commit_started = card.commit_timestamp();
+        let mut asynchronous = false;
         let commit_result = if let Some(index) = async_target_index
             && can_async
             && let Some(scanout) = scanouts[index].as_ref()
@@ -652,7 +653,10 @@ impl DrmBackend {
             );
             let async_flags = flags | AtomicCommitFlags::PAGE_FLIP_ASYNC;
             match card.atomic_commit(async_flags, async_request) {
-                Ok(()) => Ok(()),
+                Ok(()) => {
+                    asynchronous = true;
+                    Ok(())
+                }
                 Err(error) => {
                     if !commit_error_is_transient(&error) {
                         self.slots[index].async_flip_unsupported = true;
@@ -720,6 +724,7 @@ impl DrmBackend {
                     unretired.slot
                 );
             }
+            slot.flip_timing.asynchronous = asynchronous;
             slot.flip_timing.submitted(
                 commit_started,
                 commit_returned,

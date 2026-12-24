@@ -118,6 +118,10 @@ pub(crate) struct App {
     next_scan: Instant,
     /// A rebuild is owed: a snapshot, a configure, input or a scale change.
     pub(crate) dirty: bool,
+    /// Whether the previous frame left an active animation pending. Used to
+    /// distinguish continuous animation steps from idle-wake frames so elapsed
+    /// idle time is never fed into newly started springs.
+    was_animating: bool,
     /// When a component asked to be rebuilt without animating.
     deadline: Option<Instant>,
     last_frame: Instant,
@@ -252,6 +256,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         scan: None,
         next_scan: Instant::now(),
         dirty: true,
+        was_animating: false,
         deadline: None,
         last_frame: Instant::now(),
         exit: false,
@@ -330,17 +335,25 @@ impl App {
             // is not an animation; the host rebuilds when it falls due.
             self.shell.mark_dirty();
             self.deadline = None;
+            self.dirty = true;
         }
-        if self.dirty || deadline_due || self.animation_deadline(now).is_some_and(|at| now >= at) {
+        if self.can_render_now()
+            && (self.dirty || self.animation_deadline(now).is_some_and(|at| now >= at))
+        {
             self.frame();
         }
     }
 
+    /// True when no compositor frame callback is in flight. Coalescing `dirty`
+    /// updates behind an active `wl_surface.frame` prevents high-rate pointer
+    /// motion or async status snapshots from submitting unpaced mid-cycle
+    /// frames that jitter animation `dt` and stall on swapchain acquire.
+    fn can_render_now(&self) -> bool {
+        self.animation_callback.is_none()
+    }
+
     fn animation_deadline(&self, now: Instant) -> Option<Instant> {
-        if self.logical_size.is_none()
-            || self.animation_callback.is_some()
-            || !self.shell.anim_pending()
-        {
+        if self.logical_size.is_none() || !self.can_render_now() || !self.shell.anim_pending() {
             return None;
         }
         Some(if self.surface.is_some() {
@@ -351,12 +364,12 @@ impl App {
     }
 
     fn poll_timeout(&self) -> Option<Duration> {
-        if self.dirty {
+        if self.dirty && self.can_render_now() {
             return Some(Duration::ZERO);
         }
         let now = Instant::now();
         [
-            self.deadline,
+            self.can_render_now().then_some(self.deadline).flatten(),
             self.animation_deadline(now),
             self.keyboard.next_repeat(),
             self.scan.is_some().then_some(self.next_scan),
@@ -532,10 +545,7 @@ impl App {
             return;
         };
         let now = Instant::now();
-        let dt = now
-            .duration_since(self.last_frame)
-            .as_secs_f32()
-            .clamp(0.0, 0.1);
+        let dt = frame_dt(now.duration_since(self.last_frame), self.was_animating);
         self.last_frame = now;
         self.shell.set_scale(self.scale());
         let display = (logical.0 as f32, logical.1 as f32);
@@ -564,6 +574,7 @@ impl App {
             self.wl_surface.commit();
         }
         self.sync_cursor(display);
+        self.was_animating = self.shell.anim_pending();
         self.deadline = self
             .shell
             .next_animation_deadline()
@@ -701,6 +712,7 @@ impl App {
         };
         self.graphics.destroy_surface(surface);
         self.animation_callback = None;
+        self.was_animating = false;
         self.published_backdrop_bodies = None;
         self.wl_surface.attach(None, 0, 0);
         self.wl_surface.commit();
@@ -818,6 +830,15 @@ wayland_client::delegate_noop!(App: ignore WpViewport);
 wayland_client::delegate_noop!(App: ignore WpFractionalScaleManagerV1);
 wayland_client::delegate_noop!(App: ignore ZwpTextInputManagerV3);
 
+/// Compute the animation delta for this frame. When waking from quiescence
+/// (`!was_animating`), wall-clock idle time is not an animation step: cap it
+/// to a single 60 Hz frame so newly triggered springs begin smoothly instead
+/// of jumping ~64% on frame 1.
+fn frame_dt(elapsed: Duration, was_animating: bool) -> f32 {
+    let max_dt = if was_animating { 0.1 } else { 1.0 / 60.0 };
+    elapsed.as_secs_f32().clamp(0.0, max_dt)
+}
+
 /// `TESSERA_PREVIEW` opens a shell surface at startup for design review, as
 /// it does for compositor chrome.
 fn apply_preview_request(shell: &mut Shell) {
@@ -828,5 +849,25 @@ fn apply_preview_request(shell: &mut Shell) {
             "skylight" => shell.open_skylight(),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_wake_caps_dt_to_one_frame_while_active_animation_tracks_real_elapsed() {
+        let idle_wake = frame_dt(Duration::from_secs(2), false);
+        assert!((idle_wake - (1.0 / 60.0)).abs() < 1e-5);
+
+        let short_idle = frame_dt(Duration::from_millis(8), false);
+        assert!((short_idle - 0.008).abs() < 1e-5);
+
+        let active_step = frame_dt(Duration::from_millis(33), true);
+        assert!((active_step - 0.033).abs() < 1e-5);
+
+        let active_clamped = frame_dt(Duration::from_millis(250), true);
+        assert!((active_clamped - 0.1).abs() < 1e-5);
     }
 }

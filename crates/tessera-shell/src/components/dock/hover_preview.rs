@@ -101,7 +101,7 @@ pub(super) fn render_tooltip(
     );
     let original = frame.theme();
     frame.set_theme(original.with_fg(design.colors.menu_text));
-    frame.set_opacity(alpha);
+    let frame = &mut *tessera_design::materials::fade(frame, alpha);
     place_callout(
         frame,
         id,
@@ -109,7 +109,6 @@ pub(super) fn render_tooltip(
         design,
         layout,
         TOOLTIP_CORNER_RADIUS,
-        alpha,
         |frame| {
             frame
                 .row()
@@ -132,6 +131,6 @@ pub(super) fn render_tooltip(
         },
     );
     frame.set_theme(original);
-    frame.set_opacity(1.0);
+
     callout_damage_bounds(design, tessera_design::SurfaceRole::Tooltip, layout, alpha)
 }

@@ -686,6 +686,7 @@ impl Server {
                     extra_planes: dmabuf.map_or([None; 3], |db| db.extra_planes),
                     opacity,
                     color: frame.color.clone(),
+                    yuv_color: frame.yuv_color,
                 })
             })
             .collect()

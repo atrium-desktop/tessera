@@ -69,12 +69,12 @@ cargo run -p tessera
 The repository [Quick Start](../../README.md#quick-start) contains the full
 dependency build sequence. Contributors editing both repositories should
 follow
-[Local Worktree](../../docs/dev/local-worktree.md).
+[Local Worktree](../../docs/dev/guides/local-worktree.md).
 
 ## Related Documentation
 
 - [Architecture](../../docs/explanation/architecture.md)
-- [Setup](../../docs/dev/setup.md)
+- [Setup](../../docs/dev/guides/setup.md)
 - [Workspace layout](../../docs/dev/project-layout.md)
 
 ## Bluetooth service

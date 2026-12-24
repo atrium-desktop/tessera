@@ -1,7 +1,7 @@
 //! The `centered` composition: a conventional centered identity column.
 //!
 //! Clock and credentials share a portrait-friendly column with a persona
-//! avatar (image, 3D model, or initial fallback) above a rounded credential
+//! avatar (photo or built-in silhouette) above a rounded credential
 //! field.
 
 use optics_gfx::{CanvasCommands, GradientStop};
@@ -55,35 +55,27 @@ impl StylePainter for CenteredPainter {
         let avatar_x = layout.avatar_x * frame.scale;
         let avatar_y = (layout.avatar_y + (1.0 - progress) * 18.0) * frame.scale;
         let avatar_size = layout.avatar_size * frame.scale;
-        match frame.avatar_status {
-            crate::render::AvatarStatus::Image | crate::render::AvatarStatus::Animated3d { .. } => {
-                // GPU-rendered VRM frames stay square internally; the
-                // analytic rounded-image clip keeps every source a perfect
-                // disc without a readback/re-upload on each animation frame.
-                if let Some(avatar) = frame.avatar {
-                    canvas.draw_image_with(
-                        avatar,
-                        (avatar_x, avatar_y, avatar_size, avatar_size),
-                        &optics_gfx::ImageDrawOpts {
-                            radii: optics_gfx::CornerRadii::uniform(avatar_size * 0.5),
-                            curvature: 0.0,
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
-            crate::render::AvatarStatus::Fallback => {
-                let [red, green, blue] = self.visual.palette.avatar_fill;
-                canvas.fill_rrect(
-                    avatar_x,
-                    avatar_y,
-                    avatar_size,
-                    avatar_size,
-                    avatar_size * 0.5,
-                    0.0,
-                    optics_gfx::rgba(red, green, blue, (255.0 * progress) as u8),
-                );
-            }
+        if let Some(avatar) = frame.avatar {
+            canvas.draw_image_with(
+                avatar,
+                (avatar_x, avatar_y, avatar_size, avatar_size),
+                &optics_gfx::ImageDrawOpts {
+                    radii: optics_gfx::CornerRadii::uniform(avatar_size * 0.5),
+                    curvature: 0.0,
+                    ..Default::default()
+                },
+            );
+        } else {
+            let [red, green, blue] = self.visual.palette.avatar_fill;
+            canvas.fill_rrect(
+                avatar_x,
+                avatar_y,
+                avatar_size,
+                avatar_size,
+                avatar_size * 0.5,
+                0.0,
+                optics_gfx::rgba(red, green, blue, (255.0 * progress) as u8),
+            );
         }
         // A hairline frames both real avatars and the flat initial fallback.
         // It must remain a stroke: filling this shape is what washed the old
@@ -221,7 +213,7 @@ impl StylePainter for CenteredPainter {
         let profile: &Profile = frame.profile;
         let alpha = (255.0 * frame.progress) as u8;
         let shifted_avatar_y = layout.avatar_y + (1.0 - frame.progress) * 18.0;
-        if frame.avatar_status == crate::render::AvatarStatus::Fallback {
+        if frame.avatar.is_none() {
             let avatar_style = self.visual.design.avatars.for_role(AvatarRole::LockHero);
             ui.set_theme(lock_theme(
                 &self.visual.design,

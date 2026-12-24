@@ -39,13 +39,11 @@ pub(crate) use tessera_primitives::input::{KeyAction, KeyChar, key_action};
 pub use motion::{
     AUTOHIDE_IDLE_TIMEOUT, AUTOHIDE_QUICK_DISMISS_TIMEOUT, DOCK_BASELINE_INSET, DOCK_DOT,
     DOCK_DOT_STADIUM, DOCK_EDGE_MARGIN, DOCK_PAD, DOCK_PANEL_HEIGHT, DOCK_REVEAL_SLIDE_OFFSET,
-    DOCK_REVEAL_SPRING, DOCK_SECTION_GAP, DOCK_SPRING, DOCK_TILE, DOCK_TILE_BIRTH, DOCK_TILE_GAP,
-    DOCK_TILE_MAX, DRAG_LIFT_SCALE, DRAG_REMOVE_ENTER_DISTANCE, DRAG_REMOVE_EXIT_DISTANCE,
-    DRAG_REMOVE_FADE_SPEED, DRAG_REMOVE_ICON_OPACITY, DRAG_THRESHOLD, DockMotion,
-    EDGE_DRAG_PROXIMITY, HIT_HYSTERESIS_PX, MAGNIFY_RADIUS_TILES, REVEAL_SETTLE_VALUE_EPS,
-    REVEAL_SETTLE_VELOCITY_EPS, SETTLED_DRAIN_FRAMES, SPRING_DAMPING, SPRING_OVERSHOOT_MARGIN,
-    SPRING_STIFFNESS, TOOLTIP_BAND, TOOLTIP_BEAK_HEIGHT, TOOLTIP_BEAK_WIDTH, TOOLTIP_DWELL,
-    TOOLTIP_FADE_SPEED, TOOLTIP_GAP, TOOLTIP_HEIGHT, detect_cursor_retreat,
+    DOCK_SECTION_GAP, DOCK_TILE, DOCK_TILE_BIRTH, DOCK_TILE_GAP, DOCK_TILE_MAX, DRAG_LIFT_SCALE,
+    DRAG_REMOVE_ENTER_DISTANCE, DRAG_REMOVE_EXIT_DISTANCE, DRAG_REMOVE_ICON_OPACITY,
+    DRAG_THRESHOLD, DockMotion, EDGE_DRAG_PROXIMITY, HIT_HYSTERESIS_PX, HOVER_DRAIN_FRAMES,
+    MAGNIFY_RADIUS_TILES, SPRING_OVERSHOOT_MARGIN, TOOLTIP_BAND, TOOLTIP_BEAK_HEIGHT,
+    TOOLTIP_BEAK_WIDTH, TOOLTIP_DWELL, TOOLTIP_GAP, TOOLTIP_HEIGHT, detect_cursor_retreat,
 };
 pub use state::{DockApp, DockState, DropSection, PressState, PressTarget};
 
@@ -688,7 +686,7 @@ impl Dock {
         if space_use == SpaceUse::Fullscreen {
             self.dismiss_transient_ui();
             self.motion.reveal = SpringState::new(0.0);
-            self.motion.settled_drain_frames = 0;
+            self.motion.settled_this_frame = false;
             self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
             self.collapse_pending = false;
             self.anim_active = false;
@@ -794,7 +792,7 @@ impl Dock {
             Some(existing) if *hover_drain_frames > 0 => existing.union(padded),
             _ => padded,
         });
-        *hover_drain_frames = SETTLED_DRAIN_FRAMES;
+        *hover_drain_frames = HOVER_DRAIN_FRAMES;
     }
 
     /// Dismiss active hover tooltip and record its vacated damage footprint.

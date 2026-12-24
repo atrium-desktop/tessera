@@ -1,5 +1,6 @@
 //! One controlled SHM workload across disposable compositor backends.
 use super::{AutomationBackend, DesktopDriver, DriverConfig, Duration, place_vista_clients};
+use crate::action::Action;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Instant;
@@ -24,9 +25,9 @@ fn positions(count: usize) -> Vec<(i32, i32)> {
     }
 }
 
-fn command(sockets: &mut [UnixStream], cmd: u8) -> Vec<u64> {
+fn command(sockets: &mut [UnixStream], cmd: Action) -> Vec<u64> {
     for socket in sockets.iter_mut() {
-        socket.write_all(&[cmd]).unwrap();
+        socket.write_all(&[cmd as u8]).unwrap();
     }
     sockets
         .iter_mut()
@@ -76,13 +77,13 @@ fn map_clients(
         .unwrap();
     // Map in control order to keep mixed loads reproducible.
     for socket in &mut sockets {
-        assert_eq!(command(std::slice::from_mut(socket), b'F'), [1]);
+        assert_eq!(command(std::slice::from_mut(socket), Action::Frame), [1]);
     }
     (clients, sockets)
 }
 
 #[test]
-#[ignore = "explicit profile, see docs/dev/verification/vista-pacing.md"]
+#[ignore = "explicit profile, see docs/dev/guides/verification/vista-pacing.md"]
 fn vista_frame_profile() {
     let option = |key: &str, default: usize| {
         std::env::var(key)
@@ -138,7 +139,7 @@ fn vista_frame_profile() {
     let (clients, mut sockets) = map_clients(&mut desktop, count, timeout);
     place_vista_clients(&mut desktop, &positions, "org.tessera.Pattern", timeout);
     let streaming = &mut sockets[..active];
-    assert_eq!(command(streaming, b'f'), vec![2; active]);
+    assert_eq!(command(streaming, Action::Play), vec![2; active]);
     let toggle = |d: &mut DesktopDriver| {
         d.toggle_vista().unwrap();
         std::thread::sleep(Duration::from_millis(280));
@@ -147,8 +148,8 @@ fn vista_frame_profile() {
     for _ in 0..4 {
         toggle(&mut desktop);
     }
-    let initial = command(streaming, b'?');
-    let trace_start = desktop.trace_offset();
+    let initial = command(streaming, Action::Serial);
+    let trace_start = desktop.trace_offset().unwrap();
     let start = desktop.frame_stats().unwrap();
     let mut end = start.clone();
     let started = Instant::now();
@@ -162,7 +163,7 @@ fn vista_frame_profile() {
         }
     }
     let elapsed = started.elapsed();
-    let commits = command(streaming, b'i');
+    let commits = command(streaming, Action::Pause);
     let deltas: Vec<_> = initial
         .iter()
         .zip(commits)
@@ -538,7 +539,10 @@ fn map_paired_clients(
                 }
             })
             .unwrap();
-        assert_eq!(command(std::slice::from_mut(&mut socket), b'F'), [1]);
+        assert_eq!(
+            command(std::slice::from_mut(&mut socket), Action::Frame),
+            [1]
+        );
         clients.push(client);
         sockets.push(socket);
     }
@@ -566,7 +570,7 @@ fn vista_resource_lifecycle_and_mid_upload_exit_recovery() {
         place_vista_clients(desktop, &positions, "org.tessera.Pattern", timeout);
         // 320x240 XRGB = 307,200 bytes > 256 KiB early-upload threshold, so
         // repeated full-frame commits promote to Optics UploadBuffer snapshots.
-        assert_eq!(command(&mut sockets, b'f'), vec![2; CLIENTS]);
+        assert_eq!(command(&mut sockets, Action::Play), vec![2; CLIENTS]);
 
         // Toggle vista on/off while all 6 clients stream full frames.
         for _ in 0..2 {
@@ -579,7 +583,7 @@ fn vista_resource_lifecycle_and_mid_upload_exit_recovery() {
         // Open vista and abruptly SIGKILL half the clients mid-upload.
         desktop.toggle_vista().unwrap();
         std::thread::sleep(Duration::from_millis(80));
-        let before_surviving = command(&mut sockets[CLIENTS / 2..], b'?');
+        let before_surviving = command(&mut sockets[CLIENTS / 2..], Action::Serial);
         for client in &mut clients[..CLIENTS / 2] {
             let _ = client.kill_and_read_stderr();
         }
@@ -591,7 +595,7 @@ fn vista_resource_lifecycle_and_mid_upload_exit_recovery() {
         std::thread::sleep(Duration::from_millis(120));
 
         // Survivors must keep committing while vista stays healthy.
-        let after_surviving = command(&mut sockets[CLIENTS / 2..], b'i');
+        let after_surviving = command(&mut sockets[CLIENTS / 2..], Action::Pause);
         for (idx, (before, after)) in before_surviving.iter().zip(after_surviving).enumerate() {
             assert!(
                 after > *before,
@@ -667,12 +671,12 @@ fn vista_resource_lifecycle_and_mid_upload_exit_recovery() {
             Ok((d.all_windows()?.len() == 2).then_some(()))
         })
         .unwrap();
-    assert_eq!(command(&mut sockets, b'f'), vec![2, 2]);
+    assert_eq!(command(&mut sockets, Action::Play), vec![2, 2]);
     desktop.toggle_vista().unwrap();
     std::thread::sleep(Duration::from_millis(180));
     desktop.toggle_vista().unwrap();
     std::thread::sleep(Duration::from_millis(180));
-    let commits = command(&mut sockets, b'i');
+    let commits = command(&mut sockets, Action::Pause);
     assert!(
         commits.iter().all(|&c| c > 2),
         "post-cleanup clients must stream normally: {commits:?}"

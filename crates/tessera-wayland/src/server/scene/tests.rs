@@ -14,11 +14,11 @@ fn presented_event_splits_timestamp_and_sequence() {
     let now_ns = (0x1_0000_0002u64) * 1_000_000_000 + 123_456_789;
     let seq = 0x3_0000_0004u64;
     assert_eq!(
-        presented_fields(now_ns, 16_666_666, seq),
+        presented_fields(now_ns, 16_666_666, seq, 0),
         [1, 2, 123_456_789, 16_666_666, 3, 4, 0],
     );
     // The unknown-refresh and zero-sequence case stays a well-formed event.
-    assert_eq!(presented_fields(0, 0, 0), [0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(presented_fields(0, 0, 0, 0), [0, 0, 0, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn nothing_presented_enumerates_no_surface() {
     // [INV-ARCH-84]: a cursor-only commit or a no-damage cycle drives no
     // frame that samples client content, so it must complete no
     // `wp_presentation_feedback` at all. `enumerated() == None` is what
-    // makes `complete_presentation_feedback` skip every surface.
+    // makes `submit_presentation_feedback` skip every surface.
     assert!(PresentedSurfaces::Nothing.enumerated().is_none());
 }
 

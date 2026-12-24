@@ -20,6 +20,8 @@ negative_knowledge: true
 
 ---
 
+- Amended by [ADR-0343](0343-video-plane-assignment.md) for topmost video children, exact surface identity and per-output ownership.
+
 ## Context and Problem Statement
 
 ADR-0234 established that overlay planes are output layers, not scene layers,
@@ -160,11 +162,12 @@ records the architecture, and the runbook records the hardware gate.
 
 ## Invariants & Behavioral Boundaries
 
-- `[INV-ARCH-126] Overlay Is One Topmost Single-Surface Candidate.` No
-  multi-surface tree, popup, subsurface, or non-topmost window may be planned
-  as an overlay. **Enforcement:** `plan_overlay` rejects every other shape
-  before plane evaluation; `test_inv_arch_126_overlay_requires_one_topmost_single_surface`
-  and the accepted-plan `proptest` cover the policy.
+- `[INV-ARCH-126] Overlay Is One Topmost Single-Surface Candidate.`
+  Select one opaque root or the proven final YUV child defined in ADR-0343.
+  Other surfaces stay in Primary. Enforcement includes
+  `test_inv_arch_126_overlay_requires_one_topmost_single_surface`,
+  `video_child_needs_order_color_and_unobstructed_output` and the
+  accepted-plan property test.
 - `[INV-ARCH-127] Overlay Never Overlaps Chrome or a Software Cursor.` If the
   candidate rectangle intersects a visible chrome footprint or software cursor
   sprite, the plan is rejected rather than drawing the overlay above it.

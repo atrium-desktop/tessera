@@ -844,6 +844,8 @@ pub struct ClosingGhostView<'a> {
     /// The surface's committed image description at close time
     /// (`wp_color_management_v1` tag); `None` = sRGB.
     pub color: Option<crate::color::ContentColor>,
+    /// Preserve video matrix and quantization through the close animation.
+    pub yuv_color: Option<(crate::color::YuvCoefficients, crate::color::ColorRange)>,
 }
 
 /// A single-plane dma-buf-backed surface, handed from the server to the

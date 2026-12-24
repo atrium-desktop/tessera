@@ -46,13 +46,11 @@ use super::skylight_model::{
 use crate::clock::clock_strings;
 use crate::component::{Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, full_output_region};
 use crate::widgets::geom::contains;
-use crate::widgets::motion::blend;
 
 /// How long a moment holds before it folds. Long enough to read a two-word
 /// headline and a number.
 const MOMENT: Duration = Duration::from_millis(2_200);
-/// Body follow rate: about 200 ms to grow, reshape or fold.
-const BODY_RATE: f32 = 18.0;
+
 /// The body has arrived when every edge is within this distance (px).
 const SETTLED_PX: f32 = 0.5;
 /// Content fades in over the last stretch of the body's travel (px).
@@ -327,8 +325,7 @@ impl Skylight {
         i18n: &Localizer,
     ) {
         let design = &self.design;
-        let base = frame.opacity();
-        frame.set_opacity(base * opacity);
+        let frame = &mut *tessera_design::materials::fade(frame, opacity);
         let inner = Rect {
             x: rect.x + MOMENT_PAD + insets.left,
             y: rect.y + MOMENT_PAD + insets.top,
@@ -427,7 +424,6 @@ impl Skylight {
                 design,
             );
         }
-        frame.set_opacity(base);
     }
 
     fn render_card(
@@ -440,8 +436,7 @@ impl Skylight {
     ) {
         let design = &self.design;
         let readings = &self.readings;
-        let base = frame.opacity();
-        frame.set_opacity(base * opacity);
+        let frame = &mut *tessera_design::materials::fade(frame, opacity);
         let (time, date) = clock_strings();
         let inner = Rect {
             x: rect.x + CARD_PAD + insets.left,
@@ -563,7 +558,6 @@ impl Skylight {
                 );
             }
         }
-        frame.set_opacity(base);
     }
 }
 
@@ -629,7 +623,11 @@ impl Chrome for Skylight {
         }
         let goal = self.goal();
         let from = self.body.unwrap_or_else(|| self.origin());
-        let mut next = lerp_rect(from, goal, blend(BODY_RATE, dt, self.reduced_motion));
+        let mut next = lerp_rect(
+            from,
+            goal,
+            tessera_design::motion::MORPH.blend(dt, self.reduced_motion),
+        );
         if distance(next, goal) <= SETTLED_PX {
             next = goal;
         }
@@ -686,19 +684,15 @@ impl Chrome for Skylight {
                 .sqrt()
                 .clamp(0.0, 1.0)
         };
-        let base = frame.opacity();
-        frame.set_opacity(base * presence);
         materials::place_floating(
-            frame,
+            &mut materials::fade(frame, presence),
             "tessera-skylight",
             SurfaceRole::Chip,
             &design,
             body,
-            presence,
             style,
             |_| {},
         );
-        frame.set_opacity(base);
 
         // The content fades in over the last stretch of the body's travel.
         let Some(target) = self.target() else {

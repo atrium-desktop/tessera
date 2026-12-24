@@ -206,11 +206,12 @@ impl ControlCenter {
                                         .id_label("tessera-hud-tray-item", &title)
                                         .show(|f| {
                                             // Preserve app-provided colours, including multicolour textures.
-                                            let opacity = f.opacity();
+
                                             let state = f.response();
                                             let strength =
                                                 0.88 + 0.12 * state.hover_t - 0.24 * state.active_t;
-                                            f.set_opacity(opacity * strength);
+                                            let f =
+                                                &mut *tessera_design::materials::fade(f, strength);
                                             f.centered(cell_w, TRAY_CELL, |f| {
                                                 if let Some(icon) = texture {
                                                     unsafe { f.image(icon, TRAY_ICON, TRAY_ICON) }
@@ -248,7 +249,6 @@ impl ControlCenter {
                                                     );
                                                 }
                                             });
-                                            f.set_opacity(opacity);
                                         });
                                     // Trust the drawn box when optics-ui resolved
                                     // it; fall back to the pure layout's slot
@@ -498,7 +498,6 @@ impl ControlCenter {
             SurfaceRole::Menu,
             &self.design,
             popover_bounds,
-            1.0,
             menu_body,
             |f| {
                 f.column()

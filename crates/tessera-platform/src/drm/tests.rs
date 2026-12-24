@@ -629,12 +629,18 @@ fn flip_timing_uses_the_kernel_event_and_is_scoped_to_the_slot() {
     );
     first.complete(&event(u32::MAX, 12, 1), "eDP-1", true);
     assert_eq!(first.commit_returned, None);
-    other.complete(&event(60, 15, 2), "DP-1", false);
+    other.asynchronous = true;
+    let fallback = other.complete(&event(60, 15, 2), "DP-1", false);
+    assert!(!fallback.hardware_clock && !fallback.vsync);
+    assert!(fallback.monotonic_ns > 0);
     assert_eq!(first.latest.unwrap().commit_to_flip_us, Some(2_000));
     assert_eq!(first.latest.unwrap().interval_us, None);
     assert_eq!(other.latest.unwrap().flip_mono_us, None);
 
-    first.complete(&event(1, 28, 1), "eDP-1", true);
+    let stamp = first.complete(&event(1, 28, 1), "eDP-1", true);
+    assert_eq!(stamp.sequence, (1u64 << 32) + 1);
+    assert_eq!(stamp.monotonic_ns, 28_000_000);
+    assert!(stamp.hardware_clock && stamp.vsync);
     first.complete(&event(2, 36, 1), "eDP-1", true);
     let gap = first.latest.unwrap().last_vblank_gap.unwrap();
     assert_eq!(
@@ -1621,7 +1627,11 @@ fn yuv_color_props_resolves_only_advertised_encoding_and_range() {
         props.values_for(YuvCoefficients::Bt709, ColorRange::Limited),
         Some((1, 0))
     );
-    assert!(props.supports(YuvCoefficients::Bt601, ColorRange::Limited));
+    assert!(
+        props
+            .values_for(YuvCoefficients::Bt601, ColorRange::Limited)
+            .is_some()
+    );
     assert_eq!(
         props.values_for(YuvCoefficients::Bt2020, ColorRange::Limited),
         None

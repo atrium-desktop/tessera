@@ -51,7 +51,18 @@ End-to-end profiling of desktop shell transitions and interactive Dock gestures 
 3. **Uncompromised Dock Pre-Pass Coherence, Trigger Unblocking, and Hover Damage Draining**:
    - **Unblock Obscured/Maximized Re-Expansion**: In `Dock::step_autohide_motion`, reaching settled rest at `target_reveal == 0.0` unconditionally clears `self.collapse_pending = false` (while `dock_obscured` and `space_use` continue tracking window state), and any pointer position outside `collapsed_indicator_contains` immediately re-arms `hidden_trigger_armed = true`.
    - **Expansion Corridor Continuity**: While the Dock is actively expanding (`autohide_reveal > 0.001 && autohide_idle < idle_timeout && !collapse_pending && !dismiss_latched`), `expanded_trigger_contains(rest_bounds)` keeps the reveal alive so pointer entry into the emerging icon strip never aborts expansion.
-   - **Pre-Pass Magnification & Unified Drain**: `step_autohide_motion` (invoked in `prepare_backdrop`) advances both `autohide_reveal` and `self.sizes` before `liquid_glass_regions` and `damage_region` are queried, synchronizes `self.motion.anim_active = self.anim_active`, and primes `SETTLED_DRAIN_FRAMES` (`3`) when either reveal or magnification settles.
+   - **Pre-Pass Magnification & Unified Drain**: `step_autohide_motion` (invoked in `prepare_backdrop`) advances both `autohide_reveal` and `self.sizes` before `liquid_glass_regions` and `damage_region` are queried, synchronizes `self.motion.anim_active = self.anim_active`, and reports the final strip damage when either reveal or magnification settles.
+
+   Amended 2026-12-24. The supervised panel reports the settled strip
+   once through `DockMotion::settled_this_frame`. Its next preparation
+   starts a new assessment. An unrelated wake can arrive seconds later,
+   so counting three preparations created extra panel submissions while
+   another application was playing video. Optics records damage by image
+   epoch. `PanelSurface::render` passes current damage to
+   `begin_frame_with_damage` and clears and paints the returned
+   `repaint_scope`, including history missed by the acquired image.
+   This replaces the fixed strip counter in ADR-0177. Popovers outside
+   the strip retain their own vacated bounds under `[INV-ARCH-63]`.
    - **Hover Surface Damage Drain**: `Dock` tracks `hover_damage_rect` and `hover_drain_frames` (`3`) across tooltip and live-preview movement/dismissal, unioning the padded popover footprint into `damage_region()` until all swapchain slots are purged.
    - **Hardware Cursor Fast-Path Restoration**: `assess_frame_damage` in `crates/tessera/src/runtime/damage.rs` emits swept cursor damage rectangles only when `software_cursor` is active, allowing hardware-cursor pointer motion outside chrome to take the zero-composite `present_cursor()` fast path.
 

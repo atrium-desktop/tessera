@@ -52,6 +52,7 @@ tessera-dbus.workspace = true
 tessera-wallpaper = { workspace = true, features = ["renderer"] }
 
 [build-dependencies]
+optics-build.workspace = true
 pkg-config.workspace = true
 
 [package.metadata.cargo-machete]

@@ -378,7 +378,13 @@ impl Shell {
     ) -> Option<Vec<tessera_primitives::Rect>> {
         self.component_regions(
             |component| scene_changed || component.anim_pending() || component.damage_pending(),
-            |component| component.damage_regions(&self.windows, display),
+            |component| {
+                let regions = component.damage_regions(&self.windows, display);
+                log::trace!(target: "tessera::shell_frame",
+                    "kind=damage component={} scene_changed={scene_changed} animating={} dirty={} regions={regions:?}",
+                    component.chrome_name(), component.anim_pending(), component.damage_pending());
+                regions
+            },
         )
     }
 
@@ -495,6 +501,21 @@ impl Shell {
     /// Whether any component that would participate in the next chrome pass
     /// has visible output. Direct scanout is safe only when this is false.
     pub fn requires_composition(&self) -> bool {
+        self.composing_components().next().is_some()
+    }
+
+    /// Only these in-process surfaces draw from the compositor's icon cache.
+    /// Out-of-process panels own their own catalog and surface damage.
+    pub fn compositor_catalog_visible(&self) -> bool {
+        self.composing_components().any(|component| {
+            component.app_pick_active()
+                || component.reel_active()
+                || component.vista_active()
+                || component.vista_progress() > 0.0
+        })
+    }
+
+    fn composing_components(&self) -> impl Iterator<Item = &dyn Chrome> {
         let modal_active = self
             .components
             .iter()
@@ -503,16 +524,16 @@ impl Shell {
         let exclusive_presentation_active = self.exclusive_presentation_active();
         self.components
             .iter()
-            .filter(|component| {
+            .map(Box::as_ref)
+            .filter(move |component| {
                 participates_in_shell_pass(
-                    component.as_ref(),
+                    *component,
                     self.aperture_freeze,
                     modal_active,
                     reel_active,
                     exclusive_presentation_active,
-                )
+                ) && component.requires_composition()
             })
-            .any(|component| component.requires_composition())
     }
 
     /// Whether any participating chrome component can touch pixels inside `area`
@@ -520,7 +541,7 @@ impl Shell {
     /// entirely for an otherwise-localized client repaint
     /// (ADR-0210, `[INV-ARCH-102]`).
     ///
-    /// The test is the chrome's *own* union footprint, not a per-edge band
+    /// The test is the chrome's own painted regions, not a per-edge band
     /// guess. Persistent chrome is not guaranteed to occupy an edge strip: the
     /// HUD floats inside the top band, and a dock can sit on any of four edges,
     /// so a test that only compared `area.y` against a top and bottom threshold
@@ -557,68 +578,25 @@ impl Shell {
         {
             return true;
         }
-        let Some(footprint) = self.persistent_chrome_footprint(scale, logical_size) else {
-            // No persistent chrome is visible this frame, so no chrome pixel can
-            // be inside the render area.
-            return false;
-        };
-        // `footprint` is `(x0, y0, x1, y1)` in physical pixels; the render area
-        // is in physical pixels too but carried as floats. Compare in one
-        // domain: widening the footprint to `f32` is exact for any coordinate a
-        // framebuffer can hold, whereas truncating the area would make a
-        // half-pixel overlap read as a miss and clip the chrome pixel away.
-        let (x0, y0, x1, y1) = footprint;
-        let (x0, y0, x1, y1) = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
-        area.x < x1 && area.x + area.width > x0 && area.y < y1 && area.y + area.height > y0
-    }
-
-    /// Union of every visible persistent decoration's footprint, in physical
-    /// pixels, as `(x0, y0, x1, y1)`. `None` when no persistent decoration is
-    /// currently visible.
-    ///
-    /// The full footprint includes stationary paint and shadow fringes.
-    fn persistent_chrome_footprint(
-        &self,
-        scale: f32,
-        logical_size: (u32, u32),
-    ) -> Option<(i32, i32, i32, i32)> {
+        // Keep disjoint decorations disjoint. An unknown footprint cannot
+        // prove that either a partial repaint or a hardware plane is safe.
         let display = (logical_size.0 as f32, logical_size.1 as f32);
-        let mut union: Option<(i32, i32, i32, i32)> = None;
-        for component in &self.components {
-            if !component.persistent_decoration() || !component.requires_composition() {
-                continue;
-            }
-            let Some(component_regions) = component.painted_regions(&self.windows, display) else {
-                continue;
-            };
-            for region in component_regions {
-                let x0 = region.x.floor() as i32;
-                let y0 = region.y.floor() as i32;
-                let x1 = (region.x + region.w).ceil() as i32;
-                let y1 = (region.y + region.h).ceil() as i32;
-                if x1 <= x0 || y1 <= y0 {
-                    continue;
-                }
-                union = Some(match union {
-                    None => (x0, y0, x1, y1),
-                    Some((ax0, ay0, ax1, ay1)) => {
-                        (ax0.min(x0), ay0.min(y0), ax1.max(x1), ay1.max(y1))
-                    }
-                });
-            }
-        }
-        let bounds = union?;
-        let s = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
+        let Some(regions) = self.painted_regions(display) else {
+            return true;
         };
-        Some((
-            (bounds.0 as f32 * s).floor() as i32,
-            (bounds.1 as f32 * s).floor() as i32,
-            (bounds.2 as f32 * s).ceil() as i32,
-            (bounds.3 as f32 * s).ceil() as i32,
-        ))
+        if !scale.is_finite() || scale <= 0.0 {
+            return true;
+        }
+        regions.iter().any(|rect| {
+            let x0 = rect.origin.x as f32;
+            let y0 = rect.origin.y as f32;
+            let x1 = x0 + rect.size.w as f32;
+            let y1 = y0 + rect.size.h as f32;
+            area.x < (x1 * scale).ceil()
+                && area.x + area.width > (x0 * scale).floor()
+                && area.y < (y1 * scale).ceil()
+                && area.y + area.height > (y0 * scale).floor()
+        })
     }
 
     /// Return the precise compositor-owned work that would affect the next

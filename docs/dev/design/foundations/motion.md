@@ -1,6 +1,6 @@
 # Motion
 
-Status: **Partial**.
+Design decision [ADR-0342](../../../adr/0342-shared-motion-profiles.md).
 
 Motion explains spatial or state change without delaying input feedback.
 Tessera owns the policy: what moves, when it starts, and how strong it is.
@@ -8,23 +8,23 @@ Optics owns any mechanism that touches pixels or GPU work.
 
 ## Shared vocabulary
 
-`optics_ui::motion` provides frame-rate-independent interpolation, cubic
-easing, smoothstep, stagger, exponential approach and decay, and an analytic
-damped spring. Components retain their own clocks and animation state.
+Select a profile in [tessera-design](../../../../crates/tessera-design/src/motion.rs).
+Keep the current position and velocity in the owning component.
 
-| Motion form | Use |
-|------------|-----|
-| Immediate | Hover, press, drag attachment, and direct manipulation |
-| Ease out | Elements entering or settling toward a destination |
-| Ease in | Elements leaving or collapsing toward a destination |
-| Smoothstep | Geometry morphs that need quiet velocity at both ends |
-| Spring | Material or control motion where slight physical response adds meaning |
-| Stagger | Revealing a small ordered group whose sequence communicates hierarchy |
+| Interaction | Profile | Examples |
+| --- | --- | --- |
+| Floating surface | REVEAL / DISMISS | Pivot entrance and exit |
+| Edge travel | SLIDE / AUTOHIDE | Control Center, Echo / persistent Dock |
+| Height, list motion and selection | EXPAND / SCROLL / GLIDE | Dynamic panels and result rows |
+| Manipulation | MAGNIFY / SEGMENT | Dock tiles and tiered indicators |
+| Binary state | SWITCH | Wi-Fi and Bluetooth switches |
+| Following a target | MORPH / TRACK | Skylight capsule and Reel carousel |
+| Attention | FADE / EMPHASIS / HINT / FEEDBACK | Reel, Vista, Hot Zones, tooltips |
+| Spatial navigation | spatial / REFLOW_SECONDS | Vista reveal and layout reflow |
 
-Window transitions have adopted durations: 180 ms for ordinary geometry,
-200 ms for open, 180 ms for close, and 200/240/360 ms for scale, suck, and
-genie minimize styles. These are window-policy values, not a universal
-duration scale for every component.
+Window presentation and the Settings minimize preview share
+[WindowTransition](../../../../crates/tessera-desktop/src/transition.rs).
+The window manager owns its durations and the renderer owns ghost lifetimes.
 
 ## Component-owned, position-aware motion
 
@@ -61,16 +61,42 @@ window transition resolves to its end state in at most one frame, without a
 fade, scale, parallax, or elastic after-motion. Functional state feedback,
 color, and content changes remain visible.
 
-## Adoption work
+## Applying and reviewing motion
 
-The vocabulary is shared, but duration roles and component choreography are
-still distributed. Promote repeated timing only when it represents the same
-semantic transition across components. Add interruption and reduced-motion
-cases whenever a motion pattern becomes shared.
+Advance the response once per elapsed frame. Use the same profile to check
+settlement. A normalized follower uses `unit` to land exactly. A pixel
+follower uses `advance` with a geometric stop condition. Use `blend` for a
+single interpolation fraction shared by the edges of a rectangle.
+
+```rust
+SLIDE.advance(&mut self.reveal, target, input.dt(), self.reduced_motion);
+let moving = !SLIDE.settled(&self.reveal, target);
+```
+
+Wrap both body and content in the same scope. A nested scope can dim a
+single item. The material helper derives frost from the effective frame
+opacity and Optics applies that opacity to fill and shadow once.
+
+```rust
+let frame = &mut *materials::fade(frame, progress);
+materials::place_floating(frame, id, role, design, bounds, body, |_| {});
+draw_contents(frame);
+```
+
+Generate the offline gallery and open the resulting file locally.
+
+```sh
+cargo run -p tessera-design --example motion_gallery > target/motion.html
+cargo test -p tessera-design -p tessera-shell -p tessera-shell-client --all-targets
+```
+
+Scrub the first 100 ms, reverse the target, then check reduced motion.
+Curves show normalized responses sampled at 120 Hz. Compare real surfaces
+on the target display for legibility, backdrop matching and final-frame damage.
 
 See [ADR-0029](../../../adr/0029-animation-and-effect-policy.md),
 [ADR-0139](../../../adr/0139-animation-effect-placement.md),
 [ADR-0179](../../../adr/0179-zero-redundancy-presentation-pipeline-substepped-motion-and-render-target-bucketing.md),
 [ADR-0180](../../../adr/0180-single-pass-chrome-fades-backdrop-allocation-decoupling-and-dock-prepass-coherence.md),
 [ADR-0327](../../../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md),
-and [Chrome Animation and Frame-Clock Triage](../../triage/chrome-animation-and-backdrop-coherence.md).
+and [Chrome Animation and Frame-Clock Triage](../../internals/investigations/chrome-animation-and-backdrop-coherence.md).

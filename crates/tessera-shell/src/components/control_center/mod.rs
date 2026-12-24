@@ -22,12 +22,13 @@ use std::sync::{Arc, Mutex};
 
 use crate::components::{
     echo::center::Echo,
-    sheet::{HEADER_BUTTON, REVEAL_SPRING, SheetLayout, display_label, sheet_layout},
+    sheet::{HEADER_BUTTON, SheetLayout, display_label, sheet_layout},
 };
 use crate::widgets::motion::Spring;
 use crate::widgets::tiered::TieredIndicator;
 use optics_ui::{Align, Color, Frame, Input, LayoutOpts, Rect};
 use tessera_avatar::persona::{Portrait, PortraitConfig, PortraitWatcher, Profile};
+use tessera_design::motion::{EXPAND, FEEDBACK, SLIDE, SWITCH};
 use tessera_design::tokens::TypeScale;
 use tessera_design::{AvatarRole, ControlCenterColors, Design, SurfaceRole, materials, themes};
 use tessera_desktop::hot_zone::{SheetAnchor, SheetAnchors};
@@ -110,12 +111,12 @@ const MENU_HEADER_HEIGHT: f32 = 23.0;
 const MENU_SEP_GAP: f32 = 4.0;
 const MENU_SEPARATOR_HEIGHT: f32 = MENU_SEP_GAP * 2.0 + 1.0;
 
-const REVEAL_SETTLE_VALUE_EPS: f32 = 0.004;
-const REVEAL_SETTLE_VELOCITY_EPS: f32 = 0.04;
-const HEIGHT_SETTLE_VALUE_EPS: f32 = 0.5;
-const HEIGHT_SETTLE_VELOCITY_EPS: f32 = 2.0;
 /// Horizontal drill-in / drill-out travel when switching pages inside the card.
-const PAGE_SLIDE_PX: f32 = 14.0;
+const PAGE_SLIDE_PX: f32 = 18.0;
+/// Normalized `page_reveal` progress at which the outgoing page finishes fading out.
+const PAGE_OUTGOING_END: f32 = 0.55;
+/// Normalized `page_reveal` progress at which the incoming page reaches full opacity.
+const PAGE_INCOMING_FULL: f32 = 0.72;
 /// Frames the sheet keeps reporting its footprint after its reveal settles
 /// (ADR-0227): every swapchain ring slot must repaint the pixels the cards
 /// covered or uncovered. One more than `OPTICS_GFX_MAX_FRAMES_IN_FLIGHT` (3).
@@ -203,6 +204,14 @@ pub struct ControlCenter {
     page_reveal: Spring,
     /// `+1.0` when drilling into a detail page, `-1.0` when returning to main.
     page_slide_dir: f32,
+    /// Previous page kept briefly during a directional cross-fade so switching
+    /// pages never cuts to an empty card while the incoming page fades in.
+    outgoing_page: Option<Page>,
+    /// Inner height of `outgoing_page` frozen at the moment of navigation so
+    /// the fading-out page never squashes or reflows as the card resizes.
+    outgoing_height: f32,
+    /// True while painting the non-interactive outgoing cross-fade layer.
+    rendering_outgoing: bool,
     /// Smooth fade (0 -> 1) for the expandable power session strip.
     session_reveal: Spring,
     /// Smooth sliding thumb progress (0 -> 1) for the active detail power switch.
@@ -225,8 +234,7 @@ pub struct ControlCenter {
     status: SystemStatus,
     /// Local account behind the header, resolved once at construction.
     profile: Profile,
-    /// Header portrait selected by the shared profile contract. Without
-    /// configured content, initials render over a flat disc.
+    /// User photo or built-in silhouette. Initials cover texture upload failure.
     avatar: Option<Portrait>,
     portrait_config: PortraitConfig,
     /// Non-owning view of the compositor device, used only on the render
@@ -235,7 +243,6 @@ pub struct ControlCenter {
     /// Filesystem observation is notification-only; decode and GPU work stay
     /// on the render thread.
     avatar_watcher: Option<PortraitWatcher>,
-    avatar_warned: bool,
     icons: IconSet,
     echo: Echo,
     anchors: SheetAnchors,
@@ -323,12 +330,8 @@ impl ControlCenter {
             TrayProjection::new(device, handle)
         });
         let portrait_config = PortraitConfig::current();
-        let avatar = match Portrait::load_transactional(
-            device,
-            &portrait_config,
-            tessera_avatar::persona::VrmCamera::default(),
-        ) {
-            Ok(loaded) => loaded,
+        let avatar = match Portrait::load(device, &portrait_config) {
+            Ok(loaded) => Some(loaded),
             Err(error) => {
                 log::warn!("control-center: avatar load failed, using initials: {error}");
                 None
@@ -363,6 +366,9 @@ impl ControlCenter {
             target_height: 0.0,
             page_reveal: Spring::new(1.0),
             page_slide_dir: 0.0,
+            outgoing_page: None,
+            outgoing_height: 0.0,
+            rendering_outgoing: false,
             session_reveal: Spring::new(0.0),
             power_switch: Spring::new(0.0),
             power_switch_page: None,
@@ -380,7 +386,6 @@ impl ControlCenter {
             portrait_config: PortraitConfig::new(Vec::new()),
             device: None,
             avatar_watcher: None,
-            avatar_warned: false,
             icons: IconSet::default(),
             echo: Echo::new(notifications),
             anchors: SheetAnchors::default(),
@@ -485,29 +490,24 @@ impl ControlCenter {
         self.page = Page::Main;
         self.page_reveal.snap_to(1.0);
         self.page_slide_dir = 0.0;
+        self.outgoing_page = None;
         self.session_reveal.snap_to(0.0);
         self.power_switch_page = None;
-        if surface == Sheet::Controls
-            && !self.reduced_motion
-            && let Some(name) = self.avatar.as_mut().and_then(|avatar| {
-                avatar
-                    .trigger(tessera_avatar::persona::portrait::Trigger::Controls)
-                    .map(str::to_owned)
-            })
-        {
-            log::debug!("control-center: playing avatar action {name:?}");
-        }
     }
 
     /// Close the sheet. Detail pages, the session strip, the tray popover, and
     /// hover latches all go with it, so a reopened sheet starts at rest and a
     /// latch can never keep a closed sheet animating.
     fn close(&mut self, out: &mut ChromeEvents) {
+        if self.rendering_outgoing {
+            return;
+        }
         self.open = false;
         self.show_page(Page::Main, out);
         self.session_open = false;
         self.session_reveal.snap_to(0.0);
         self.page_reveal.snap_to(1.0);
+        self.outgoing_page = None;
         self.power_switch_page = None;
         self.power_pending_confirm = None;
         self.tray_page = 0;
@@ -526,9 +526,10 @@ impl ControlCenter {
     /// being left: Cast discovery stops and a half-typed Wi-Fi passphrase is
     /// dropped. Entering a page starts its scan.
     pub(crate) fn show_page(&mut self, page: Page, out: &mut ChromeEvents) {
-        if self.page == page {
+        if self.rendering_outgoing || self.page == page {
             return;
         }
+        let prev_page = self.page;
         match self.page {
             Page::Cast => out.system_actions.push(SystemAction::StopCastDiscovery),
             Page::Wifi => {
@@ -557,7 +558,10 @@ impl ControlCenter {
             if self.reduced_motion {
                 self.page_reveal.snap_to(1.0);
                 self.page_slide_dir = 0.0;
+                self.outgoing_page = None;
             } else {
+                self.outgoing_page = Some(prev_page);
+                self.outgoing_height = (self.sheet.card.h - layout::CARD_PAD * 2.0).max(1.0);
                 self.page_reveal.snap_to(0.0);
                 self.page_slide_dir = if page == Page::Main { -1.0 } else { 1.0 };
             }
@@ -573,6 +577,8 @@ impl ControlCenter {
                     self.height_spring.snap_to(self.target_height);
                 }
             }
+        } else {
+            self.outgoing_page = None;
         }
     }
 
@@ -587,21 +593,6 @@ impl ControlCenter {
         self.reload_avatar_if_ready();
         if self.open && self.surface == Sheet::Controls && self.page == Page::Main {
             self.refresh_media();
-        }
-        // Advance the animated VRM portrait during the pre-pass, before the
-        // output canvas session opens, so offscreen submissions never
-        // interleave with output render passes.
-        if self.open
-            && self.surface == Sheet::Controls
-            && !self.reduced_motion
-            && self.page == Page::Main
-            && self.avatar.as_ref().is_some_and(Portrait::is_animated)
-            && let Some(avatar) = &mut self.avatar
-            && let Err(error) = avatar.advance(dt)
-            && !self.avatar_warned
-        {
-            log::warn!("control-center: avatar advance failed: {error}");
-            self.avatar_warned = true;
         }
         self.frame_prepared = true;
     }
@@ -630,23 +621,10 @@ impl ControlCenter {
         let Some(device) = &self.device else {
             return;
         };
-        match Portrait::load_transactional(
-            device,
-            &self.portrait_config,
-            tessera_avatar::persona::VrmCamera::default(),
-        ) {
-            Ok(Some(mut replacement)) => {
-                if self.open && self.surface == Sheet::Controls && !self.reduced_motion {
-                    replacement.trigger(tessera_avatar::persona::portrait::Trigger::Controls);
-                }
+        match Portrait::load_transactional(device, &self.portrait_config) {
+            Ok(replacement) => {
                 self.avatar = Some(replacement);
-                self.avatar_warned = false;
                 log::info!("control-center: avatar hot reloaded");
-            }
-            Ok(None) => {
-                self.avatar = None;
-                self.avatar_warned = false;
-                log::info!("control-center: avatar removed, using initials");
             }
             Err(error) => {
                 log::warn!("control-center: avatar hot reload failed, keeping current: {error}");
@@ -673,32 +651,19 @@ impl ControlCenter {
     }
 
     fn reveal_settled(&self) -> bool {
-        self.reveal.settled(
-            self.reveal_target(),
-            REVEAL_SETTLE_VALUE_EPS,
-            REVEAL_SETTLE_VELOCITY_EPS,
-        )
+        SLIDE.settled(&self.reveal, self.reveal_target())
     }
 
     fn height_settled(&self) -> bool {
-        self.target_height <= 0.0
-            || self.height_spring.settled(
-                self.target_height,
-                HEIGHT_SETTLE_VALUE_EPS,
-                HEIGHT_SETTLE_VELOCITY_EPS,
-            )
+        self.target_height <= 0.0 || EXPAND.settled(&self.height_spring, self.target_height)
     }
 
     fn page_reveal_settled(&self) -> bool {
-        self.page_reveal
-            .settled(1.0, REVEAL_SETTLE_VALUE_EPS, REVEAL_SETTLE_VELOCITY_EPS)
+        SLIDE.settled(&self.page_reveal, 1.0)
     }
 
     fn session_reveal_settled(&self) -> bool {
-        !self.session_open
-            || self
-                .session_reveal
-                .settled(1.0, REVEAL_SETTLE_VALUE_EPS, REVEAL_SETTLE_VELOCITY_EPS)
+        !self.session_open || SLIDE.settled(&self.session_reveal, 1.0)
     }
 
     fn active_power_target(&self) -> Option<f32> {
@@ -722,15 +687,13 @@ impl ControlCenter {
         let Some(target) = self.active_power_target() else {
             return true;
         };
-        self.power_switch_page != Some(self.page)
-            || self.power_switch.settled(
-                target,
-                REVEAL_SETTLE_VALUE_EPS,
-                REVEAL_SETTLE_VELOCITY_EPS,
-            )
+        self.power_switch_page != Some(self.page) || SWITCH.settled(&self.power_switch, target)
     }
 
     pub(super) fn power_switch_progress(&mut self) -> f32 {
+        if self.rendering_outgoing {
+            return self.power_switch.value.clamp(0.0, 1.0);
+        }
         let Some(target) = self.active_power_target() else {
             return 0.0;
         };
@@ -750,8 +713,8 @@ impl ControlCenter {
         let reduced = self.reduced_motion;
         self.advance_scan(dt);
         let was_moving = !self.reveal_settled();
-        self.reveal
-            .advance_substep(self.reveal_target(), REVEAL_SPRING, dt, 1.0 / 60.0, reduced);
+        let target = self.reveal_target();
+        SLIDE.advance(&mut self.reveal, target, dt, reduced);
         let mut height_just_settled = false;
         if self.open && self.display.0 > 0.0 && self.display.1 > 0.0 {
             let target = self.compute_target_height(self.display);
@@ -760,12 +723,8 @@ impl ControlCenter {
                 self.height_spring.snap_to(target);
             } else {
                 let height_was_moving = !self.height_settled();
-                self.height_spring
-                    .advance_substep(target, REVEAL_SPRING, dt, 1.0 / 60.0, false);
-                if self.height_settled() && height_was_moving {
-                    self.height_spring.snap_to(target);
-                    height_just_settled = true;
-                }
+                EXPAND.advance(&mut self.height_spring, target, dt, reduced);
+                height_just_settled = self.height_settled() && height_was_moving;
             }
         }
         if let Some((_, frames)) = &mut self.retired_sheet {
@@ -777,25 +736,17 @@ impl ControlCenter {
         if !self.reveal_settled() || (self.open && !self.height_settled()) {
             self.retire_frames = 0;
         } else if was_moving || height_just_settled {
-            if was_moving {
-                self.reveal.snap_to(self.reveal_target());
-            }
             self.retire_frames = RETIRE_FRAMES;
         } else if self.retire_frames > 0 {
             self.retire_frames -= 1;
         }
         if self.open {
-            self.page_reveal
-                .advance_substep(1.0, REVEAL_SPRING, dt, 1.0 / 60.0, reduced);
-            if self.page_reveal_settled() {
-                self.page_reveal.snap_to(1.0);
+            SLIDE.advance(&mut self.page_reveal, 1.0, dt, reduced);
+            if self.page_reveal.value >= PAGE_OUTGOING_END || self.page_reveal_settled() {
+                self.outgoing_page = None;
             }
             if self.session_open {
-                self.session_reveal
-                    .advance_substep(1.0, REVEAL_SPRING, dt, 1.0 / 60.0, reduced);
-                if self.session_reveal_settled() {
-                    self.session_reveal.snap_to(1.0);
-                }
+                SLIDE.advance(&mut self.session_reveal, 1.0, dt, reduced);
             } else {
                 // Hidden strips must never keep ticking an invisible spring.
                 self.session_reveal.snap_to(0.0);
@@ -805,16 +756,7 @@ impl ControlCenter {
                     self.power_switch.snap_to(power_target);
                     self.power_switch_page = Some(self.page);
                 } else {
-                    self.power_switch.advance_substep(
-                        power_target,
-                        REVEAL_SPRING,
-                        dt,
-                        1.0 / 60.0,
-                        false,
-                    );
-                    if self.power_switch_settled() {
-                        self.power_switch.snap_to(power_target);
-                    }
+                    SWITCH.advance(&mut self.power_switch, power_target, dt, reduced);
                 }
             }
         }
@@ -833,11 +775,7 @@ impl ControlCenter {
         } else {
             0.0
         };
-        self.tip_reveal =
-            crate::widgets::motion::approach(self.tip_reveal, tip_target, 18.0, dt, reduced);
-        if (self.tip_reveal - tip_target).abs() < 0.01 {
-            self.tip_reveal = tip_target;
-        }
+        self.tip_reveal = FEEDBACK.unit(self.tip_reveal, tip_target, dt, reduced);
         self.advance_wifi_caret(dt, reduced);
     }
 
@@ -854,15 +792,6 @@ impl ControlCenter {
             || (self.tip.is_some() && self.tip_reveal < 1.0)
             || (self.tip.is_none() && self.tip_reveal > 0.0)
             || (self.wifi_passphrase_active() && !self.reduced_motion)
-    }
-
-    fn avatar_animating(&self) -> bool {
-        (self.open
-            && self.surface == Sheet::Controls
-            && !self.reduced_motion
-            && self.page == Page::Main
-            && self.avatar.as_ref().is_some_and(Portrait::is_animated))
-            || self.avatar_reload_pending()
     }
 
     // ---- content-driven geometry --------------------------------------
@@ -921,35 +850,21 @@ impl ControlCenter {
     /// than the mid-animation `area.h` prevents scrollbar flicker and horizontal
     /// width jitter while the card animates between heights.
     pub(super) fn page_scrolls(&self, content_height: f32) -> bool {
-        let target_h = if self.target_height > 0.0 {
-            self.target_height
+        let target_inner_h = if self.rendering_outgoing && self.outgoing_height > 0.0 {
+            self.outgoing_height
         } else {
-            self.sheet.card.h
+            let target_h = if self.target_height > 0.0 {
+                self.target_height
+            } else {
+                self.sheet.card.h
+            };
+            (target_h - layout::CARD_PAD * 2.0).max(1.0)
         };
-        let target_inner_h = (target_h - layout::CARD_PAD * 2.0).max(1.0);
         content_height > target_inner_h + 0.5
     }
 
-    /// The controls card's height when nothing constrains it.
-    fn controls_natural_height(&mut self) -> f32 {
-        match self.page {
-            Page::Sound | Page::Microphone => {
-                return self.audio_content_height() + layout::CARD_PAD * 2.0;
-            }
-            Page::Bluetooth => {
-                return self.bluetooth_content_height() + layout::CARD_PAD * 2.0;
-            }
-            Page::Wifi => {
-                return self.wifi_content_height() + layout::CARD_PAD * 2.0;
-            }
-            Page::Cast => {
-                return self.cast_content_height() + layout::CARD_PAD * 2.0;
-            }
-            Page::Profiles => {
-                return self.profiles_content_height() + layout::CARD_PAD * 2.0;
-            }
-            Page::Main => {}
-        }
+    /// Natural card height of `Page::Main` (including outer card padding).
+    pub(super) fn main_natural_height(&self) -> f32 {
         let mut sections: Vec<f32> = vec![HEADER_H];
         if self.session_open {
             sections.push(SESSION_STRIP_H);
@@ -970,12 +885,24 @@ impl ControlCenter {
         if self.now_playing.available {
             sections.push(MEDIA_H);
         }
-        if !self.sni_cells().is_empty() {
+        if self.has_sni_cells() {
             sections.push(TRAY_ROW_H);
         }
         sections.iter().sum::<f32>()
             + layout::SECTION_GAP * (sections.len() - 1) as f32
             + layout::CARD_PAD * 2.0
+    }
+
+    /// The controls card's height when nothing constrains it.
+    fn controls_natural_height(&mut self) -> f32 {
+        match self.page {
+            Page::Sound | Page::Microphone => self.audio_content_height() + layout::CARD_PAD * 2.0,
+            Page::Bluetooth => self.bluetooth_content_height() + layout::CARD_PAD * 2.0,
+            Page::Wifi => self.wifi_content_height() + layout::CARD_PAD * 2.0,
+            Page::Cast => self.cast_content_height() + layout::CARD_PAD * 2.0,
+            Page::Profiles => self.profiles_content_height() + layout::CARD_PAD * 2.0,
+            Page::Main => self.main_natural_height(),
+        }
     }
 
     fn anchor(&self) -> SheetAnchor {
@@ -1066,6 +993,15 @@ impl ControlCenter {
             }
         }
         self.menu_cache.as_ref()?.menu.clone()
+    }
+
+    /// Fast check for whether the tray row is visible without cloning cell data.
+    fn has_sni_cells(&self) -> bool {
+        #[cfg(test)]
+        if !self.test_cells.is_empty() {
+            return true;
+        }
+        self.tray.as_ref().is_some_and(TrayProjection::has_cells)
     }
 
     /// Project the SNI tray for this frame.
@@ -1165,7 +1101,7 @@ impl Chrome for ControlCenter {
         // optics-ui stamps every built node with the context opacity, so one switch
         // fades a card's text, icons, images, and controls together.
         self.tip_seen = false;
-        f.set_opacity(reveal);
+        let f = &mut *tessera_design::materials::fade(f, reveal);
         if self.open && self.surface == Sheet::Echo && sheet.contains(cursor.0, cursor.1) {
             let (_, scroll_y) = input.scroll();
             let (_, scroll_pixels_y) = input.scroll_pixels();
@@ -1216,7 +1152,28 @@ impl Chrome for ControlCenter {
             self.wifi_input_field.cursor_byte(),
             self.wifi_input_field.selection_range(),
         );
-        self.rebuild = before != self.navigation_state() || wifi_visual_before != wifi_visual_after;
+        let after = self.navigation_state();
+        self.rebuild = before != after || wifi_visual_before != wifi_visual_after;
+        if self.open && before.1 != after.1 {
+            // Page navigation happened mid-render (click on Back or tile
+            // chevron): ask `Shell::build_scene` for one immediate neutral
+            // follow-up pass so the transition starts on this frame instead
+            // of presenting the stale previous page for an extra vblank.
+            // Only the newly selected page missed the pre-pass. Other
+            // animations have already consumed this frame's time.
+            let step_dt = input.dt().clamp(1.0 / 120.0, 1.0 / 60.0);
+            SLIDE.advance(&mut self.page_reveal, 1.0, step_dt, self.reduced_motion);
+            if self.target_height > 0.0 && self.height_spring.value > 0.0 {
+                EXPAND.advance(
+                    &mut self.height_spring,
+                    self.target_height,
+                    step_dt,
+                    self.reduced_motion,
+                );
+            }
+            self.frame_prepared = true;
+            out.immediate_rebuild = true;
+        }
         if self.open && display.0 > 0.0 && display.1 > 0.0 {
             let next_target = self.compute_target_height(display);
             if (next_target - self.target_height).abs() > 0.5 {
@@ -1228,7 +1185,6 @@ impl Chrome for ControlCenter {
             }
         }
         self.render_tip(f, i18n);
-        f.set_opacity(1.0);
     }
 
     fn captures_keyboard(&self) -> bool {
@@ -1411,6 +1367,7 @@ impl Chrome for ControlCenter {
                     }
                     if !self.page_reveal_settled() {
                         self.page_reveal.snap_to(1.0);
+                        self.outgoing_page = None;
                         snapped = true;
                     }
                     if !self.session_reveal_settled() {
@@ -1436,7 +1393,7 @@ impl Chrome for ControlCenter {
         !self.reveal_settled()
             || (self.open && !self.height_settled())
             || (self.open && self.rebuild)
-            || self.avatar_animating()
+            || self.avatar_reload_pending()
             || (self.presented() && self.interaction_anim_pending())
     }
 

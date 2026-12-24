@@ -55,9 +55,6 @@ const jv *jv_arr_at(const jv *v, size_t i);
 double jv_num(const jv *v, double fallback);
 bool jv_bool(const jv *v, bool fallback);
 
-/* VRM humanoid bone-slot count (shared by parse and scene). */
-#define SG_HUMAN_BONE_COUNT 55
-
 /* ------------------------------------------------------------------ */
 /*  Loaded scene                                                      */
 /* ------------------------------------------------------------------ */
@@ -88,7 +85,6 @@ typedef struct tessera_scene_node {
     optics_gfx_vec3 translation;
     optics_gfx_quat rotation;
     optics_gfx_vec3 scale;
-    optics_gfx_quat rest_world_rotation;
     optics_gfx_mat4 world; /* cached; recomputed each draw */
     int mesh_first;        /* -1 if this node has no mesh */
     int mesh_prim_count;
@@ -143,7 +139,6 @@ struct tessera_scene {
     tessera_scene_material *fallback_material;
     int *roots; /* node indices */
     uint32_t root_count;
-    int human_bones[SG_HUMAN_BONE_COUNT];
     uint32_t *world_order;
 };
 
@@ -172,7 +167,6 @@ struct tessera_scene_data {
     uint32_t skin_count;
     int *roots;
     uint32_t root_count;
-    int human_bones[SG_HUMAN_BONE_COUNT];
 };
 
 typedef struct tessera_scene_data sg_scene_data;
@@ -203,11 +197,7 @@ const uint8_t *sg_accessor_data(const jv *root, int idx, const uint8_t *bin, siz
 void sg_read_floats(const uint8_t *ptr, int comp, int comps, bool normalized, float *out);
 void sg_read_node(const jv *node_json, tessera_scene_node *node);
 void sg_update_worlds(tessera_scene *scene);
-void sg_update_rest_world_rotations(tessera_scene *scene);
 void sg_update_skin_palettes(tessera_scene *scene);
-int sg_human_bone_index(const char *name, bool legacy_vrm0);
-void sg_read_humanoid(const jv *root, const char *extension_name, bool legacy_vrm0,
-                      int out_bones[SG_HUMAN_BONE_COUNT]);
 
 optics_gfx_result sg_parse_animation_glb(const tessera_scene *target, const void *bytes, size_t len,
                                          tessera_scene_animation **out);

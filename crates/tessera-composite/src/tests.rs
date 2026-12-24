@@ -182,11 +182,10 @@ fn workspace_feedback_excludes_filtered_and_unordered_windows() {
 }
 
 #[test]
-fn excluded_window_tree_and_feedback_leave_the_primary_pass_but_keep_shadow() {
+fn promoted_child_keeps_parent_pixels_and_feedback_on_primary() {
     use OrderedSurfaceSource::Shm;
     use tessera_desktop::window::WindowId;
     let sources = ordered_surface_sources(&[10, 20, 21], &[10, 20, 21], &[]);
-    let excluded = HashSet::from([WindowId(2)]);
     let surfaces = ordered_window_surfaces(
         sources,
         |source| {
@@ -197,13 +196,13 @@ fn excluded_window_tree_and_feedback_leave_the_primary_pass_but_keep_shadow() {
             }))
         },
         None,
-        Some(&excluded),
+        Some(Shm(2)),
     );
     assert_eq!(
         surfaces,
         vec![
             painted(Shm(0), Some(WindowId(1)), true),
-            shadow_only(Shm(1), WindowId(2)),
+            painted(Shm(1), Some(WindowId(2)), true),
             shadow_only(Shm(2), WindowId(2)),
         ]
     );
@@ -217,7 +216,6 @@ fn excluded_overlay_window_keeps_its_shadow_anchor_in_z_order() {
     // anchor must stay ahead of window 3 and must not steal or suppress the
     // feedback of the windows around it.
     let sources = ordered_surface_sources(&[10, 20, 30], &[10, 20, 30], &[]);
-    let excluded = HashSet::from([WindowId(2)]);
     let surfaces = ordered_window_surfaces(
         sources,
         |source| match source {
@@ -225,7 +223,7 @@ fn excluded_overlay_window_keeps_its_shadow_anchor_in_z_order() {
             _ => unreachable!(),
         },
         None,
-        Some(&excluded),
+        Some(Shm(1)),
     );
     assert_eq!(
         surfaces,
@@ -996,5 +994,36 @@ fn opaque_rounded_preview_three_band_split_matches_unsplit_pixels() {
     assert!(
         max_diff <= 1,
         "3-band BLEND_SRC + Bgra8Srgb rounded preview diverged from unsplit path by {max_diff} LSB"
+    );
+}
+
+#[test]
+fn video_matrix_and_quantization_are_independent() {
+    use optics_gfx::{Format, YcbcrMatrix};
+    use tessera_primitives::color::{ColorRange, YuvCoefficients};
+    for format in [Format::Nv12, Format::P010] {
+        for (coeff, matrix) in [
+            (YuvCoefficients::Bt601, YcbcrMatrix::Bt601),
+            (YuvCoefficients::Bt709, YcbcrMatrix::Bt709),
+            (YuvCoefficients::Bt2020, YcbcrMatrix::Bt2020),
+        ] {
+            for range in [ColorRange::Full, ColorRange::Limited] {
+                let rep = video_representation(format, Some((coeff, range))).unwrap();
+                assert_eq!(rep.matrix, matrix);
+                assert_eq!(rep.full_range, range == ColorRange::Full);
+            }
+        }
+        assert!(video_representation(format, None).is_none());
+        assert!(
+            video_representation(format, Some((YuvCoefficients::Identity, ColorRange::Full)))
+                .is_none()
+        );
+    }
+    assert!(
+        video_representation(
+            Format::Bgra8Unorm,
+            Some((YuvCoefficients::Bt709, ColorRange::Limited))
+        )
+        .is_none()
     );
 }

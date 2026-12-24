@@ -110,6 +110,7 @@ fn env_binary(name: &str) -> Option<PathBuf> {
 fn package_for_binary(name: &str) -> Option<&'static str> {
     Some(match name {
         "tessera" => "tessera",
+        "tessera-presentation" | "tessera-window-pace" => "tessera-tests",
         "tessera-mcp" => "tessera-mcp",
         "tessera-lock" => "tessera-lock",
         "tessera-settings" => "tessera-settings",

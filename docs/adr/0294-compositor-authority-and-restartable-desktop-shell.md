@@ -110,5 +110,5 @@ its cutover so the deployed session has one owner for its input, state and
 pixels. The component API remains an in-process UI boundary wherever its
 rendering is owned by that process.
 
-The [runtime architecture verification contract](../dev/verification/runtime-architecture.md)
+The [runtime architecture verification contract](../dev/guides/verification/runtime-architecture.md)
 defines the required gates for advancing each stage.

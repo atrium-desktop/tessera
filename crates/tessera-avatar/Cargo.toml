@@ -1,6 +1,6 @@
 [package]
 name = "tessera-avatar"
-description = "Personalized profile and portrait runtime: local account defaults, still/VRM portrait pipeline, motion playback, and hot reload"
+description = "Personalized profile and portrait runtime: local account defaults, static portraits, and hot reload"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -15,13 +15,9 @@ tessera-launch-services = { workspace = true, optional = true }
 libc = { workspace = true }
 # GPU texture upload path shared with the compositor.
 optics-gfx = { workspace = true, optional = true }
-tessera-scene = { workspace = true, optional = true }
 tessera-image = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -32,11 +28,12 @@ persona = [
     "dep:optics-gfx",
     "dep:log",
     "dep:tempfile",
-    "dep:serde", "dep:serde_json", "dep:sha2",
-    "dep:tessera-scene",
     "dep:tessera-image",
 ]
 
+
+[build-dependencies]
+optics-build.workspace = true
 
 [lints]
 workspace = true

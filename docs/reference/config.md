@@ -75,8 +75,6 @@ not written back to TOML.
 | `TESSERA_PREVIEW` | unset | Direct component preview routing: `pivot`, `control-center` (or `control_center`), `skylight`, `vista`, or `reel` (also accepts `switcher`). Opens directly into the requested surface on startup and isolates state in a temporary disposable sandbox directory. |
 | `TESSERA_PRESENTATION_MODE` | `auto` | Unified hardware presentation bypass policy (ADR-0291): `auto` (default, enables Direct Scanout -> Overlay -> Underlay with atomic `TEST_ONLY` proof and fail-closed GPU composition) or `composite` (forces GPU composition on Primary for diagnostics). Replaces the legacy `TESSERA_OVERLAY_OFFLOAD` and `TESSERA_UNDERLAY_OFFLOAD` gates. |
 | `TESSERA_COLOR_SCHEME` | `[appearance] color_scheme`, then `system` | Process-start appearance scheme override: `dark`, `light`, or `system`. Overrides persistent configuration for the session and exports to toolkit portals without mutating configuration. Also accepts `TESSERA_THEME` as an alias. |
-| `TESSERA_AVATAR_DEBUG_ASSETS` | unset | Set to `1` in debug builds to prepend `crates/tessera-avatar/assets/debug/` to avatar discovery before system stills. Ignored in release builds. |
-| `TESSERA_AVATAR_DEBUG_DIR` | unset | Explicit directory override for local debug avatar assets in debug builds. Ignored in release builds. |
 
 The launcher captures image/video, 3D, and client layers into one quarter-scale
 RGBA8 offscreen scene and updates a fixed-cost Dual-Kawase backdrop every
@@ -169,10 +167,10 @@ dim = 0.24
 Lock images use the shared wallpaper image decoder but retain their own
 source and lifecycle. A missing or undecodable custom image logs a warning and
 falls back to the bundled lock artwork so presentation failure cannot prevent
-locking. The cinematic style is typographic and does not load an avatar; the
-centered style's flat initial fallback follows `[appearance]` `color_scheme`
-and `accent_color` without a gradient or white overlay. A rejected credential
-briefly shakes its rail and holds it red instead of showing an error sentence;
+locking. The cinematic style is typographic. The centered style displays a
+photo or the built-in silhouette, with initials if the texture cannot be
+uploaded. A rejected credential briefly shakes its rail and holds it red
+instead of showing an error sentence.
 `[ui] reduced_motion = true` disables the shake while retaining the color.
 The neutral cinematic rail has no empty password slots, so it does not imply a
 fixed or expected password length.

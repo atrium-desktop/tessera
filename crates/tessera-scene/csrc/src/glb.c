@@ -535,7 +535,6 @@ void sg_read_node(const jv *node, tessera_scene_node *n) {
     n->rotation = n->rest_rotation;
     n->scale = n->rest_scale;
     n->world = optics_gfx_mat4_identity();
-    n->rest_world_rotation = optics_gfx_quat_identity();
     const jv *name = jv_obj_get(node, "name");
     if (name && name->kind == J_STR) {
         n->name = malloc(name->str.len + 1);
@@ -750,13 +749,6 @@ optics_gfx_result sg_parse_glb(const void *bytes, size_t len, sg_scene_data *dat
     data->skin_count = skin_count;
     data->roots = roots;
     data->root_count = root_n;
-    for (int i = 0; i < SG_HUMAN_BONE_COUNT; ++i)
-        data->human_bones[i] = -1;
-    const jv *extensions = jv_obj_get(root, "extensions");
-    if (jv_obj_get(extensions, "VRMC_vrm"))
-        sg_read_humanoid(root, "VRMC_vrm", false, data->human_bones);
-    else if (jv_obj_get(extensions, "VRM"))
-        sg_read_humanoid(root, "VRM", true, data->human_bones);
     free(mesh_prim_start);
     free(mesh_prim_count);
     jv_free(root);

@@ -4,42 +4,8 @@ use super::*;
 impl App {
     fn clear_pointer_focus(&mut self) {
         self.pointer_on_surface = false;
-        self.finger_scroll = false;
-        self.pointer_axis = Default::default();
         self.input.pointer_left();
-        if let Some(studio) = self.surface.as_mut().and_then(|s| s.panels.studio.as_mut()) {
-            studio.finish_pinch(&self.host, true);
-        }
         self.frames.discrete_input();
-    }
-
-    fn flush_axis(&mut self) {
-        let (h, v) = std::mem::take(&mut self.pointer_axis);
-        // axis_source applies only to this wl_pointer.frame. A stop-only
-        // frame has no displacement but must still consume its source.
-        let finger = std::mem::take(&mut self.finger_scroll);
-        if !self.pointer_on_surface || (h == AxisScroll::default() && v == AxisScroll::default()) {
-            return;
-        }
-        if finger
-            && self
-                .surface
-                .as_mut()
-                .and_then(|s| s.panels.studio.as_mut())
-                .is_some_and(|studio| {
-                    studio.pan(
-                        &self.host,
-                        self.pointer_pos,
-                        -h.absolute as f32,
-                        -v.absolute as f32,
-                    )
-                })
-        {
-            self.frames.animating = true;
-        } else {
-            self.input.axis(h, v);
-        }
-        self.frames.continuous_input();
     }
 
     pub(super) fn set_cursor(&mut self, shape: Shape) {
@@ -114,18 +80,11 @@ impl Dispatch<WlSeat, ()> for App {
                     .cursor_shapes
                     .as_ref()
                     .map(|mgr| mgr.get_pointer(&pointer, qh, ()));
-                app.pinch = app
-                    .gestures
-                    .as_ref()
-                    .map(|mgr| mgr.get_pinch_gesture(&pointer, qh, ()));
                 app.pointer = Some(pointer);
             } else if !caps.contains(Capability::Pointer)
                 && let Some(pointer) = app.pointer.take()
             {
                 app.clear_pointer_focus();
-                if let Some(pinch) = app.pinch.take() {
-                    pinch.destroy();
-                }
                 if let Some(cursor) = app.cursor_device.take() {
                     cursor.destroy();
                 }
@@ -250,76 +209,14 @@ impl Dispatch<WlPointer, ()> for App {
                     app.frames.discrete_input();
                 }
             }
-            wl_pointer::Event::AxisSource { axis_source, .. } => {
-                app.finger_scroll =
-                    matches!(axis_source, WEnum::Value(wl_pointer::AxisSource::Finger));
-            }
-            wl_pointer::Event::Axis {
-                axis: WEnum::Value(axis),
-                value,
-                ..
-            } => {
-                if app.pointer_on_surface {
-                    match axis {
-                        Axis::HorizontalScroll => app.pointer_axis.0.absolute += value,
-                        Axis::VerticalScroll => app.pointer_axis.1.absolute += value,
-                        _ => {}
-                    }
-                    // wl_pointer.frame was introduced in version 5.
-                    if pointer.version() < 5 {
-                        app.flush_axis();
-                    }
+            event => {
+                if app.pointer_on_surface
+                    && let Some(delta) = app.input.scroll_frame.handle(event)
+                {
+                    app.input.scroll(delta);
+                    app.frames.continuous_input();
                 }
             }
-            wl_pointer::Event::AxisDiscrete {
-                axis: WEnum::Value(axis),
-                discrete,
-            } => {
-                if app.pointer_on_surface {
-                    match axis {
-                        Axis::HorizontalScroll => app.pointer_axis.0.discrete += discrete,
-                        Axis::VerticalScroll => app.pointer_axis.1.discrete += discrete,
-                        _ => {}
-                    }
-                }
-            }
-            wl_pointer::Event::Frame => app.flush_axis(),
-            _ => {}
-        }
-    }
-}
-
-wayland_client::delegate_noop!(App: ignore ZwpPointerGesturesV1);
-
-impl Dispatch<ZwpPointerGesturePinchV1, ()> for App {
-    fn event(
-        app: &mut Self,
-        pinch: &ZwpPointerGesturePinchV1,
-        event: zwp_pointer_gesture_pinch_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        use zwp_pointer_gesture_pinch_v1::Event;
-        if app.pinch.as_ref() != Some(pinch) {
-            return;
-        }
-        let Some(studio) = app.surface.as_mut().and_then(|s| s.panels.studio.as_mut()) else {
-            return;
-        };
-        match event {
-            Event::Begin {
-                surface, fingers, ..
-            } if surface == app.wl_surface && app.pointer_on_surface => {
-                studio.begin_pinch(&app.host, app.pointer_pos, fingers)
-            }
-            Event::Update { scale, .. } => {
-                app.frames.animating |= studio.pinch(&app.host, scale as f32);
-            }
-            Event::End { cancelled, .. } => {
-                app.frames.animating |= studio.finish_pinch(&app.host, cancelled != 0);
-            }
-            _ => {}
         }
     }
 }

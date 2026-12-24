@@ -6,9 +6,15 @@ workspace member but never a production dependency.
 ```text
 tests/
   common/            shared helpers; re-exports tessera-test-support
+  fixtures/          Wayland producers and shared control protocol
+  presentation/      native scenario runner, capture checks and measurements
   integration/       one entry, one link: main.rs + modules
   e2e/               one entry, one link: main.rs + modules
 ```
+
+Native presentation E2E uses repository-built Wayland clients and generated
+SHM pictures. Browser, player and codec installations are optional and only
+used for explicit application comparisons. See [Presentation scenarios](../docs/dev/guides/verification/presentation-scenarios.md) for the native Wayland fixture, headless pixel checks and live benchmarks.
 
 Start with the [test plans](../docs/dev/standards/testing.md#test-plans).
 Native-free integration and private Wayland tests run directly with
@@ -69,20 +75,6 @@ TESSERA_AUTOMATION_BACKEND=nested TESSERA_AUTOMATION_PACE_MS=300 \
   -E 'test(desktop_automation::full_desktop_automation_lifecycle_and_real_interaction)'
 ```
 
-### Settings touchpad gestures
-
-Run `cargo nextest run --locked -p tessera-tests --test e2e -E 'test(settings_gestures::)'`
-with Mesa lavapipe installed. The test uses a private Wayland connection and
-temporary XDG directories. It samples the real Settings buffers and checks
-the saved camera in a second process. The test uses a static copy of the
-bundled VRM so idle animation cannot pass a gesture assertion.
-
-Input starts at Tessera's Wayland server. The pinch and finger-scroll samples
-come from libinput 1.31.0 in an isolated Linux 6.12 guest with a virtual
-type-B touchpad. The regression replays those samples without access to host
-input devices. Physical sensor behavior, driver configuration and hardware
-latency require separate device testing.
-
 ### Show Desktop hot corner
 
 Run the isolated nested test with
@@ -100,7 +92,7 @@ minimize state. The focused client's input counters verify that a click while
 hidden stays on the desktop and a key after restoration reaches the client.
 
 Physical input, direct scanout and hardware planes require
-[VT/DRM verification](../docs/dev/verification/vt-drm-verification.md).
+[VT/DRM verification](../docs/dev/guides/verification/vt-drm-verification.md).
 
 ## Window update pacing
 
@@ -120,7 +112,7 @@ the client JSONL capture directly against the production server's
 `tessera::app_frame` JSON trace inside the Rust e2e test, without a desktop
 session or render device.
 
-For vista workloads, follow the [single profile procedure](../docs/dev/verification/overview-pacing.md).
+For vista workloads, follow the [single profile procedure](../docs/dev/guides/verification/overview-pacing.md).
 It covers static and whole-window streaming loads on headless, nested and
 native DRM outputs. The profile uses `--scene Pattern|Cover WIDTH HEIGHT SOCKET`.
 The Unix stream commands are `F` for a complete frame, `f` to stream complete
@@ -181,4 +173,4 @@ can also be run directly on a quiet worker with `cargo nextest run` and
 `--run-ignored only`. Set `TESSERA_PACE_REQUIRE_EVERY_SLOT=1` to require all
 240 numbered frames on time, or `TESSERA_PACE_INJECT_DELAY=1` for a 12 ms
 positive control on frame 120. Physical scanout findings are documented in the
-[pacing report](../docs/dev/triage/window-update-pacing.md).
+[pacing report](../docs/dev/internals/investigations/window-update-pacing.md).

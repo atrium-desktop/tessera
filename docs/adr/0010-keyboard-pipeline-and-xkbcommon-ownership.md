@@ -100,7 +100,7 @@ A Wayland keyboard requires three things the pointer did not:
   events with a real keymap and modifier tracking. The Quit button works;
   focused clients type.
 - The server gains a hard dependency on `xkbcommon` (the safe Rust wrapper,
-  which itself links `libxkbcommon`). `docs/dev/setup.md` should mention
+  which itself links `libxkbcommon`). `docs/dev/guides/setup.md` should mention
   the system package.
 - The memfd keymap is allocated once per server lifetime and never resized.
   The default xkb keymap is around 30–60 KB; one fd per process.

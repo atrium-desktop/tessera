@@ -15,12 +15,8 @@ pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
 pub const BTN_MIDDLE: u32 = 0x112;
 
-/// Pointer scroll delta for one axis.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct AxisScroll {
-    pub absolute: f64,
-    pub discrete: i32,
-}
+mod scroll;
+pub use scroll::{Scroll, ScrollFrame};
 
 /// Keyboard modifier state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

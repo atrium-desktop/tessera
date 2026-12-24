@@ -11,8 +11,8 @@ pub(super) struct RenderGeometry {
 /// How an active hardware overlay or underlay modifies Primary composition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OffloadedSceneLayer {
-    /// Topmost opaque window excluded from Primary (outer shadow stays, ADR-0269).
-    OverlayWindow(tessera_desktop::window::WindowId),
+    /// Topmost opaque DMA-BUF excluded from Primary (outer shadow stays, ADR-0269).
+    OverlaySurface(usize),
     /// Subsurface cleared to transparent `(0, 0, 0, 0)` at its z-order so the
     /// underlay plane beneath Primary shows through (ADR-0277).
     UnderlayHole(usize),
@@ -27,7 +27,7 @@ impl OffloadedSceneLayer {
                 Self::UnderlayHole(placement.surface_id)
             }
             tessera_composite::presentation::AuxPlaneRole::AbovePrimary => {
-                Self::OverlayWindow(placement.window)
+                Self::OverlaySurface(placement.surface_id)
             }
         }
     }

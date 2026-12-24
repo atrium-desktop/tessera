@@ -1,4 +1,7 @@
 use super::*;
+use tessera_primitives::completion::{FlipReceipt, FlipState};
+
+type FlipResolver<'a> = dyn FnMut(&str) -> Option<FlipReceipt> + 'a;
 
 impl Server {
     /// Refresh interval in nanoseconds for `wp_presentation_feedback`.
@@ -40,22 +43,16 @@ impl Server {
             .unwrap_or_else(|| self.presentation_refresh_ns())
     }
 
-    /// Complete feedback for surfaces sampled by the accepted submission.
-    /// The timestamp marks software submission. DRM reports the physical flip
-    /// separately. Unsampled feedback stays queued until sampled or discarded.
-    ///
-    /// [`PresentedSurfaces::Nothing`] completes nothing. A cursor-plane-only
-    /// commit or a no-damage cycle drives no frame that samples client
-    /// content, so reporting `presented` there would fabricate a presentation
-    /// timestamp for a frame that never existed (`[INV-ARCH-84]`).
-    pub(super) fn complete_presentation_feedback(
+    /// Freeze the sampled commit and output now. Frame callbacks can run
+    /// immediately, even if this output's page flip is still outstanding.
+    pub(super) fn submit_presentation_feedback(
         &mut self,
         visible: &std::collections::HashSet<tessera_desktop::window::WindowId>,
         occluded: &std::collections::HashSet<tessera_desktop::window::WindowId>,
-        session_locked: bool,
         presented: PresentedSurfaces<'_>,
         outputs: Option<&[&str]>,
         output_sample: &dyn Fn(&str) -> Option<std::num::NonZeroU64>,
+        mut flip: Option<&mut FlipResolver<'_>>,
     ) -> usize {
         if matches!(presented, PresentedSurfaces::Nothing) {
             return 0;
@@ -63,11 +60,11 @@ impl Server {
         if !extensions::presentation_feedback_pending(&self.state) {
             return 0;
         }
-        // One presentation event covers the whole presented frame, so every
-        // feedback completed here shares one timestamp and one sequence number.
+        // Software outputs share one timestamp across the sampled frame.
         let now_ns = crate::monotonic_ns();
         let seq = self.state.presentation_seq;
         let transition_now_ms = self.now_ms();
+        let session_locked = self.state.session_lock_phase.is_active();
         let sampled = presented.enumerated();
         let mut completed = 0usize;
         for &p in &self.state.surfaces {
@@ -101,44 +98,149 @@ impl Server {
             }
             let connector = self.presentation_connector(rec);
             let refresh_ns = self.presentation_refresh_ns_for(connector);
-            let pending = std::mem::take(&mut rec.presentation_feedback);
-            for fb in pending {
-                if fb.is_null() {
-                    continue;
+            let batch = FeedbackBatch {
+                resources: std::mem::take(&mut rec.presentation_feedback),
+                connector: connector.map(str::to_owned),
+                refresh_ns,
+                frame: connector.and_then(output_sample).map_or(0, |id| id.get()),
+            };
+            if let Some(resolve) = flip.as_deref_mut() {
+                if let Some(receipt) = connector.and_then(resolve) {
+                    rec.submitted_feedback.push((receipt, batch));
+                    self.state.feedback_in_flight = true;
+                } else {
+                    // A missing receipt cannot certify a physical presentation.
+                    unsafe { extensions::discard_feedback(p, batch.resources) };
                 }
-                unsafe {
-                    ffi::wl_resource_set_implementation(
-                        fb,
-                        std::ptr::null(),
-                        std::ptr::null_mut(),
-                        None,
-                    );
-                    log::trace!(target: "tessera::scanout",
-                        "feedback={} sequence={seq} feedback_ns={now_ns} frame={} output={connector:?} surface={} shell_panel={}",
-                        ffi::wl_resource_get_id(fb), connector.and_then(output_sample).map_or(0, |id| id.get()),
-                        ffi::wl_resource_get_id(rec.resource), !rec.shell_panel.is_null());
-                    if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
-                        let frame = connector.and_then(output_sample).map_or(0, |id| id.get());
-                        let feedback = ffi::wl_resource_get_id(fb);
-                        crate::app_frame::event(
-                            p,
-                            now_ns,
-                            format_args!(
-                                "event=feedback feedback={feedback} sequence={seq} output={connector:?} frame={frame}"
-                            ),
-                        );
-                    }
-                    post_presentation_presented(fb, now_ns, refresh_ns, seq);
-                    ffi::wl_resource_destroy(fb);
-                }
-                completed += 1;
+            } else {
+                completed += batch.resources.len();
+                self.present_batch(p, batch, now_ns, seq, 0, false);
             }
         }
         if completed > 0 {
             self.state.presentation_seq = seq.wrapping_add(1);
-            unsafe { ffi::wl_display_flush_clients(self.state.display) };
         }
         completed
+    }
+
+    /// Consume exact CRTC receipts after backend dispatch, without rechecking
+    /// visibility, output placement or the current surface generation.
+    pub fn resolve_presentation_feedback(&mut self) {
+        if !std::mem::take(&mut self.state.feedback_in_flight) {
+            return;
+        }
+        let mut sent = false;
+        for &p in &self.state.surfaces {
+            if p.is_null() {
+                continue;
+            }
+            // SAFETY: live surfaces own these requests. Resource destruction
+            // unlinks each request before its wl_resource is freed.
+            let mut i = 0;
+            loop {
+                let queue = unsafe { &mut (*p).submitted_feedback };
+                if i == queue.len() {
+                    break;
+                }
+                let state = queue[i].0.state();
+                if state == FlipState::Pending {
+                    self.state.feedback_in_flight = true;
+                    i += 1;
+                    continue;
+                }
+                let (_, batch) = queue.remove(i);
+                sent = true;
+                if let FlipState::Presented(stamp) = state {
+                    // wp_presentation_feedback.kind: vsync, hw_clock, hw_completion.
+                    let flags = u32::from(stamp.vsync) | (u32::from(stamp.hardware_clock) << 1) | 4;
+                    self.present_batch(
+                        p,
+                        batch,
+                        stamp.monotonic_ns,
+                        stamp.sequence,
+                        flags,
+                        stamp.variable_refresh,
+                    );
+                } else {
+                    unsafe { extensions::discard_feedback(p, batch.resources) };
+                }
+            }
+        }
+        if sent {
+            unsafe { ffi::wl_display_flush_clients(self.state.display) };
+        }
+    }
+
+    fn present_batch(
+        &self,
+        p: *mut SurfaceRec,
+        batch: FeedbackBatch,
+        now_ns: u64,
+        seq: u64,
+        flags: u32,
+        variable_refresh: bool,
+    ) {
+        let FeedbackBatch {
+            resources,
+            connector,
+            refresh_ns,
+            frame,
+        } = batch;
+        for fb in resources {
+            if fb.is_null() {
+                continue;
+            }
+            // SAFETY: the batch was detached from a live surface. Only send
+            // output objects bound by the same client for the sampled output.
+            unsafe {
+                ffi::wl_resource_set_implementation(
+                    fb,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    None,
+                );
+                let client = ffi::wl_resource_get_client(fb);
+                for &output in &self.state.output_resources {
+                    if output.is_null() || ffi::wl_resource_get_client(output) != client {
+                        continue;
+                    }
+                    let global = ffi::wl_resource_get_user_data(output) as *mut OutputGlobal;
+                    if !global.is_null()
+                        && (*global).active
+                        && (*global).interaction_domain.is_none()
+                        && connector.as_deref() == Some((*global).info.connector.as_str())
+                    {
+                        ffi::wl_resource_post_event(
+                            fb,
+                            ffi::WP_PRESENTATION_FEEDBACK_SYNC_OUTPUT,
+                            output,
+                        );
+                    }
+                }
+                let feedback = ffi::wl_resource_get_id(fb);
+                log::trace!(target: "tessera::scanout",
+                    "feedback={feedback} sequence={seq} feedback_ns={now_ns} frame={frame} output={connector:?} surface={} shell_panel={}",
+                    ffi::wl_resource_get_id((*p).resource), !(*p).shell_panel.is_null());
+                if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
+                    crate::app_frame::event(
+                        p,
+                        now_ns,
+                        format_args!(
+                            "event=feedback feedback={feedback} sequence={seq} output={connector:?} frame={frame} sent_ns={} flags={flags}",
+                            crate::monotonic_ns()
+                        ),
+                    );
+                }
+                // Version 1 requires unknown refresh while VRR is active.
+                let refresh = if variable_refresh && ffi::wl_resource_get_version(fb) < 2 {
+                    0
+                } else {
+                    refresh_ns
+                };
+                post_presentation_presented(fb, now_ns, refresh, seq, flags);
+                ffi::wl_resource_destroy(fb);
+            }
+        }
     }
 
     /// Whether any client is waiting for an output-paced frame callback.
@@ -198,29 +300,29 @@ impl Server {
         presented: PresentedSurfaces<'_>,
         outputs: Option<&[&str]>,
     ) -> usize {
-        self.send_frame_callbacks_with_output_samples(time_ms, presented, outputs, &|_| None)
+        self.send_frame_callbacks_with_output_samples(time_ms, presented, outputs, &|_| None, None)
     }
 
     /// As above, with a diagnostic frame ID for each accepted output-target
-    /// submission. The resolver is consulted only for traced feedback.
+    /// submission. Physical outputs require a resolver for the accepted flip.
     pub fn send_frame_callbacks_with_output_samples(
         &mut self,
         time_ms: u32,
         presented: PresentedSurfaces<'_>,
         outputs: Option<&[&str]>,
         output_sample: &dyn Fn(&str) -> Option<std::num::NonZeroU64>,
+        flip: Option<&mut FlipResolver<'_>>,
     ) -> usize {
         let visible = self.visible();
         let occluded = self.occluded_window_ids();
         let session_locked = self.state.session_lock_phase.is_active();
-        // Feedback and frame callbacks share the software completion point.
-        self.complete_presentation_feedback(
+        self.submit_presentation_feedback(
             &visible,
             &occluded,
-            session_locked,
             presented,
             outputs,
             output_sample,
+            flip,
         );
         let transition_now_ms = self.now_ms();
         let background_due =
@@ -725,17 +827,13 @@ fn try_release_retired_buffer(entry: &mut RetiredBufferRelease) -> bool {
 
 /// Post `wp_presentation_feedback.presented` for one completed frame.
 ///
-/// The timestamp is nanoseconds on `CLOCK_MONOTONIC` — the clock the
-/// presentation global announces — so a client derives presentation latency by
-/// subtracting its own reading. `refresh_ns` is the output period (0 =
-/// unknown), and `seq` is the monotonic presented-frame counter. `flags` is 0:
-/// the compositor makes no versus-clock, hardware-clock, or zero-copy claim it
-/// cannot substantiate.
+/// Send a timestamp on the advertised CLOCK_MONOTONIC clock.
 unsafe fn post_presentation_presented(
     fb: *mut ffi::wl_resource,
     now_ns: u64,
     refresh_ns: u32,
     seq: u64,
+    flags: u32,
 ) {
     let [
         tv_sec_hi,
@@ -745,7 +843,7 @@ unsafe fn post_presentation_presented(
         seq_hi,
         seq_lo,
         flags,
-    ] = presented_fields(now_ns, refresh_ns, seq);
+    ] = presented_fields(now_ns, refresh_ns, seq, flags);
     unsafe {
         ffi::wl_resource_post_event(
             fb,
@@ -762,10 +860,8 @@ unsafe fn post_presentation_presented(
 }
 
 /// Wire fields for `wp_presentation_feedback.presented`: the 64-bit timestamp
-/// and sequence are each split into a high and low `uint`, and `flags` is 0
-/// because the compositor claims no versus-clock, hardware-clock, or zero-copy
-/// guarantee it cannot substantiate.
-pub(super) fn presented_fields(now_ns: u64, refresh_ns: u32, seq: u64) -> [u32; 7] {
+/// and sequence are each split into a high and low `uint`.
+pub(super) fn presented_fields(now_ns: u64, refresh_ns: u32, seq: u64, flags: u32) -> [u32; 7] {
     let secs = now_ns / 1_000_000_000;
     let nsec = (now_ns % 1_000_000_000) as u32;
     [
@@ -775,7 +871,7 @@ pub(super) fn presented_fields(now_ns: u64, refresh_ns: u32, seq: u64) -> [u32; 
         refresh_ns,
         (seq >> 32) as u32,
         seq as u32,
-        0,
+        flags,
     ]
 }
 

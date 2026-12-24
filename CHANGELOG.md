@@ -14,6 +14,16 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Changed
+- Pin Optics 0.0.124 by commit. NV12 and P010 imports now carry explicit
+  video matrix and range metadata in all builds. Failed GPU waits prevent
+  premature buffer release and lock confirmation.
+- Settings and shell panels now use wheel steps for mouse scrolling and
+  preserve continuous touchpad motion in logical pixels.
+- Control Center, the centered lock screen and Settings now use static photos
+  with a built-in silhouette for accounts without a photo. Removed VRM and
+  VRMA support, the 3D portrait editor and bundled model assets.
+
 ## [0.0.134] - 2026-12-23
 
 ### Changed
@@ -667,7 +677,7 @@ project cuts a tagged release.
   protocol exports per-output flip samples (`OutputFlipSample`) and window
   summaries (`FlipWindowStats`).
 - **Automated isolated-VT DRM verification guide.** Added
-  `docs/dev/verification/automated-isolated-vt-drm.md` documenting how to run
+  `docs/dev/guides/verification/automated-isolated-vt-drm.md` documenting how to run
   bare-metal KMS verification on a separate TTY without disturbing an active
   desktop session.
 
@@ -934,9 +944,9 @@ project cuts a tagged release.
   [How to Build and Run Tessera](docs/how-to/build-and-run.md), and the daily
   source-tree loop — `cargo run` profiles, debugger attach, hot-reload
   boundaries, and manual checks — moved to
-  [Local Verification](docs/dev/local-verification.md). Both pages document how
+  [Local Verification](docs/dev/guides/local-verification.md). Both pages document how
   to build, run, and debug one companion binary without rebuilding the
-  whole package set. `docs/dev/setup.md` keeps prerequisites and the
+  whole package set. `docs/dev/guides/setup.md` keeps prerequisites and the
   canonical-versus-local worktree choice and points at both.
 - **The `release-fast` profile keeps symbolication (ADR-0279).** The profile now
   declares `debug = "line-tables-only"` and, critically, `strip = "none"`:
@@ -957,7 +967,7 @@ project cuts a tagged release.
   runtime (`tessera_settings::app`) and the lock renderer
   (`tessera_lock::render`, `tessera_lock::profile`) are now library modules.
   PAM stays in the `tessera-lock` binary. The preview guide moved to
-  `docs/dev/verification/previews.md`.
+  `docs/dev/guides/verification/previews.md`.
 
 ### Removed
 
@@ -1248,7 +1258,7 @@ project cuts a tagged release.
   socket. It also seeds `[ipc.scope_executables]` so the workspace-built
   Settings opens writable under every profile.
 - **Contributor testing docs became verification docs.** `docs/dev/testing/`
-  is now `docs/dev/verification/`, because its pages are procedures a person
+  is now `docs/dev/guides/verification/`, because its pages are procedures a person
   runs against a live system, not automated tests. Pages are renamed by class:
   `manual-verification.md` (playbook), `surface-verification.md` and
   `vt-drm-verification.md` (procedures), `multi-output-acceptance.md` and
@@ -1780,7 +1790,7 @@ project cuts a tagged release.
 - **observability**: Structured `tessera.damage.*` tracing events now carry the
   commit decision, geometry, mapped SHM boxes, explicit full reason, and upload
   mode. Every event is counter-shaped (`metric`, `count=1`) for a tracing/metrics
-  layer; see `docs/dev/observability.md`.
+  layer; see `docs/dev/internals/observability.md`.
 
 ### Changed
 
@@ -2021,7 +2031,7 @@ project cuts a tagged release.
 - **Wireless worker publishes snapshots only when the daemon world moves.** The iwd backend's signal thread is now a dirty-flag setter (not a per-signal `GetManagedObjects` refetcher), and the worker's 250 ms cadence reads the backend only after a command or a signal-marked dirty flag. Idle windows do no D-Bus round-trips and no snapshot churn. Dead `request_refresh` API and `WirelessCommand::Refresh` removed.
 - **Idle coordinator restart uses capped exponential backoff.** A `tessera-idle` binary that exits immediately (e.g. an incompatible `--mode` argument) is retried at 5s → 10s → 20s → … capped at 5 minutes instead of every 5 s forever, and a coordinator that survives 20 s resets the streak.
 - **Decoupled documentation governance from agent configuration and canonized environment isolation ([ADR-0201](docs/adr/0201-decouple-documentation-governance-from-agent-configuration-and-canonize-sandbox-isolation.md)).**
-  - Purified documentation taxonomy (`docs/dev/standards/taxonomy.md`): whitelisted only canonical project documentation files at repository root; classified developer agent directives (`AGENTS.md`) as user-maintained tooling surfaces decoupled from the documentation hierarchy.
+  - Purified documentation taxonomy (`docs/dev/standards/documentation.md`): whitelisted only canonical project documentation files at repository root; classified developer agent directives (`AGENTS.md`) as user-maintained tooling surfaces decoupled from the documentation hierarchy.
   - Promoted test and state isolation rules to formal System Invariant `[INV-ARCH-87]` in `docs/dev/standards/architecture.md` and `docs/dev/standards/invariants.md`, requiring unit/integration tests and workspace tools to strictly isolate under ephemeral `tempfile::tempdir()` and bind ephemeral ports (`:0`) without touching `$HOME` or global state.
   - Amended [ADR-0170](docs/adr/0170-canonical-shell-preview-routing-and-workspace-debug-asset-topology.md) to replace backward citation of `AGENTS.md` with canonical invariant `[INV-ARCH-87]`.
   - Decoupled `AGENTS.md` from repository documentation and docgov directives, dedicating the file to user maintenance.
@@ -2084,7 +2094,7 @@ project cuts a tagged release.
   frames, PAT/PMT run at 100 ms, the media sender binds the advertised RTP
   server port, and RTCP SR/SDES is sent for A/V sync. See
   [Miracast Source](docs/explanation/miracast-source.md) and
-  [Miracast Runbook](docs/dev/runbooks/miracast.md).
+  [Miracast Runbook](docs/dev/guides/runbooks/miracast.md).
 - **Miracast documentation.** Added the technical architecture/protocol map and
   the case-based bring-up lessons and diagnostic playbook.
 
@@ -2464,7 +2474,7 @@ project cuts a tagged release.
 ### Changed
 - Documented the client buffer-release contract and client framebuffer caching in
   the [Rendering and KMS Plane Reference](docs/reference/rendering.md), and added
-  [Fullscreen and Uncapped Client Frame-Pacing Triage](docs/dev/triage/fullscreen-frame-pacing.md)
+  [Fullscreen and Uncapped Client Frame-Pacing Triage](docs/dev/internals/investigations/fullscreen-frame-pacing.md)
   for attributing a low-frame-rate fullscreen client between the compositor, the
   Wayland buffer lifecycle, and the Optics deferred-import path.
 - Propagated the `tessera-render` → `tessera-composite` rename (`ADR-0173`) through
@@ -3308,7 +3318,7 @@ project cuts a tagged release.
 
 ### Documentation
 
-- Added triage guide for popup, card, and transient window positioning issues (`docs/dev/triage/popup-positioning.md`).
+- Added triage guide for popup, card, and transient window positioning issues (`docs/dev/internals/investigations/popup-positioning.md`).
 
 ## [0.0.37] - 2026-08-19
 
@@ -6186,7 +6196,7 @@ which the locked Git dependency now points.)
   surfaced: the launcher's `emit` helper had been placed inside the
   `impl Chrome for Launcher` block (not a trait method). It is moved to the
   inherent `impl Launcher` block.
-- Updated `README.md`, `docs/dev/setup.md`, `docs/dev/project-layout.md`,
+- Updated `README.md`, `docs/dev/guides/setup.md`, `docs/dev/project-layout.md`,
   and `docs/explanation/architecture.md` for the new dependency paths and
   the `flux-ui` → `lens` rename. Older ADRs retain their original `flux-ui`
   wording as historical record; ADR-0023 notes the equivalence.
@@ -6301,7 +6311,7 @@ which the locked Git dependency now points.)
   obsolete `../flux-ui` separate-repo layout.
 - Initialized the repository as git; added `.gitignore`, `rust-toolchain.toml`
   (stable channel with `rustfmt` and `clippy`).
-- Corrected build-path references in `README.md`, `docs/dev/setup.md`,
+- Corrected build-path references in `README.md`, `docs/dev/guides/setup.md`,
   `docs/dev/project-layout.md`, `docs/index.md`, and
   `docs/explanation/architecture.md`.
 
@@ -6500,6 +6510,6 @@ which the locked Git dependency now points.)
   ADR-0015 (per-commit damage tracking),
   ADR-0016 (shell/server window-management bridge), and
   ADR-0017 (server-side decorations via overlays).
-- Updated `README.md`, `docs/dev/setup.md`, `docs/explanation/architecture.md`
+- Updated `README.md`, `docs/dev/guides/setup.md`, `docs/explanation/architecture.md`
   to reflect the new build paths, `RUST_LOG`, `libxkbcommon` dependency,
   and the milestone status.

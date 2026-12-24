@@ -94,8 +94,35 @@ struct CachedImage {
     width: u32,
     height: u32,
     color: Option<tessera_primitives::color::ContentColor>,
+    yuv_color: Option<VideoColor>,
     is_srgb: bool,
     last_used_epoch: u64,
+}
+
+type VideoColor = (
+    tessera_primitives::color::YuvCoefficients,
+    tessera_primitives::color::ColorRange,
+);
+
+fn video_representation(
+    format: optics_gfx::Format,
+    color: Option<VideoColor>,
+) -> Option<optics_gfx::YcbcrRepresentation> {
+    use tessera_primitives::color::{ColorRange, YuvCoefficients};
+    if !matches!(format, optics_gfx::Format::Nv12 | optics_gfx::Format::P010) {
+        return None;
+    }
+    let (coeff, range) = color?;
+    let matrix = match coeff {
+        YuvCoefficients::Identity => return None,
+        YuvCoefficients::Bt601 => optics_gfx::YcbcrMatrix::Bt601,
+        YuvCoefficients::Bt709 => optics_gfx::YcbcrMatrix::Bt709,
+        YuvCoefficients::Bt2020 => optics_gfx::YcbcrMatrix::Bt2020,
+    };
+    Some(optics_gfx::YcbcrRepresentation {
+        matrix,
+        full_range: range == ColorRange::Full,
+    })
 }
 
 /// Opaque untagged sRGB SHM buffers (`XRGB8888`, `alpha == 1`) have identical
@@ -167,14 +194,8 @@ struct OrderedSurfaceOptions<'a> {
     map: Option<&'a WindowMap<'a>>,
     windows: Option<&'a [tessera_desktop::window::Window]>,
     window_filter: Option<&'a HashSet<tessera_desktop::window::WindowId>>,
-    /// Windows whose client surface trees are painted by another output
-    /// layer (today: a validated overlay candidate). Their surfaces and
-    /// window feedback contribute no pixels to this pass, but their
-    /// compositor-owned outer shadow is still painted at the window's
-    /// z-order (ADR-0269): the shadow lies outside or beneath the opaque
-    /// window rect, so the overlay plane covers exactly what the client
-    /// blit would have covered.
-    window_exclude: Option<&'a HashSet<tessera_desktop::window::WindowId>>,
+    /// Exclude only the assigned surface. Its parent and siblings remain on Primary.
+    overlay_surface: Option<usize>,
     /// One dma-buf subsurface id whose exact composited rectangle is cleared
     /// to transparent `(0, 0, 0, 0)` at its z-order instead of drawing its
     /// buffer, so a proven KMS underlay plane below Primary shows through
@@ -313,13 +334,13 @@ struct OrderedWindowSurface {
 
 // Attach feedback only to the last visible surface of its owning window.
 // Resolve ownership after filtering so hidden trees never emit decorations.
-// Excluded windows keep their entries (unpainted, without feedback) so their
+// Excluded surfaces keep their entries (unpainted, without feedback) so their
 // compositor shadow stays in the Primary pass.
 fn ordered_window_surfaces(
     sources: Vec<OrderedSurfaceSource>,
     owner: impl Fn(OrderedSurfaceSource) -> Option<tessera_desktop::window::WindowId>,
     filter: Option<&HashSet<tessera_desktop::window::WindowId>>,
-    exclude: Option<&HashSet<tessera_desktop::window::WindowId>>,
+    exclude: Option<OrderedSurfaceSource>,
 ) -> Vec<OrderedWindowSurface> {
     let mut surfaces = sources
         .into_iter()
@@ -330,7 +351,7 @@ fn ordered_window_surfaces(
                 source,
                 window,
                 feedback: false,
-                paint: !surface_is_excluded(window, exclude),
+                paint: Some(source) != exclude,
             })
         })
         .collect::<Vec<_>>();
@@ -370,13 +391,6 @@ fn surface_passes_window_filter(
     filter: Option<&HashSet<tessera_desktop::window::WindowId>>,
 ) -> bool {
     filter.is_none_or(|filter| window.is_some_and(|window| filter.contains(&window)))
-}
-
-fn surface_is_excluded(
-    window: Option<tessera_desktop::window::WindowId>,
-    exclude: Option<&HashSet<tessera_desktop::window::WindowId>>,
-) -> bool {
-    exclude.is_some_and(|exclude| window.is_some_and(|window| exclude.contains(&window)))
 }
 
 /// Whether this window gets a compositor-owned shadow: floating, mapped,
@@ -776,7 +790,7 @@ impl Renderer {
         );
     }
 
-    /// Ordered mixed-backing drawing with shadows, excluding overlay windows
+    /// Ordered mixed-backing drawing with shadows, excluding one overlay surface
     /// (ADR-0269) and optionally punching a transparent `(0, 0, 0, 0)` hole at
     /// `underlay_hole_surface`'s exact z-order (ADR-0277, `[INV-ARCH-172]`).
     pub fn draw_surfaces_ordered_with_window_shadows_and_underlay(
@@ -788,7 +802,7 @@ impl Renderer {
         dmabuf: &[SurfaceDmabuf],
         windows: &[tessera_desktop::window::Window],
         shadow_style: tessera_desktop::window::WindowShadowStyle,
-        excluded: &HashSet<tessera_desktop::window::WindowId>,
+        overlay_surface: Option<usize>,
         underlay_hole_surface: Option<usize>,
     ) {
         self.draw_surfaces_ordered_impl(
@@ -800,7 +814,7 @@ impl Renderer {
             OrderedSurfaceOptions {
                 windows: Some(windows),
                 shadow_style,
-                window_exclude: Some(excluded),
+                overlay_surface,
                 underlay_hole_surface,
                 ..Default::default()
             },
@@ -990,7 +1004,12 @@ impl Renderer {
                 OrderedSurfaceSource::Dmabuf(index) => dmabuf[index].window,
             },
             options.window_filter,
-            options.window_exclude,
+            options.overlay_surface.and_then(|id| {
+                dmabuf_ids
+                    .iter()
+                    .position(|&candidate| candidate == id)
+                    .map(OrderedSurfaceSource::Dmabuf)
+            }),
         );
         for OrderedWindowSurface {
             source,
@@ -1171,7 +1190,7 @@ impl Renderer {
                     }
                     let imported = unsafe {
                         let tag = self.image_color_tag(ghost.color.as_ref());
-                        optics_gfx::Image::import_dmabuf(
+                        optics_gfx::Image::import_dmabuf_with_representation(
                             device,
                             optics_gfx::DmabufImage {
                                 width: ghost.buffer_width as u32,
@@ -1183,6 +1202,7 @@ impl Renderer {
                                 ownership: optics_gfx::DmabufOwnership::Borrowed,
                                 color_space: tag,
                             },
+                            video_representation(fmt, ghost.yuv_color),
                         )
                     };
                     match imported {
@@ -1196,6 +1216,7 @@ impl Renderer {
                                     width: ghost.buffer_width as u32,
                                     height: ghost.buffer_height as u32,
                                     color: ghost.color.clone(),
+                                    yuv_color: ghost.yuv_color,
                                     is_srgb: false,
                                     last_used_epoch: self.frame_epoch,
                                 },
@@ -1242,6 +1263,7 @@ impl Renderer {
                             width: ghost.buffer_width as u32,
                             height: ghost.buffer_height as u32,
                             color: ghost.color.clone(),
+                            yuv_color: None,
                             is_srgb: false,
                             last_used_epoch: self.frame_epoch,
                         },
@@ -1475,6 +1497,7 @@ impl Renderer {
                                 width: f.width as u32,
                                 height: f.height as u32,
                                 color: f.color.clone(),
+                                yuv_color: None,
                                 is_srgb: want_srgb,
                                 last_used_epoch: self.frame_epoch,
                             },
@@ -1548,6 +1571,7 @@ impl Renderer {
                     cached.modifier == f.modifier
                         && cached.width == f.width as u32
                         && cached.height == f.height as u32
+                        && cached.yuv_color == f.yuv_color
                         && cached.color == f.color
                 });
 
@@ -1649,7 +1673,7 @@ impl Renderer {
                     };
                     let img = unsafe {
                         let tag = self.image_color_tag(f.color.as_ref());
-                        optics_gfx::Image::import_dmabuf(
+                        optics_gfx::Image::import_dmabuf_with_representation(
                             device,
                             optics_gfx::DmabufImage {
                                 width: f.width as u32,
@@ -1661,6 +1685,7 @@ impl Renderer {
                                 ownership: optics_gfx::DmabufOwnership::Borrowed,
                                 color_space: tag,
                             },
+                            video_representation(fmt, f.yuv_color),
                         )
                     };
                     match img {
@@ -1691,6 +1716,7 @@ impl Renderer {
                                     width: f.width as u32,
                                     height: f.height as u32,
                                     color: f.color.clone(),
+                                    yuv_color: f.yuv_color,
                                     is_srgb: false,
                                     last_used_epoch: self.frame_epoch,
                                 },

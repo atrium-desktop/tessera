@@ -60,7 +60,7 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.default.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|mcp_scopes|settings_gestures|shell_client)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|mcp_scopes|presentation|shell_client)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 
@@ -75,7 +75,7 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.ci.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|mcp_scopes|settings_gestures|shell_client)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|mcp_scopes|presentation|shell_client)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 

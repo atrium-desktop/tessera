@@ -17,6 +17,12 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+mod action;
+#[cfg(feature = "native")]
+mod control;
+mod controlled;
+#[cfg(feature = "native")]
+mod presentation;
 mod scene;
 
 const APP_ID: &str = "org.tessera.WindowPace";
@@ -258,6 +264,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut stall_at = None;
     let mut replace_at = None;
     let mut args = std::env::args().skip(1).peekable();
+    #[cfg(feature = "native")]
+    if args.next_if(|s| s == "--presentation").is_some() {
+        return presentation::run(args);
+    }
     if args.next_if(|s| s == "--scene").is_some() {
         return scene::run(args);
     }

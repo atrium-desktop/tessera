@@ -19,6 +19,8 @@ negative_knowledge: true
 
 ---
 
+- Amended by [ADR-0343](0343-video-plane-assignment.md) for topmost video children, exact surface identity and per-output ownership.
+
 ## Context and Problem Statement
 
 The first overlay presentation path grew inside `render_and_present` as ad-hoc
@@ -46,54 +48,28 @@ orchestration own policy that belongs to the overlay layer.
 
 ### 1. Pure placement value
 
-`OverlayPlacement` owns:
-
-- `window`;
-- `surface_id` (current buffer generation);
-- `output` connector;
-- physical target rectangle;
-- optional `zpos`.
-
-`surface_id` is **not** part of placement identity. A new client buffer is an
-update, not a Primary layout transition.
+`AuxPlanePlacement` identifies the window, surface, output connector,
+physical target, plane role and both z positions. Surface identity persists
+across commits. Buffer ID and generation are independent of placement.
 
 ### 2. Pure state machine
 
-`OverlayState` owns `Option<OverlayPlacement>` and exposes:
+`PerOutputPlaneState` owns committed placements. Its auxiliary reconciliation
+calls `AuxPlaneChange::between` to distinguish absence, activation, update,
+replacement and deactivation. Activation, replacement and deactivation
+require Primary repaint.
 
-```rust
-reconcile(wanted: Option<OverlayPlacement>) -> OverlayChange
-deactivate() -> OverlayChange
-```
+### 3. Runtime reactions
 
-`OverlayChange` is one of:
-
-- `None`;
-- `Activated`;
-- `Updated` (same placement, new buffer);
-- `Replaced` (different window/output/target/zpos);
-- `Deactivated`.
-
-`OverlayChange::requires_primary_repaint()` is true only for activation,
-replacement, and deactivation.
-
-### 3. Runtime reacts, never decides
-
-`render_and_present` only:
-
-1. builds `Option<OverlayPlacement>` from the accepted plan;
-2. calls `reconcile`;
-3. applies full Primary damage when the transition requires it;
-4. logs the resulting state.
-
-It does not compare fields, mutate an `active_overlay` option, or duplicate the
-transition policy.
+The runtime submits the accepted placement, applies transition damage and
+records the result. Both primary and auxiliary ownership live in the same
+per-output map.
 
 ## Invariants & Behavioral Boundaries
 
-- `[INV-ARCH-130] Placement Identity Excludes Buffer Generation.` A different
-  `surface_id` with the same window/output/target/zpos is `Updated`, never
-  `Replaced`. **Enforcement:**
+- `[INV-ARCH-130] Placement Identity Excludes Buffer Generation.` A new buffer
+  on the same surface is `Updated`. Changing surface identity is `Replaced`
+  even at the same coordinates. **Enforcement:**
   `test_inv_arch_130_placement_identity_excludes_buffer_generation`.
 - `[INV-ARCH-131] Buffer-Only Overlay Updates Do Not Damage Primary.` Only the
   overlay plane's pixels change; `requires_primary_repaint()` must be false.
@@ -104,7 +80,7 @@ transition policy.
   presentation path. **Enforcement:**
   `test_inv_arch_132_placement_transitions_damage_primary`.
 - `[INV-ARCH-133] A Rejected Plan Never Enters Overlay State.`
-  `OverlayPlacement::from_plan` returns `None` for any rejected plan.
+  `AuxPlanePlacement::from_plan` returns `None` for any rejected plan.
   **Enforcement:** `test_inv_arch_133_rejected_plan_never_enters_overlay_state`.
 
 ## Rejected Alternatives & Negative Knowledge
@@ -122,13 +98,11 @@ transition policy.
 - **Why rejected**: The backend must not own candidate policy or scene damage.
   It receives a placement only after policy acceptance.
 
-### Make `surface_id` part of placement identity
+### Equating surface identity with buffer generation
 
-- **Why considered**: It makes every change a replacement and avoids a special
-  case.
-- **Why rejected**: It forces a full Primary repaint for every overlay client
-  commit, defeating the purpose of overlay offload and violating
-  `[INV-ARCH-131]`.
+The original decision conflated these values. Reusing a rectangle for a
+different sibling changes the excluded draw. Repainting on every buffer
+swap would defeat steady-state offload. ADR-0343 separates both cases.
 
 ## Consequences
 
@@ -151,8 +125,9 @@ transition policy.
 ## Implementation Notes
 
 - `crates/tessera-composite/src/presentation/overlay.rs` owns
-  `OverlayPlacement`, `OverlayState`, and `OverlayChange`.
-- `crates/tessera/src/runtime/presentation.rs` reconciles the accepted plan and
+  `AuxPlanePlacement` and `AuxPlaneChange`. The per-output state lives in
+  `crates/tessera-composite/src/presentation/plan.rs`.
+- `crates/tessera/src/runtime/presentation/bypass.rs` reconciles the accepted plan and
   reacts to `requires_primary_repaint()`.
 - Unit tests cover activation, buffer-only update, replacement, deactivation,
   rejected-plan filtering, and the repaint contract.

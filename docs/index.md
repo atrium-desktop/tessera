@@ -50,12 +50,12 @@ tessera is a Wayland compositor for Linux, written in Rust on
 - Enabling portal-aware and Flatpak apps through the independently installed
   backend: read
   [How to Install and Verify the Portal Backend](how-to/portals.md).
-- Setting up a build: read [Setup](dev/setup.md).
+- Setting up a build: read [Setup](dev/guides/setup.md).
 - Running and checking changes from a source checkout: read
-  [Local Verification](dev/local-verification.md).
+  [Local Verification](dev/guides/local-verification.md).
 - Iterating on compositor code inside an existing Wayland session: read
-  [Nested Backend Development](dev/nested-backend.md).
+  [Nested Backend Development](dev/guides/nested-backend.md).
 - Looking for why a choice was made: scan the [ADR index](adr/index.md).
 - Working on optional Miracast/WFD ([ADR-0338](adr/0338-optional-miracast-module.md)): read the
   [Miracast source architecture](explanation/miracast-source.md), then the
-  [operational runbook and diagnostic playbook](dev/runbooks/miracast.md).
+  [operational runbook and diagnostic playbook](dev/guides/runbooks/miracast.md).

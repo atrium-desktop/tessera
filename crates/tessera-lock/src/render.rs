@@ -26,7 +26,6 @@ pub enum RenderError {
     Gfx(optics_gfx::Error),
     Ui(optics_ui::Error),
     Wallpaper(tessera_wallpaper::Error),
-    Avatar(String),
 }
 
 impl std::fmt::Display for RenderError {
@@ -36,7 +35,6 @@ impl std::fmt::Display for RenderError {
             Self::Gfx(err) => write!(f, "{err}"),
             Self::Ui(err) => write!(f, "{err}"),
             Self::Wallpaper(err) => write!(f, "{err}"),
-            Self::Avatar(msg) => write!(f, "avatar image could not be prepared: {msg}"),
         }
     }
 }
@@ -70,74 +68,14 @@ impl From<tessera_wallpaper::Error> for RenderError {
     }
 }
 
-impl RenderError {
-    /// Map a persona portrait error onto the lock's render error. gfx faults
-    /// are preserved as-is; everything else becomes a descriptive `Avatar`.
-    fn from_avatar(error: tessera_avatar::persona::Error) -> Self {
-        match error {
-            tessera_avatar::persona::Error::Gfx(error) => RenderError::Gfx(error),
-            other => RenderError::Avatar(other.to_string()),
-        }
-    }
-}
-
-/// Whether the profile disc shows the user's picture, a 3D model, or the
-/// flat initial fallback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AvatarStatus {
-    /// A still user avatar was loaded and is composited as a circular crop.
-    Image,
-    /// A VRM 3D model was loaded; `animated` reports whether VRMA clips move.
-    Animated3d { animated: bool },
-    /// No avatar configured (or a decode failure): a scheme-aware flat disc.
-    Fallback,
-}
-
-impl From<tessera_avatar::persona::PortraitKind> for AvatarStatus {
-    fn from(kind: tessera_avatar::persona::PortraitKind) -> Self {
-        match kind {
-            tessera_avatar::persona::PortraitKind::Still => AvatarStatus::Image,
-            tessera_avatar::persona::PortraitKind::Vrm { animation } => AvatarStatus::Animated3d {
-                animated: animation == tessera_avatar::persona::AnimationSupport::Animated,
-            },
-        }
-    }
-}
-
 pub struct Graphics {
     pub device: optics_gfx::Device,
     background: LockBackground,
     visual: LockVisual,
-    avatar: AvatarResource,
-    avatar_status: AvatarStatus,
+    avatar: Option<tessera_avatar::persona::Portrait>,
     portrait_config: tessera_avatar::persona::PortraitConfig,
     avatar_watcher: Option<tessera_avatar::persona::PortraitWatcher>,
     ash: AshBridge,
-}
-
-enum AvatarResource {
-    Loaded(tessera_avatar::persona::Portrait),
-    Fallback,
-}
-
-impl AvatarResource {
-    fn texture(&self) -> Option<&Image> {
-        match self {
-            Self::Loaded(avatar) => Some(avatar.texture()),
-            Self::Fallback => None,
-        }
-    }
-
-    fn is_animated(&self) -> bool {
-        matches!(self, Self::Loaded(avatar) if avatar.is_animated())
-    }
-
-    fn advance(&mut self, delta_seconds: f32) -> Result<bool, tessera_avatar::persona::Error> {
-        match self {
-            Self::Loaded(avatar) => avatar.advance(delta_seconds),
-            Self::Fallback => Ok(false),
-        }
-    }
 }
 
 pub(crate) enum LockBackground {
@@ -174,28 +112,16 @@ impl Graphics {
         let resolved = resolve_lock_appearance(options);
         let background = load_background(&resolved.background, resolved.config_path.as_deref())?;
         let portrait_config = tessera_avatar::persona::PortraitConfig::current();
-        let (avatar, avatar_status, avatar_watcher) = if resolved.style == LockScreenStyle::Centered
-        {
+        let (avatar, avatar_watcher) = if resolved.style == LockScreenStyle::Centered {
             // Only the centered composition owns a persona portrait. Avoid
-            // decoding, uploading, animating, or watching avatar resources for
+            // decoding, uploading or watching avatar resources for
             // the deliberately typographic cinematic and bsod compositions.
-            let (avatar, status) = match tessera_avatar::persona::Portrait::load_transactional(
-                &device,
-                &portrait_config,
-                tessera_avatar::persona::VrmCamera::default(),
-            ) {
-                Ok(Some(mut loaded)) => {
-                    if !resolved.reduced_motion {
-                        loaded.trigger(tessera_avatar::persona::portrait::Trigger::Lock);
-                    }
-                    let kind = loaded.kind();
-                    (AvatarResource::Loaded(loaded), AvatarStatus::from(kind))
-                }
-                Ok(None) => (AvatarResource::Fallback, AvatarStatus::Fallback),
+            let avatar = match tessera_avatar::persona::Portrait::load(&device, &portrait_config) {
+                Ok(loaded) => Some(loaded),
                 // A bad avatar must not make the centered lock unusable.
                 Err(error) => {
                     log::warn!("lock: avatar load failed, using initial fallback: {error}");
-                    (AvatarResource::Fallback, AvatarStatus::Fallback)
+                    None
                 }
             };
             let watcher = match tessera_avatar::persona::PortraitWatcher::new(&portrait_config) {
@@ -205,9 +131,9 @@ impl Graphics {
                     None
                 }
             };
-            (avatar, status, watcher)
+            (avatar, watcher)
         } else {
-            (AvatarResource::Fallback, AvatarStatus::Fallback, None)
+            (None, None)
         };
         let ash = AshBridge::new(connection, &device)?;
         Ok(Self {
@@ -221,7 +147,6 @@ impl Graphics {
                 reduced_motion: resolved.reduced_motion,
             },
             avatar,
-            avatar_status,
             portrait_config,
             avatar_watcher,
             ash,
@@ -266,7 +191,9 @@ impl Graphics {
     }
 
     pub fn destroy_surface(&self, surface: LockRenderSurface) {
-        self.device.wait_idle();
+        if let Err(error) = self.device.wait_idle() {
+            log::error!("GPU wait failed during surface teardown: {error}");
+        }
         let vk_surface = surface.vk_surface;
         drop(surface);
         self.ash.destroy_surface(vk_surface);
@@ -284,8 +211,7 @@ impl Graphics {
             RenderAssets {
                 device: &self.device,
                 background: &mut self.background,
-                avatar: self.avatar.texture(),
-                avatar_status: self.avatar_status,
+                avatar: self.avatar.as_ref().map(|portrait| portrait.texture()),
                 visual: self.visual,
             },
             state,
@@ -309,20 +235,6 @@ impl Graphics {
     #[must_use]
     pub fn composition_animates(&self, state: &LockState) -> bool {
         painter_for(self.visual).animates_while_engaged(state)
-    }
-
-    pub fn advance_avatar(&mut self, delta_seconds: f32) -> Result<bool, RenderError> {
-        if self.visual.reduced_motion {
-            return Ok(false);
-        }
-        self.avatar
-            .advance(delta_seconds)
-            .map_err(RenderError::from_avatar)
-    }
-
-    #[must_use]
-    pub fn avatar_is_animated(&self) -> bool {
-        !self.visual.reduced_motion && self.avatar.is_animated()
     }
 
     #[must_use]
@@ -350,21 +262,10 @@ impl Graphics {
         match tessera_avatar::persona::Portrait::load_transactional(
             &self.device,
             &self.portrait_config,
-            tessera_avatar::persona::VrmCamera::default(),
         ) {
-            Ok(Some(mut loaded)) => {
-                if !self.visual.reduced_motion {
-                    loaded.trigger(tessera_avatar::persona::portrait::Trigger::Lock);
-                }
-                self.avatar_status = AvatarStatus::from(loaded.kind());
-                self.avatar = AvatarResource::Loaded(loaded);
+            Ok(loaded) => {
+                self.avatar = Some(loaded);
                 log::info!("lock: avatar hot reloaded");
-                true
-            }
-            Ok(None) => {
-                self.avatar = AvatarResource::Fallback;
-                self.avatar_status = AvatarStatus::Fallback;
-                log::info!("lock: avatar removed, using initial fallback");
                 true
             }
             Err(error) => {
@@ -403,7 +304,6 @@ struct RenderAssets<'a> {
     device: &'a optics_gfx::Device,
     background: &'a mut LockBackground,
     avatar: Option<&'a Image>,
-    avatar_status: AvatarStatus,
     visual: LockVisual,
 }
 
@@ -483,7 +383,6 @@ impl LockRenderSurface {
         let presentation = FramePresentation {
             logical: self.logical_size,
             avatar: assets.avatar,
-            avatar_status: assets.avatar_status,
             state,
             profile,
             progress: visual_progress.clamp(0.0, 1.0),
@@ -721,7 +620,6 @@ mod tests {
             let frame = FramePresentation {
                 logical: (1280, 720),
                 avatar: None,
-                avatar_status: AvatarStatus::Fallback,
                 state: &state,
                 profile: &profile,
                 progress: 1.0,

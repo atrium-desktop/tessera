@@ -47,7 +47,7 @@ def cargo_config():
 
 def bindings():
     deps = read_toml(ROOT / "Cargo.toml")["workspace"]["dependencies"]
-    return {name: dep.get("tag") for name, dep in deps.items()
+    return {name: dep.get("rev") for name, dep in deps.items()
             if isinstance(dep, dict) and dep.get("git") == OPTICS}
 
 
@@ -104,17 +104,18 @@ def resolve_optics(local, *, refresh=False):
             if package["source"] or Path(package["manifest_path"]).resolve() != expected:
                 raise ValueError(f"Optics patch did not resolve to {expected}")
         return None
-    sources = {p["source"] for p in packages}
-    if len(sources) != 1 or len(set(pins.values())) != 1:
-        raise ValueError("Optics bindings must share one release tag and commit")
-    tag = next(iter(pins.values()))
-    source = sources.pop() or ""
-    revision = source.rsplit("#", 1)[-1]
-    if (not re.fullmatch(r"v\d+\.\d+\.\d+", tag or "")
-            or not re.fullmatch(r"[0-9a-f]{40}", revision)
-            or source != f"git+{OPTICS}?tag={tag}#{revision}"):
-        raise ValueError(f"expected locked Optics Git release {tag}, got {source!r}")
-    return tag, revision
+    revisions = set(pins.values())
+    versions = {p["version"] for p in packages}
+    if len(revisions) != 1 or len(versions) != 1:
+        raise ValueError("Optics bindings must share one version and commit")
+    revision = revisions.pop()
+    version = versions.pop()
+    expected = f"git+{OPTICS}?rev={revision}#{revision}"
+    if (not re.fullmatch(r"[0-9a-f]{40}", revision or "")
+            or not re.fullmatch(r"\d+\.\d+\.\d+", version)
+            or any(p["source"] != expected for p in packages)):
+        raise ValueError(f"expected locked Optics Git revision {revision}")
+    return version, revision
 
 
 def digest(path):
@@ -125,7 +126,7 @@ def digest(path):
 MANIFEST = ".tessera-optics.json"
 
 
-def installation_record(prefix, tag, revision):
+def installation_record(prefix, version, revision):
     files = {}
     for path in sorted(prefix.rglob("*")):
         if path == prefix / MANIFEST:
@@ -135,15 +136,15 @@ def installation_record(prefix, tag, revision):
             files[name] = {"link": str(path.readlink())}
         elif path.is_file():
             files[name] = digest(path)
-    return {"version": 1, "tag": tag, "revision": revision,
+    return {"version": 1, "optics_version": version, "revision": revision,
             "architecture": os.uname().machine, "files": files}
 
 
-def cached(prefix, tag, revision):
+def cached(prefix, version, revision):
     try:
         record = json.loads((prefix / MANIFEST).read_text())
-        return (record == installation_record(prefix, tag, revision)
-                and installed(prefix, tag[1:]))
+        return (record == installation_record(prefix, version, revision)
+                and installed(prefix, version))
     except (OSError, ValueError):
         return False
 
@@ -166,42 +167,45 @@ def installed(prefix, version):
     return (prefix / "include/optics/gfx/shader_abi.h").is_file()
 
 
-def compile_release(src, build, prefix, tag, revision, env):
+def compile_release(src, build, prefix, version, revision, env):
     """Build exactly the revision Cargo resolved, for CI or a private prefix."""
-    run("git", "clone", "--depth=1", "--branch", tag, "--single-branch",
-        OPTICS + ".git", src, env=env)
+    # Never reinitialize or check out over an existing source tree.
+    src.mkdir(parents=True)
+    run("git", "init", "--quiet", src, env=env)
+    run("git", "-C", src, "fetch", "--depth=1", OPTICS + ".git", revision, env=env)
+    run("git", "-C", src, "checkout", "--detach", "FETCH_HEAD", env=env)
     actual = run("git", "-C", src, "rev-parse", "HEAD", capture=True, env=env)
     if actual != revision:
-        raise ValueError(f"Optics {tag} resolves to {actual}, Cargo.lock pins {revision}")
+        raise ValueError(f"Optics {version} resolves to {actual}, Cargo.lock pins {revision}")
     run("meson", "setup", build, src, "--prefix", prefix, "--libdir=lib",
         "--buildtype=release", "-Dexamples=false", "-Dtests=false", env=env)
     run("meson", "compile", "-C", build, env=env)
 
 
-def install_release(tag, revision, env):
+def install_release(version, revision, env):
     cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache").resolve()
-    base = cache / "tessera/optics" / f"{tag}-{revision}" / os.uname().machine
+    base = cache / "tessera/optics" / f"{version}-{revision}" / os.uname().machine
     base.mkdir(parents=True, exist_ok=True)
     prefix = base / "install"
     # Serialize cold builds across worktrees. Meson records the final prefix in
     # .pc files, so stage with DESTDIR and only publish a complete installation.
     with (base / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if cached(prefix, tag, revision):
+        if cached(prefix, version, revision):
             return prefix
         if env.get("CARGO_NET_OFFLINE", "").lower() in ("1", "true"):
-            raise ValueError(f"Optics {tag} cache is missing or invalid and CARGO_NET_OFFLINE is set")
-        print(f"Installing Optics {tag} ({revision[:12]}) in {prefix}", file=sys.stderr)
+            raise ValueError(f"Optics {version} cache is missing or invalid and CARGO_NET_OFFLINE is set")
+        print(f"Installing Optics {version} ({revision[:12]}) in {prefix}", file=sys.stderr)
         with tempfile.TemporaryDirectory(dir=base) as tmp:
             src = Path(tmp) / "src"
             build = Path(tmp) / "build"
             stage = Path(tmp) / "stage"
-            compile_release(src, build, prefix, tag, revision, env)
+            compile_release(src, build, prefix, version, revision, env)
             run("meson", "install", "--no-rebuild", "-C", build, "--destdir", stage, env=env)
             staged = stage / prefix.relative_to("/")
-            if not installed(staged, tag[1:]):
-                raise ValueError(f"incomplete Optics {tag} installation")
-            record = installation_record(staged, tag, revision)
+            if not installed(staged, version):
+                raise ValueError(f"incomplete Optics {version} installation")
+            record = installation_record(staged, version, revision)
             (staged / MANIFEST).write_text(json.dumps(record, indent=2))
             if prefix.exists():
                 prefix.rename(Path(tmp) / "incomplete")

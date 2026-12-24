@@ -348,3 +348,8 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0339](0339-out-of-process-bluetooth-service.md) | Out-of-process Bluetooth service (`tessera-bluetoothd`) (amends [0175](0175-bluetooth-peripheral-subsystem-and-bluez-bridge.md), [0207](0207-compositor-dbus-isolation-and-prebaked-cursor-strategy.md)) | Accepted |
 | [0340](0340-unified-desktop-entry-and-context-contract.md) | Unified Desktop Entry and Context Contract (amends [0027](0027-ipc-and-introspection.md), [0093](0093-unified-domain-oriented-aegis-command-surface.md), [0125](0125-ipc-primitive-families-and-shared-ipc-client.md)) | Accepted |
 | [0341](0341-nora-first-party-desktop-steward.md) | Nora — First-Party Out-of-Process AI Desktop Steward (supersedes [0113](0113-platform-ai-backend-and-agent-product-removal.md); amends [0031](0031-agent-as-scoped-ipc-client.md), [0103](0103-actor-authority-and-interaction-domain-architecture.md)) | Accepted |
+| [0342](0342-shared-motion-profiles.md) | Shared motion profiles and scoped surface opacity | Accepted |
+| [0343](0343-video-plane-assignment.md) | Surface-level video assignment and presentation evidence | Accepted |
+| [0344](0344-presentation-scenarios.md) | Presentation scenarios across client, compositor and display | Accepted |
+| [0345](0345-presentation-test-runtime.md) | A shared test runtime for presentation scenarios | Accepted |
+| [0346](0346-video-plane-visibility-and-commit.md) | Video plane visibility and atomic commit ownership | Accepted |

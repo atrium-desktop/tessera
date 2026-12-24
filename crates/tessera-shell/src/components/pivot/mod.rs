@@ -646,6 +646,21 @@ mod tests {
     }
 
     #[test]
+    fn window_and_launcher_share_icon_when_runtime_id_ends_in_desktop() {
+        let app = make_app("org.telegram.desktop.desktop", "Telegram", &[]);
+        let icon = std::ptr::dangling_mut();
+        let icons = IconSet::from_raw(
+            app.match_keys()
+                .into_iter()
+                .map(|key| (key, icon))
+                .collect(),
+        );
+        for id in ["org.telegram.desktop", &app.id] {
+            assert_eq!(rendering::app_icon_by_id(&icons, id), Some(icon));
+        }
+    }
+
+    #[test]
     fn pivot_zero_query_lists_live_windows_then_apps() {
         let apps = vec![
             make_app("code.desktop", "VS Code", &["Development"]),
@@ -941,6 +956,16 @@ mod tests {
     }
 
     #[test]
+    fn opening_publishes_caret_even_before_the_first_visible_pixel() {
+        let mut shell = crate::Shell::headless().unwrap();
+        shell.add(Box::new(Pivot::new()));
+        shell.toggle_pivot();
+        shell.prepare_frame(&Input::new((800., 600.), 1. / 144.));
+        let state = shell.text_input_state().unwrap();
+        assert!(state.enabled && state.cursor_rect.is_some());
+    }
+
+    #[test]
     fn pointer_and_composition_share_the_painted_caret() {
         use crate::widgets::text_field::{Preedit, TextEdit};
         let mut shell = crate::Shell::headless().unwrap();
@@ -1024,6 +1049,70 @@ mod tests {
         assert!(pivot.state.is_open());
     }
 
+    fn render_search_band(
+        shell: &mut crate::Shell,
+        canvas: &mut optics_gfx::Canvas,
+        input: &Input,
+    ) -> (usize, Vec<u8>) {
+        let display = input.display_size();
+        shell.prepare_frame(input);
+        {
+            let raw_canvas = canvas.as_raw() as *mut std::ffi::c_void;
+            let pass = canvas
+                .begin_session(
+                    (),
+                    optics_gfx::CanvasPassOptions {
+                        clear: Some(0),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            unsafe { shell.submit(raw_canvas) }.unwrap();
+            pass.end().unwrap();
+        }
+        let (_, _, stride, pixels) = canvas.read_pixels().unwrap();
+        let stride = stride as usize;
+        let panel_top = rendering::top(display) as usize;
+        let search_bottom = (rendering::top(display) + rendering::SEARCH_HEIGHT) as usize;
+        (
+            stride,
+            pixels[panel_top * stride..search_bottom * stride].to_vec(),
+        )
+    }
+
+    #[test]
+    fn enter_fades_panel_fill_before_dismissal() {
+        let mut shell = crate::Shell::headless().unwrap();
+        shell.add(Box::new(Pivot::new()));
+        shell.set_app_catalog(AppCatalog {
+            apps: vec![make_app("app.desktop", "App", &[])],
+            ..Default::default()
+        });
+        shell.set_reduced_motion(true);
+        shell.toggle_pivot();
+        let input = Input::new((800.0, 600.0), 1.0 / 60.0);
+        let mut canvas = optics_gfx::Canvas::new_cpu(800, 600, 1.0).unwrap();
+        // Sample the empty center of the search field, away from the glyphs.
+        let mut fill_alpha = |shell: &mut crate::Shell| {
+            let (stride, band) = render_search_band(shell, &mut canvas, &input);
+            let x = input.display_size().0 as usize / 2;
+            let y = rendering::SEARCH_HEIGHT as usize / 2;
+            band[y * stride + x * 4 + 3]
+        };
+        let open = fill_alpha(&mut shell);
+        shell.set_reduced_motion(false);
+        shell.key_char(key(XKB_KEY_Return, None, Mods::NONE));
+        let mut alpha = open;
+        for _ in 0..4 {
+            alpha = fill_alpha(&mut shell);
+        }
+        assert!(alpha > 0 && alpha < open, "open={open}, closing={alpha}");
+        for _ in 0..8 {
+            alpha = fill_alpha(&mut shell);
+        }
+        assert!(alpha < 10, "lingering panel alpha={alpha}");
+    }
+
     #[test]
     fn scrolled_selection_pill_never_bleeds_into_search_bar() {
         let mut shell = crate::Shell::headless().unwrap();
@@ -1045,30 +1134,6 @@ mod tests {
         let (w, h) = (800u32, 600u32);
         let display = (w as f32, h as f32);
         let mut canvas = optics_gfx::Canvas::new_cpu(w, h, 1.0).unwrap();
-        let render_search_band =
-            |shell: &mut crate::Shell, canvas: &mut optics_gfx::Canvas, input: &Input| -> Vec<u8> {
-                shell.prepare_frame(input);
-                {
-                    let raw_canvas = canvas.as_raw() as *mut std::ffi::c_void;
-                    let pass = canvas
-                        .begin_session(
-                            (),
-                            optics_gfx::CanvasPassOptions {
-                                clear: Some(0xFF00_0000),
-                                ..Default::default()
-                            },
-                        )
-                        .unwrap();
-                    unsafe { shell.submit(raw_canvas) }.unwrap();
-                    pass.end().unwrap();
-                }
-                let (_, _, stride, pixels) = canvas.read_pixels().unwrap();
-                let stride = stride as usize;
-                let panel_top = rendering::top(display) as usize;
-                let search_bottom = (rendering::top(display) + rendering::SEARCH_HEIGHT) as usize;
-                pixels[panel_top * stride..search_bottom * stride].to_vec()
-            };
-
         let base_input = Input::new(display, 1.0 / 60.0);
         let before = render_search_band(&mut shell, &mut canvas, &base_input);
 

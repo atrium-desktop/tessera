@@ -78,7 +78,7 @@ in-process counter registry. Field expressions are gated by
 Enforced by:
 
 - `cargo xtask check-boundaries` (`dependency-policy.toml`);
-- `docs/dev/observability.md` target/field schema;
+- `docs/dev/internals/observability.md` target/field schema;
 - the property/regression tests listed in ADR-0230/0231 (the events describe
   the same values those tests assert).
 
@@ -98,7 +98,7 @@ Enforced by:
 - Two library crates grow a dependency on `tracing`; the policy and this record
   must move together.
 - The diagnostic event schema is now a compatibility surface for tooling. Field
-  renames require updating `docs/dev/observability.md` and the triage page.
+  renames require updating `docs/dev/internals/observability.md` and the triage page.
 
 ## Rejected Alternatives & Negative Knowledge
 

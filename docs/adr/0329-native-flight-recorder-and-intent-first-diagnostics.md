@@ -15,6 +15,7 @@ negative_knowledge: true
 - Deciders: Tessera maintainers
 - Consulted: Runtime, DRM/KMS, IPC, CLI
 - Informed: All first-party crates
+- Note: A frozen snapshot ends at the effective lease deadline. Retrieval during the grace window does not add recording time.
 
 ---
 

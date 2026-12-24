@@ -26,7 +26,7 @@ and testing gaps.
 
 ## 2. Postmortem Structure
 
-Every postmortem recorded under `docs/dev/triage/` or a dedicated postmortem
+Every postmortem recorded under `docs/dev/internals/investigations/` or a dedicated postmortem
 record must follow this structure:
 
 1. **Executive Summary**: High-level impact (what the user saw, how long it
@@ -40,7 +40,7 @@ record must follow this structure:
    - $T_{\text{resolve}}$: Permanent fix verified.
 3. **Detection Gaps**: Why did unit tests, surface previews, nested integration,
    or CI fail to detect this before release? Name the layer that should have
-   caught it (see [Surface Verification](../verification/surface-verification.md)).
+   caught it (see [Surface Verification](../guides/verification/surface-verification.md)).
 4. **Trigger & Underlying Root Cause**: Detailed technical analysis of the
    state-machine failure, pre-pass frame skew, damage-region omission, or
    boundary leak.
@@ -56,6 +56,6 @@ record must follow this structure:
 
 When a root cause belongs to a recurring symptom class — cursor attribution,
 popup placement, chrome animation and backdrop coherence — the durable output is
-a page under [`docs/dev/triage/`](../triage/index.md). A triage page records the
+a page under [`docs/dev/internals/investigations/`](../internals/investigations/index.md). A triage page records the
 invariant, the diagnostic recipe, and the attribution conclusion so the next
 occurrence resolves in minutes instead of reopening the investigation.

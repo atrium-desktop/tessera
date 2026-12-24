@@ -1529,6 +1529,9 @@ unsafe extern "C" fn surface_resource_destroy(resource: *mut ffi::wl_resource) {
         // No frame can carry this surface any more; finish its outstanding
         // presentation feedback as discarded (ADR-0122).
         extensions::discard_surface_feedback(rec);
+        for (_, batch) in std::mem::take(&mut (*rec).submitted_feedback) {
+            extensions::discard_feedback(rec, batch.resources);
+        }
         discard_surface_frame_callbacks(rec);
         for cb in std::mem::take(&mut (*rec).pending_release_callbacks) {
             if !cb.is_null() {

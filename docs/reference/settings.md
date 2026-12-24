@@ -55,25 +55,10 @@ Other accounts are read-only.
 Use **Choose photo** to crop a local image to a square. If the chooser
 fails, enter an absolute path and select **Use photo**.
 
-Click the current portrait or **Edit 3D avatar** to open the editor.
-
-- **Framing** offers head, half-body and full-body views. Drag to pan,
-  right-drag to orbit and use the wheel to zoom. A touchpad can pan with two
-  fingers and zoom with a pinch when the compositor exposes pointer gestures.
-  Double-click the preview to reset the camera.
-- **Motion bindings** previews clips and assigns an idle loop, a centered
-  lock-screen action and a Control Center action. Automatic idle shuffles
-  idle clips. The lock screen prefers `greeting` and otherwise picks a random
-  action. Control Center picks a random action. Each role can also be off.
-- **Model** chooses an installed or saved model, imports a VRM, and adds
-  idle or one-shot VRMA clips. File stems identify clips and must be unique.
-  A failed portal request exposes a local path field for the next import.
-
-**Save and use** stores the model, motions and camera in the current user's
-data directory. The default data home is `~/.local/share`. Cancel, Escape,
-switching models and leaving the page discard the current draft. **Automatic
-portrait** resumes normal photo and model discovery. Original files remain
-intact. The development preview keeps changes in memory.
+Clicking the portrait also opens the photo chooser. **Automatic portrait**
+removes the saved selection and looks for existing [account photos](persona.md).
+If none is available, Tessera displays its built-in silhouette. The development
+preview keeps changes in memory.
 
 ## Wallpaper
 

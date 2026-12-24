@@ -17,7 +17,7 @@ crates/
   tessera-audio           bounded short-form native PipeWire audio playback (ADR-0318)
   tessera-audit           bounded in-memory Actor audit event ring buffer (ADR-0260)
   tessera-authority       actor identity, credentials, grants, ceilings, capabilities, and observation leases
-  tessera-avatar          profile contract, portrait assets, and VRM runtime
+  tessera-avatar          profile contract, static portraits and live reload
   tessera-cast            optional out-of-process Miracast caster and cast capability probe (ADR-0192, ADR-0338)
   tessera-cast-capture    optional zero-copy PipeWire DMA-BUF to VA-API H.264 capture helper binary (ADR-0338)
   tessera-composite       GPU composition, damage tracking, scanout, streams, and capture encoding
@@ -43,7 +43,7 @@ crates/
   tessera-platform        DRM/KMS, nested, and headless display, seat, and input adapters
   tessera-primitives      foundational physical geometry, color, buffer descriptor, identity, and input primitives (ADR-0164)
   tessera-protocol        versioned wire DTOs and audit vocabulary (zero socket/GPU dependencies)
-  tessera-scene           glTF/VRM native scene runtime on Optics gfx (ADR-0262)
+  tessera-scene           glTF native scene runtime on Optics gfx (ADR-0262)
   tessera-settings        standalone desktop settings application
   tessera-shell           Optics UI host, chrome components and the shared application catalog
   tessera-shell-client    The supervised shell process (`tessera-shell`) hosting ordinary chrome (ADR-0297)

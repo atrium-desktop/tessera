@@ -43,6 +43,7 @@ wayland-protocols.workspace = true
 zeroize.workspace = true
 
 [build-dependencies]
+optics-build.workspace = true
 pkg-config.workspace = true
 
 [package.metadata.cargo-machete]

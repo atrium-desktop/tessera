@@ -18,6 +18,8 @@ negative_knowledge: true
 
 ---
 
+- Amended by [ADR-0343](0343-video-plane-assignment.md) for topmost video children, exact surface identity and per-output ownership.
+
 ## Context and Problem Statement
 
 Two distinct naming and ordering ambiguities had accumulated across the

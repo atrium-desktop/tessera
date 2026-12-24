@@ -19,7 +19,7 @@ standards for all documentation in Tessera.
    Dead links or broken anchors block publication.
 4. **Anchor Hygiene**: When linking to a section header, use GitHub-flavored
    kebab-case anchors matching the heading text.
-5. **Scope Firewall**: See [Taxonomy](taxonomy.md) for the rule that public
+5. **Scope Firewall**: See [Taxonomy](documentation.md) for the rule that public
    documentation must never link into `docs/dev/**`.
 
 ---

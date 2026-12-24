@@ -6,6 +6,9 @@
 //! compositor stack or a compiled production binary are gated by the `native`
 //! feature.
 
+#[cfg(feature = "window-pacing")]
+#[path = "../fixtures/action.rs"]
+mod action;
 #[path = "../common/mod.rs"]
 mod common;
 
@@ -24,11 +27,11 @@ mod multi_gpu_outputs;
 #[cfg(any(feature = "window-pacing", feature = "optics-window-pacing"))]
 mod pace_client;
 #[cfg(feature = "native")]
+mod presentation;
+#[cfg(feature = "native")]
 mod real_wayland_mcp;
 #[cfg(feature = "window-pacing")]
 mod reference_window_pace;
-#[cfg(feature = "native")]
-mod settings_gestures;
 #[cfg(feature = "native")]
 mod shell_client;
 #[cfg(feature = "native")]

@@ -55,24 +55,24 @@ tessera-audit = { path = "crates/tessera-audit" }
 # Tessera's native crates compile their Slang shaders in build.rs directly to
 # validated Vulkan 1.3 SPIR-V against Optics' `<optics/gfx/shader_abi.h>`
 # contract (Optics ADR-0210).
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.121", features = ["static"] }
-optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.121", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", rev = "9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae", features = ["static"] }
+optics-gfx-sys = { git = "https://github.com/ming2k/optics", rev = "9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae", features = ["static"] }
 # optics-ui (immediate-mode UI engine) is the Chrome layer above the graphics
 # canvas: layout, widget store, damage tracking, motion primitives, and the
 # accessibility tree. Since Optics v0.0.88 (Optics ADR-0174) it carries no
 # icon pack: Tessera registers its own vector glyphs per UI context
 # (`tessera-design::icons`). Since Optics v0.0.91 (Optics ADR-0177) it also
 # provides the pure Safe Rust motion primitives at `optics_ui::motion`.
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.121", features = ["static"] }
-optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.121", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", rev = "9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae", features = ["static"] }
+optics-ui-sys = { git = "https://github.com/ming2k/optics", rev = "9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae", features = ["static"] }
 # optics-build is the shared Optics build-script plumbing (uninstalled-tree
 # discovery, pkg-config probing, link mode, bindgen defaults). Tessera's own
 # native crates (`tessera-material`, `tessera-scene`) use it to find the gfx
 # headers they compile against, exactly as Optics' -sys crates do.
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.121" }
+optics-build = { git = "https://github.com/ming2k/optics", rev = "9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae" }
 # Tessera-owned native graphics built on the Optics gfx public RHI (ADR-0262).
 # Optics v0.0.88 retired its material, scene and SVG libraries (Optics
-# ADR-0174); the frosted/liquid-glass backdrop materials and the glTF/VRM
+# ADR-0174); the frosted/liquid-glass backdrop materials and the glTF
 # scene runtime moved here.
 tessera-material = { path = "crates/tessera-material", features = ["static"] }
 tessera-scene = { path = "crates/tessera-scene", features = ["static"] }
@@ -124,8 +124,7 @@ tessera-shell = { path = "crates/tessera-shell", default-features = false }
 tessera-design = { path = "crates/tessera-design" }
 # Locale negotiation and the typed translated message catalog for chrome.
 tessera-i18n = { path = "crates/tessera-i18n" }
-# Persona/avatar runtime: profile contract plus the feature-gated still/VRM
-# portrait, motion, and hot-reload pipeline (ADR-0080, ADR-0096).
+# Profile defaults, static portraits and hot reload.
 tessera-avatar = { path = "crates/tessera-avatar" }
 # Compositor wallpaper: image, video, 3D, and multi-plane parallax backgrounds.
 tessera-wallpaper = { path = "crates/tessera-wallpaper", default-features = false }

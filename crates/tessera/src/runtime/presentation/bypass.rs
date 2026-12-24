@@ -1,7 +1,6 @@
 use super::*;
 
 pub(super) struct BypassFrameState<'a> {
-    pub(super) session_locked: bool,
     pub(super) cursor_hidden: bool,
     pub(super) cursor_shape: u32,
     pub(super) cursor_position: (i32, i32),
@@ -31,7 +30,6 @@ impl CompositorRuntime<'_> {
         state: BypassFrameState<'_>,
     ) -> Result<Option<PresentationOutcome>, Box<dyn std::error::Error>> {
         let BypassFrameState {
-            session_locked,
             cursor_hidden,
             cursor_shape,
             cursor_position,
@@ -70,13 +68,20 @@ impl CompositorRuntime<'_> {
         // composite, or the fallback frame could skip rendering and show a
         // frozen image.
         let was_scanout = self.bypass.plane_state.any_direct();
+        let capture_pending = frame_capture.is_some()
+            || self.capture.pending_capture.is_some()
+            || self
+                .interaction_domains
+                .pending_interaction_domain_capture
+                .is_some()
+            || self.capture.streams.any_output_live();
         let output_layer_plans = self.plan_output_layers(
             plane_surfaces,
             physical_size,
             logical_size,
             cursor_hidden,
             *client_cursor_on_hw_plane,
-            frame_capture.is_some() || self.capture.streams.any_output_live(),
+            capture_pending,
         );
         for overlay in &output_layer_plans.overlays {
             self.bypass
@@ -274,14 +279,15 @@ impl CompositorRuntime<'_> {
                     false,
                     Some(&target_refs),
                 );
-                self.release_retired_buffers_after_direct_scanout(&target_refs, fence);
-                self.server.send_frame_callbacks_on_outputs(
+                self.release_retired_buffers_after_direct_scanout(&target_refs, fence)?;
+                self.notify_submission(
                     now_ms,
                     PresentedSurfaces::Sampled {
                         ids: &ids,
                         drew_preview_sources: false,
                     },
                     Some(&target_refs),
+                    &|_| None,
                 );
             }
         }
@@ -463,21 +469,12 @@ impl CompositorRuntime<'_> {
             && active_overlay_output_not_direct
             && matches!(*primary_damage, FrameDamage::None)
             && overlay_buffer_changed
-            && !mirror_present
+            && output_layer_plans.blocker.is_none()
             && !mirror_cursor_dirty
             && (!cursor_plane_changed || single_physical_output)
-            && frame_capture.is_none()
-            && self.capture.pending_capture.is_none()
-            && self
-                .interaction_domains
-                .pending_interaction_domain_capture
-                .is_none()
             && self.capture.pending_window_capture.is_none()
             && self.prompts.pending_pick.is_none()
-            && !session_locked
-            && !self.capture.aperture_freeze.armed
             && !stream_forcing_due
-            && !self.capture.streams.any_output_live()
             && !self.server.lock_confirmation_pending();
         if overlay_only_eligible
             && let Some((active, overlay_surface)) = self.active_overlay_dmabuf()
@@ -495,14 +492,15 @@ impl CompositorRuntime<'_> {
                     self.release_retired_buffers_after_direct_scanout(
                         &overlay_outputs,
                         completion_fence,
-                    );
-                    self.server.send_frame_callbacks_on_outputs(
+                    )?;
+                    self.notify_submission(
                         self.server.monotonic_ms(),
                         PresentedSurfaces::Sampled {
                             ids: &overlay_ids,
                             drew_preview_sources: false,
                         },
                         Some(&overlay_outputs),
+                        &|_| None,
                     );
                     self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
                     self.damage.last_presented_client_cursor = *client_cursor_key;

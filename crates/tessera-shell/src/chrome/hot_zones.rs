@@ -33,15 +33,13 @@ use tessera_i18n::{Localizer, Message};
 
 use crate::component::{Chrome, ChromeCommand, ChromeEvents, ChromeUpdate};
 use crate::widgets::geom::contains;
-use crate::widgets::motion::approach;
 
 /// Interior corner radius for an edge tab (matches full thickness so the
 /// exposed inner corners curve continuously into crisp 90° bezel vertices).
 pub const EDGE_TAB_INNER_RADIUS: f32 = EDGE_TAB_THICKNESS;
 /// Continuous G2 squircle curvature blend for Hot Zone profiles.
 const HOT_ZONE_CURVATURE: f32 = 0.6;
-/// Exponential approach speed for proximity reveal/hide.
-const REVEAL_RATE: f32 = 16.0;
+
 /// A two-action click target only describes its buttons after deliberate rest.
 const HINT_DELAY_SECS: f32 = 0.45;
 /// Bounded swapchain retirement drain frames after a zone fully hides.
@@ -413,7 +411,8 @@ impl HotZones {
             }
 
             let was_visible = prev_reveal > 0.002;
-            runtime.reveal = approach(prev_reveal, target, REVEAL_RATE, dt, self.reduced_motion);
+            runtime.reveal =
+                tessera_design::motion::HINT.unit(prev_reveal, target, dt, self.reduced_motion);
             if target == 0.0 && runtime.reveal <= 0.002 {
                 runtime.reveal = 0.0;
                 if was_visible {

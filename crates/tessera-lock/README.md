@@ -24,6 +24,6 @@ cargo run --locked -p tessera-lock --example lock-preview -- --password 0000
 
 Use only a development fake value: command arguments are not a safe place for
 an account password. See the contributor
-[Surface Verification](../../docs/dev/verification/surface-verification.md) workflow for
+[Surface Verification](../../docs/dev/guides/verification/surface-verification.md) workflow for
 lock-screen test layers, visual states, agent captures, nested integration,
 and physical validation.

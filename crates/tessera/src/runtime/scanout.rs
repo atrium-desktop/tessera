@@ -11,13 +11,15 @@ use tessera_composite::presentation::{OverlaySurfaceFacts, UnderlayPlaneFacts};
 // composition-root observation: gathering the semantic scene facts from the
 // server, shell, and host and handing them to the evaluators.
 pub(super) use tessera_composite::presentation::{
-    PrimaryPlanePlan, ScanoutRejectReason, ScanoutTelemetry,
+    PrimaryPlanePlan, ScanoutRejectReason, ScanoutTelemetry, SceneBlocker,
 };
 
 /// The damage pass already resolved visibility and occlusion. Keep window
 /// ownership and logical bounding rects for SHM surfaces and move the DMA-BUF
 /// descriptors into planning. These facts expire at the next protocol dispatch.
 pub(super) struct PlaneSurfaces {
+    /// Last painted client surface across both backing types, when known.
+    pub(super) top_surface: Option<usize>,
     shm_windows: Vec<Option<tessera_primitives::WindowId>>,
     shm_rects: Vec<tessera_primitives::Rect>,
     dmabuf: Vec<tessera_primitives::SurfaceDmabuf>,
@@ -40,11 +42,40 @@ impl From<tessera_wayland::DesktopFrameSets<'_>> for PlaneSurfaces {
             })
             .collect();
         Self {
+            top_surface: None,
             shm_windows,
             shm_rects,
             dmabuf: sets.dmabuf,
             toplevel_dmabuf_count: sets.toplevel_dmabuf_count,
         }
+    }
+}
+
+/// Client planes observed once per scene. The shell panel belongs to the
+/// primary output, whereas client surfaces may cross an output boundary.
+struct ClientOverlays {
+    rects: Vec<(usize, tessera_primitives::Rect)>,
+    panel: Option<tessera_primitives::Rect>,
+}
+
+impl ClientOverlays {
+    // Direct scanout and RGB root promotion still require a clear output.
+    // Only a proven video child may share Primary with a disjoint shell panel.
+    fn count(
+        &self,
+        output: tessera_primitives::Rect,
+        primary: bool,
+        video: Option<tessera_primitives::Rect>,
+    ) -> usize {
+        let panel_blocks = primary
+            && self.panel.is_some_and(|bounds| {
+                video.is_none_or(|target| bounds.intersect(target).is_some())
+            });
+        self.rects
+            .iter()
+            .filter(|(_, rect)| rect.intersect(output).is_some())
+            .count()
+            + usize::from(panel_blocks)
     }
 }
 
@@ -58,6 +89,7 @@ impl From<tessera_wayland::DesktopFrameSets<'_>> for PlaneSurfaces {
 /// - `overlays` and `underlays` are evaluated for outputs NOT in
 ///   `direct_targets` (ADR-0235, ADR-0237, ADR-0277, ADR-0291).
 pub(super) struct OutputLayerPlans {
+    pub(super) blocker: Option<SceneBlocker>,
     pub(super) primary: PrimaryPlanePlan,
     /// Per-output direct primary scanout plans accepted on this frame.
     pub(super) direct_targets: Vec<(String, PrimaryPlanePlan)>,
@@ -97,6 +129,23 @@ impl CompositorRuntime<'_> {
         client_cursor_on_hw_plane: bool,
         frame_capture_pending: bool,
     ) -> OutputLayerPlans {
+        if tessera_telemetry::is_enabled(tessera_telemetry::Facet::APP_FRAME)
+            && !self.server.session_locked()
+        {
+            let now = tessera_wayland::monotonic_ns() / 1_000;
+            for (slot, frame) in sets.dmabuf.iter().enumerate() {
+                if let Some(window) = frame.window {
+                    tessera_telemetry::record(tessera_telemetry::FlightEvent::dmabuf_input(
+                        now,
+                        window.0,
+                        frame.modifier,
+                        slot as u64,
+                        frame.drm_format,
+                        slot < sets.toplevel_dmabuf_count,
+                    ));
+                }
+            }
+        }
         if !self.bypass.presentation_policy.allows_direct_scanout() {
             let primary = tessera_composite::presentation::plan_scanout(
                 tessera_composite::presentation::ScanoutSceneFacts::default(),
@@ -106,6 +155,7 @@ impl CompositorRuntime<'_> {
                 false,
             );
             return OutputLayerPlans {
+                blocker: None,
                 primary,
                 direct_targets: Vec::new(),
                 overlays: Vec::new(),
@@ -123,12 +173,7 @@ impl CompositorRuntime<'_> {
             .any(|output| output.role.is_mirror());
         let blockers = tessera_composite::presentation::OutputSceneBlockers {
             session_locked: self.server.session_locked(),
-            capture_pending: frame_capture_pending
-                || self.capture.pending_capture.is_some()
-                || self
-                    .interaction_domains
-                    .pending_interaction_domain_capture
-                    .is_some(),
+            capture_pending: frame_capture_pending,
             aperture_freeze: self.capture.aperture_freeze.armed,
             transition_pending: self.server.transitions_pending()
                 || self.server.show_desktop_in_effect(),
@@ -138,32 +183,39 @@ impl CompositorRuntime<'_> {
             workspace_glow_active: self.workspace_glow.is_visible(),
             ink_active: self.shell.ink_active(),
         };
-        let overlay_shm_rects: Vec<tessera_primitives::Rect> = self
+        let blocker = blockers.first();
+        let mut client_overlays = ClientOverlays {
+            rects: Vec::new(),
+            panel: self.server.shell_panel_paint_bounds(),
+        };
+        for frame in &self
             .server
             .overlay_frames_with_cursor(!client_cursor_on_hw_plane)
-            .iter()
-            .map(|frame| {
+        {
+            client_overlays.rects.push((
+                frame.id,
                 tessera_composite::presentation::SurfacePlacement::resolve(
                     &frame.geometry,
                     frame.width,
                     frame.height,
                 )
-                .rect()
-            })
-            .collect();
-        let overlay_dmabuf_rects: Vec<tessera_primitives::Rect> = self
+                .rect(),
+            ));
+        }
+        for frame in &self
             .server
             .overlay_dmabuf_frames_with_cursor(!client_cursor_on_hw_plane)
-            .iter()
-            .map(|frame| {
+        {
+            client_overlays.rects.push((
+                frame.id,
                 tessera_composite::presentation::SurfacePlacement::resolve(
                     &frame.geometry,
                     frame.width,
                     frame.height,
                 )
-                .rect()
-            })
-            .collect();
+                .rect(),
+            ));
+        }
         let dmabuf_rects: Vec<tessera_primitives::Rect> = sets
             .dmabuf
             .iter()
@@ -184,12 +236,6 @@ impl CompositorRuntime<'_> {
         let primary_connector = physical_outputs
             .first()
             .map(|output| output.connector.as_str());
-        let shell_panel_presented = self.server.shell_panel_presented();
-        let software_cursor_active = self.uses_software_cursor() && !cursor_hidden;
-        let cursor_pos = tessera_primitives::Point {
-            x: self.input_acc.cursor.0.floor() as i32,
-            y: self.input_acc.cursor.1.floor() as i32,
-        };
         let mut primary: Option<PrimaryPlanePlan> = None;
         let mut direct_targets = Vec::new();
         for output in &physical_outputs {
@@ -212,26 +258,10 @@ impl CompositorRuntime<'_> {
                     }
                 }
             }
-            let client_overlay_count = overlay_shm_rects
-                .iter()
-                .chain(overlay_dmabuf_rects.iter())
-                .filter(|rect| rect.intersect(output_rect).is_some())
-                .count()
-                + usize::from(is_primary && shell_panel_presented);
+            let client_overlay_count = client_overlays.count(output_rect, is_primary, None);
             let out_scale = output.geometry.scale.as_f32().max(0.01);
-            let cursor_margin = self
-                .damage
-                .last_presented_cursor_pixels
-                .map_or(64, |(w, h)| (w.max(h) as f32 / out_scale).ceil() as i32)
-                .max(32);
-            let cursor_rect = tessera_primitives::Rect::new(
-                cursor_pos.x.saturating_sub(cursor_margin),
-                cursor_pos.y.saturating_sub(cursor_margin),
-                cursor_margin.saturating_mul(2),
-                cursor_margin.saturating_mul(2),
-            );
             let software_cursor_visible =
-                software_cursor_active && output_rect.intersect(cursor_rect).is_some();
+                self.software_cursor_intersects(cursor_hidden, out_scale, output_rect);
             let candidate_matches_scene = dmabuf_count == 1 && toplevel_count == 1;
             let mut candidate = candidate_matches_scene
                 .then_some(only_toplevel_idx)
@@ -279,15 +309,11 @@ impl CompositorRuntime<'_> {
                 )
             });
             let facts = tessera_composite::presentation::ScanoutSceneFacts {
-                session_locked: blockers.session_locked,
-                mirror_present: blockers.mirror_present,
-                capture_pending: blockers.capture_pending,
-                aperture_freeze: blockers.aperture_freeze,
-                transition_pending: blockers.transition_pending,
-                vista_active: blockers.vista_active,
-                reel_active: blockers.reel_active,
-                workspace_glow_active: blockers.workspace_glow_active,
-                ink_active: blockers.ink_active,
+                blocker: blocker.or_else(|| {
+                    candidate
+                        .as_ref()
+                        .and_then(|frame| acquire_blocker(frame.acquire_fence))
+                }),
                 shell_visible_pixels: is_primary && shell.visible_pixels,
                 shell_blocker: is_primary.then_some(shell.blocker).flatten(),
                 client_overlay_count,
@@ -319,15 +345,7 @@ impl CompositorRuntime<'_> {
         let primary = primary.unwrap_or_else(|| {
             tessera_composite::presentation::plan_scanout(
                 tessera_composite::presentation::ScanoutSceneFacts {
-                    session_locked: blockers.session_locked,
-                    mirror_present: blockers.mirror_present,
-                    capture_pending: blockers.capture_pending,
-                    aperture_freeze: blockers.aperture_freeze,
-                    transition_pending: blockers.transition_pending,
-                    vista_active: blockers.vista_active,
-                    reel_active: blockers.reel_active,
-                    workspace_glow_active: blockers.workspace_glow_active,
-                    ink_active: blockers.ink_active,
+                    blocker,
                     ..Default::default()
                 },
                 physical_size,
@@ -347,11 +365,11 @@ impl CompositorRuntime<'_> {
         let overlays = if has_non_direct_output && self.bypass.presentation_policy.allows_overlay()
         {
             self.plan_overlay_layers(
-                blockers,
+                blocker,
                 &sets,
                 windows,
                 cursor_hidden,
-                client_cursor_on_hw_plane,
+                &client_overlays,
                 &direct_output_set,
             )
         } else {
@@ -372,7 +390,7 @@ impl CompositorRuntime<'_> {
             let mut tracker = std::mem::take(&mut self.bypass.underlay_activity);
             let result = self.plan_underlay_layers(
                 &mut tracker,
-                blockers,
+                blocker,
                 &sets,
                 windows,
                 &excluded_underlay_outputs,
@@ -384,6 +402,7 @@ impl CompositorRuntime<'_> {
             Vec::new()
         };
         OutputLayerPlans {
+            blocker,
             primary,
             direct_targets,
             overlays,
@@ -391,12 +410,30 @@ impl CompositorRuntime<'_> {
         }
     }
 
+    // Both auxiliary roles omit pixels from Primary. Match the renderer's
+    // capture coordinates even on a heterogeneous output layout.
+    fn output_backdrop(
+        &self,
+        info: &tessera_desktop::output::OutputInfo,
+    ) -> Option<backdrop::BackdropPlan> {
+        if !self.shell.design().material.samples_backdrop() {
+            return None;
+        }
+        let mode = info.geometry.mode;
+        backdrop::plan_desktop(
+            &self.shell,
+            self.server,
+            info.geometry.scale.as_f32().max(0.01),
+            (mode.width.max(1) as u32, mode.height.max(1) as u32),
+        )
+    }
+
     /// Evaluate visible opaque dma-buf surfaces for per-output KMS underlay
     /// offload with Primary hole-punching (ADR-0277, ADR-0291, `[INV-ARCH-172]`).
     fn plan_underlay_layers(
         &self,
         underlay_activity: &mut tessera_composite::presentation::UnderlayActivityTracker,
-        blockers: tessera_composite::presentation::OutputSceneBlockers,
+        blocker: Option<SceneBlocker>,
         sets: &PlaneSurfaces,
         windows: &[tessera_desktop::window::Window],
         excluded_outputs: &std::collections::BTreeSet<String>,
@@ -418,17 +455,7 @@ impl CompositorRuntime<'_> {
         let primary_output = outputs
             .iter()
             .find(|info| info.kind.is_physical() && !info.role.is_mirror());
-        // Chrome and glass/blur backdrop bodies only render on the primary
-        // output (see `render_output_targets`). Plan using primary's own scale
-        // and mode so heterogeneous multi-monitor setups match exact pixels.
-        let primary_backdrop_plan = primary_output.and_then(|info| {
-            let mode = (
-                info.geometry.mode.width.max(1) as u32,
-                info.geometry.mode.height.max(1) as u32,
-            );
-            let out_scale = info.geometry.scale.as_f32().max(0.01);
-            backdrop::plan_desktop(&self.shell, self.server, out_scale, mode)
-        });
+        let primary_backdrop_plan = primary_output.and_then(|info| self.output_backdrop(info));
         let now = std::time::Instant::now();
         let mut audits = std::collections::BTreeMap::new();
         let mut assigned_outputs = excluded_outputs.clone();
@@ -483,14 +510,9 @@ impl CompositorRuntime<'_> {
                 let is_primary =
                     primary_output.is_some_and(|p| p.connector == output_info.connector);
                 let backdrop_overlaps_candidate = is_primary
-                    && primary_backdrop_plan.as_ref().is_some_and(|plan| {
-                        plan.bodies.iter().any(|body| {
-                            tessera_composite::presentation::intersects_any(
-                                local_target,
-                                &[body.reach],
-                            )
-                        })
-                    });
+                    && primary_backdrop_plan
+                        .as_ref()
+                        .is_some_and(|plan| plan.samples(local_target));
                 let output_pipeline = self.host.output_color_pipeline(&output_info.connector);
                 let Some(output_target) = self.output_targets.get(&output_info.connector) else {
                     continue;
@@ -507,13 +529,14 @@ impl CompositorRuntime<'_> {
                     optics_gfx::Format::Bgra8Unorm => DRM_FORMAT_ARGB8888,
                     _ => continue,
                 };
+                let pending = acquire_blocker(frame.acquire_fence);
                 let mut plane = underlay_plane_facts(
                     self.host
                         .aux_planes()
                         .filter(|p| p.output == output_info.connector),
                     (alpha_fourcc, target_modifier),
                     (frame.drm_format, frame.modifier),
-                    acquire_fence_needs_plane_prop(frame.acquire_fence),
+                    pending.is_some(),
                     tessera_primitives::dmabuf::is_yuv_fourcc(frame.drm_format)
                         .then_some(frame.yuv_color)
                         .flatten(),
@@ -533,15 +556,7 @@ impl CompositorRuntime<'_> {
                 );
                 let plan = tessera_composite::presentation::plan_underlay(
                     tessera_composite::presentation::UnderlaySceneFacts {
-                        session_locked: blockers.session_locked,
-                        capture_pending: blockers.capture_pending,
-                        aperture_freeze: blockers.aperture_freeze,
-                        transition_pending: blockers.transition_pending,
-                        vista_active: blockers.vista_active,
-                        reel_active: blockers.reel_active,
-                        mirror_present: blockers.mirror_present,
-                        workspace_glow_active: blockers.workspace_glow_active,
-                        ink_active: blockers.ink_active,
+                        blocker: blocker.or(pending),
                         output_transformed,
                         backdrop_overlaps_candidate,
                         output: output_rect,
@@ -580,11 +595,11 @@ impl CompositorRuntime<'_> {
 
     fn plan_overlay_layers(
         &self,
-        blockers: tessera_composite::presentation::OutputSceneBlockers,
+        blocker: Option<SceneBlocker>,
         sets: &PlaneSurfaces,
         windows: &[tessera_desktop::window::Window],
         cursor_hidden: bool,
-        client_cursor_on_hw_plane: bool,
+        client_overlays: &ClientOverlays,
         excluded_outputs: &std::collections::BTreeSet<String>,
     ) -> Vec<OverlayAudit> {
         let output_infos = self.server.output_infos();
@@ -638,13 +653,13 @@ impl CompositorRuntime<'_> {
                     continue;
                 }
                 let audit = self.plan_overlay_for_window(
-                    blockers,
+                    blocker,
                     sets,
                     window,
                     info,
                     is_primary,
                     cursor_hidden,
-                    client_cursor_on_hw_plane,
+                    client_overlays,
                 );
                 if audit.plan.rejection().is_none() {
                     first_rejection = Some(audit);
@@ -663,15 +678,15 @@ impl CompositorRuntime<'_> {
 
     fn plan_overlay_for_window(
         &self,
-        blockers: tessera_composite::presentation::OutputSceneBlockers,
+        blocker: Option<SceneBlocker>,
         sets: &PlaneSurfaces,
         window: &tessera_desktop::window::Window,
         output_info: &tessera_desktop::output::OutputInfo,
         is_primary: bool,
         cursor_hidden: bool,
-        client_cursor_on_hw_plane: bool,
+        client_overlays: &ClientOverlays,
     ) -> OverlayAudit {
-        let target = tessera_primitives::Rect {
+        let window_rect = tessera_primitives::Rect {
             origin: window.position,
             size: window.size,
         };
@@ -691,9 +706,31 @@ impl CompositorRuntime<'_> {
             .iter()
             .filter(|&&id| id == Some(window.id))
             .count();
-        let candidate_is_topmost = true;
-        let candidate = (dmabuf_count == 1).then_some(dmabuf).flatten();
-
+        // A separate video plane is safe only when paint order proves that
+        // even the last client pixel comes from this child. A subtitle,
+        // control or translucent sibling above it invalidates that proof.
+        let video = sets.dmabuf[sets.toplevel_dmabuf_count..]
+            .iter()
+            .find(|frame| {
+                frame.window == Some(window.id)
+                    && Some(frame.id) == sets.top_surface
+                    && tessera_primitives::dmabuf::is_yuv_fourcc(frame.drm_format)
+            });
+        let candidate = video.or_else(|| {
+            (dmabuf_count == 1).then_some(dmabuf).flatten().filter(|f| {
+                sets.dmabuf[..sets.toplevel_dmabuf_count]
+                    .iter()
+                    .any(|root| root.id == f.id)
+            })
+        });
+        let target = video.map_or(window_rect, |frame| {
+            tessera_composite::presentation::SurfacePlacement::resolve(
+                &frame.geometry,
+                frame.width,
+                frame.height,
+            )
+            .rect()
+        });
         let out_scale = output_info.geometry.scale.as_f32().max(0.01);
         let out_logical = {
             let size = output_info.geometry.logical_size();
@@ -702,26 +739,29 @@ impl CompositorRuntime<'_> {
         let local_target = output_local_physical_rect(target, output_info);
         let output_transformed =
             output_info.geometry.transform != tessera_primitives::Transform::Normal;
-        let source = candidate.filter(|_| !output_transformed).and_then(|frame| {
-            let placement = tessera_composite::presentation::SurfacePlacement::resolve(
-                &frame.geometry,
-                frame.width,
-                frame.height,
-            );
-            (placement.rect() == target)
-                .then(|| frame.geometry.scanout_source(frame.width, frame.height))
-                .flatten()
-        });
+        let source = candidate
+            .filter(|_| !output_transformed && (video.is_none() || out_scale.fract() == 0.0))
+            .and_then(|frame| {
+                let placement = tessera_composite::presentation::SurfacePlacement::resolve(
+                    &frame.geometry,
+                    frame.width,
+                    frame.height,
+                );
+                (placement.rect() == target)
+                    .then(|| frame.geometry.scanout_source(frame.width, frame.height))
+                    .flatten()
+            });
         let opaque = candidate.is_some_and(|frame| {
             tessera_desktop::presentation::SurfacePresentation::from_dmabuf(frame).is_opaque()
         });
+        let pending = candidate.and_then(|frame| acquire_blocker(frame.acquire_fence));
         let mut plane_facts = candidate.map_or_else(AuxPlaneFacts::default, |frame| {
             overlay_plane_facts(
                 self.host.aux_planes(),
                 &output_info.connector,
                 frame.drm_format,
                 frame.modifier,
-                acquire_fence_needs_plane_prop(frame.acquire_fence),
+                pending.is_some(),
                 tessera_primitives::dmabuf::is_yuv_fourcc(frame.drm_format)
                     .then_some(frame.yuv_color)
                     .flatten(),
@@ -733,32 +773,24 @@ impl CompositorRuntime<'_> {
             width: local_target.size.w as f32,
             height: local_target.size.h as f32,
         };
-        let chrome_overlaps_candidate = is_primary
+        // A blur or lens may read video pixels outside the panel's paint.
+        // Use the renderer's physical sampling reach, including edge padding.
+        let backdrop_overlap = video.is_some()
+            && is_primary
             && self
-                .shell
-                .composition_requirements(self.input_acc.display_size)
-                .visible_pixels
-            && self
-                .shell
-                .chrome_intersects_render_area(chrome_area, out_scale, out_logical);
-        let cursor_margin = self
-            .damage
-            .last_presented_cursor_pixels
-            .map_or(64, |(w, h)| (w.max(h) as f32 / out_scale).ceil() as i32)
-            .max(32);
-        let cursor_pos = tessera_primitives::Point {
-            x: self.input_acc.cursor.0.floor() as i32,
-            y: self.input_acc.cursor.1.floor() as i32,
-        };
-        let cursor_rect = tessera_primitives::Rect::new(
-            cursor_pos.x.saturating_sub(cursor_margin),
-            cursor_pos.y.saturating_sub(cursor_margin),
-            cursor_margin.saturating_mul(2),
-            cursor_margin.saturating_mul(2),
-        );
-        let software_cursor_overlaps_candidate = self.uses_software_cursor()
-            && !cursor_hidden
-            && target.intersect(cursor_rect).is_some();
+                .output_backdrop(output_info)
+                .is_some_and(|plan| plan.samples(local_target));
+        let chrome_overlaps_candidate = backdrop_overlap
+            || (is_primary
+                && self
+                    .shell
+                    .composition_requirements(self.input_acc.display_size)
+                    .visible_pixels
+                && self
+                    .shell
+                    .chrome_intersects_render_area(chrome_area, out_scale, out_logical));
+        let software_cursor_overlaps_candidate =
+            self.software_cursor_intersects(cursor_hidden, out_scale, target);
 
         plane_facts.kms_rejected = match (candidate, output_name.as_deref()) {
             (Some(frame), Some(output)) => self.bypass.proof_cache.is_rejected(
@@ -778,26 +810,16 @@ impl CompositorRuntime<'_> {
         };
         let plan = tessera_composite::presentation::plan_overlay(
             OverlaySceneFacts {
-                session_locked: blockers.session_locked,
-                capture_pending: blockers.capture_pending,
-                aperture_freeze: blockers.aperture_freeze,
-                transition_pending: blockers.transition_pending,
-                vista_active: blockers.vista_active,
-                reel_active: blockers.reel_active,
-                workspace_glow_active: blockers.workspace_glow_active,
-                ink_active: blockers.ink_active,
-                candidate_is_topmost,
+                blocker: blocker.or(pending),
+                child_parent_bounds: video.map(|_| window_rect),
+                candidate_is_topmost: true,
                 dma_buf_surfaces_for_window: dmabuf_count,
                 shm_surfaces_for_window: shm_count,
-                client_overlay_count: self
-                    .server
-                    .overlay_frames_with_cursor(!client_cursor_on_hw_plane)
-                    .len()
-                    + self
-                        .server
-                        .overlay_dmabuf_frames_with_cursor(!client_cursor_on_hw_plane)
-                        .len()
-                    + usize::from(self.server.shell_panel_presented()),
+                client_overlay_count: client_overlays.count(
+                    output_rect,
+                    is_primary,
+                    video.map(|_| target),
+                ),
                 chrome_overlaps_candidate,
                 software_cursor_overlaps_candidate,
                 output: output_rect,
@@ -816,11 +838,57 @@ impl CompositorRuntime<'_> {
             candidate,
             plane_facts,
         );
+        if log::log_enabled!(target: "tessera::scanout", log::Level::Trace)
+            && let Some(rejection) = plan.rejection()
+            && rejection.reason
+                == tessera_composite::presentation::OverlayRejectReason::ClientOverlay
+        {
+            let trace = |role: &str, bounds: tessera_primitives::Rect| {
+                log::trace!(target: "tessera::scanout",
+                    "overlay-blocker output={} window={} role={role} target={target:?} bounds={bounds:?} overlap={}",
+                    output_info.connector, window.id.0, bounds.intersect(target).is_some());
+            };
+            if is_primary && let Some(panel) = client_overlays.panel {
+                trace("shell-panel", panel);
+            }
+            for &(id, bounds) in &client_overlays.rects {
+                if bounds.intersect(output_rect).is_some() {
+                    trace(self.server.overlay_role(id), bounds);
+                }
+            }
+        }
         OverlayAudit {
             plan,
             output: output_name,
             target: local_target,
         }
+    }
+
+    fn software_cursor_intersects(
+        &self,
+        hidden: bool,
+        out_scale: f32,
+        target: tessera_primitives::Rect,
+    ) -> bool {
+        if hidden || !self.uses_software_cursor() {
+            return false;
+        }
+        let cursor_margin = self
+            .damage
+            .last_presented_cursor_pixels
+            .map_or(64, |(w, h)| (w.max(h) as f32 / out_scale).ceil() as i32)
+            .max(32);
+        let cursor_pos = tessera_primitives::Point {
+            x: self.input_acc.cursor.0.floor() as i32,
+            y: self.input_acc.cursor.1.floor() as i32,
+        };
+        let cursor_rect = tessera_primitives::Rect::new(
+            cursor_pos.x.saturating_sub(cursor_margin),
+            cursor_pos.y.saturating_sub(cursor_margin),
+            cursor_margin.saturating_mul(2),
+            cursor_margin.saturating_mul(2),
+        );
+        target.intersect(cursor_rect).is_some()
     }
 
     /// Resolve each physical output's presentation policy from the
@@ -983,7 +1051,12 @@ impl CompositorRuntime<'_> {
                 underlay: active.is_below_primary(),
                 primary_zpos: active.primary_zpos,
             }) {
-            Ok(fence) => OverlayOnlyOutcome::Submitted(fence),
+            Ok(fence) => {
+                self.active_frame_profile
+                    .path
+                    .note_aux_commit(active.is_below_primary());
+                OverlayOnlyOutcome::Submitted(fence)
+            }
             Err(HostError::Drm(DrmError::Busy | DrmError::FlipTimeout)) => OverlayOnlyOutcome::Busy,
             Err(HostError::Drm(DrmError::CursorFallback)) => OverlayOnlyOutcome::CursorFallback,
             Err(HostError::Drm(DrmError::Inactive | DrmError::Reconfigured)) => {
@@ -1032,12 +1105,11 @@ fn output_local_physical_rect(
     logical_rect_to_physical(local_logical, out_scale, mode_w, mode_h)
 }
 
-/// Only unsignaled client acquire fences require `IN_FENCE_FD` on the overlay
-/// plane: `DrmBackend::import_overlay_scanout` omits `IN_FENCE_FD` for
-/// already-signaled fences and rejects unsignaled ones to avoid stalling the
-/// realtime frame thread.
-fn acquire_fence_needs_plane_prop(fd: i32) -> bool {
-    fd >= 0 && !tessera_platform::sync::sync_file_is_signaled(fd)
+/// The nonblocking commit paths refuse unsignaled fences even on planes
+/// with IN_FENCE_FD. Reject this frame before building a persistent KMS memo.
+fn acquire_blocker(fd: i32) -> Option<SceneBlocker> {
+    (fd >= 0 && !tessera_platform::sync::sync_file_is_signaled(fd))
+        .then_some(SceneBlocker::AcquirePending)
 }
 
 /// Keep the most complete proof from a single plane. In a tie prefer the
@@ -1324,5 +1396,52 @@ mod tests {
             local_hidpi,
             tessera_primitives::Rect::new(100, 120, 1600, 1200)
         );
+    }
+
+    #[test]
+    fn acquire_wait_is_transient_and_does_not_require_a_new_buffer() {
+        use std::io::Write;
+        use std::os::{fd::AsRawFd, unix::net::UnixStream};
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        assert_eq!(acquire_blocker(-1), None);
+        assert_eq!(
+            acquire_blocker(reader.as_raw_fd()),
+            Some(SceneBlocker::AcquirePending)
+        );
+        writer.write_all(&[1]).unwrap();
+        assert_eq!(acquire_blocker(reader.as_raw_fd()), None);
+    }
+
+    #[test]
+    fn video_requires_a_disjoint_panel_and_no_protocol_overlays() {
+        use tessera_primitives::Rect;
+        let output = Rect::new(100, 0, 1536, 960);
+        let video = Some(Rect::new(272, 152, 320, 180));
+        let mut overlays = ClientOverlays {
+            rects: vec![],
+            panel: Some(Rect::new(300, 332, 100, 80)),
+        };
+        assert_eq!(overlays.count(output, true, None), 1);
+        assert_eq!(overlays.count(output, true, video), 0);
+        overlays.panel = Some(Rect::new(300, 331, 100, 80));
+        assert_eq!(overlays.count(output, true, video), 1);
+        assert_eq!(overlays.count(output, false, video), 0);
+        overlays.panel = Some(output);
+        assert_eq!(overlays.count(output, true, video), 1);
+        overlays.panel = None;
+        overlays.rects.push((1, Rect::new(100, 0, 32, 32)));
+        assert_eq!(overlays.count(output, true, video), 1);
+    }
+
+    #[test]
+    fn client_overlay_scope_tracks_output_intersection_and_panel_owner() {
+        use tessera_primitives::Rect;
+        let overlays = ClientOverlays {
+            rects: vec![(1, Rect::new(8, 0, 3, 5)), (2, Rect::new(1, 0, 9, 5))],
+            panel: Some(Rect::new(0, 0, 10, 1)),
+        };
+        assert_eq!(overlays.count(Rect::new(0, 0, 10, 10), true, None), 3);
+        assert_eq!(overlays.count(Rect::new(10, 0, 10, 10), false, None), 1);
+        assert_eq!(overlays.count(Rect::new(20, 0, 10, 10), false, None), 0);
     }
 }

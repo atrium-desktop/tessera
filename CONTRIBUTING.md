@@ -4,11 +4,11 @@ Thank you for your interest in contributing to **tessera** (*autonomous surface 
 
 ## Quick Orientation
 
-- **Developer Setup**: Read [Development Setup](docs/dev/setup.md) for build prerequisites, system dependencies, and compiling sibling projects.
+- **Developer Setup**: Read [Development Setup](docs/dev/guides/setup.md) for build prerequisites, system dependencies, and compiling sibling projects.
 - **Build, Run & Install Manifest**: Read [Build and Run](docs/how-to/build-and-run.md) for building from source, the complete install manifest, and system integration.
 - **Architecture**: Review [Architecture Explanation](docs/explanation/architecture.md), [Architecture Topology](docs/dev/architecture.md), and [Architecture Decision Records (ADRs)](docs/adr/index.md) before proposing structural changes.
 - **Engineering Standards**: Read [Engineering Documentation & Collaboration Standards](docs/dev/standards/README.md) for taxonomy, ADR authoring, RFCs, runbooks, testing, and postmortems.
-- **Workflow & Invariants**: Consult [PR Workflow](docs/dev/workflow.md), [System Invariants](docs/dev/invariants.md), and [Error Handling](docs/dev/error-handling.md) for PR review gates and implementation discipline.
+- **Workflow & Invariants**: Consult [PR Workflow](docs/dev/guides/workflow.md), [System Invariants](docs/dev/standards/invariants.md), and [Error Handling](docs/dev/standards/error-handling.md) for PR review gates and implementation discipline.
 
 ## Workflow & Guidelines
 

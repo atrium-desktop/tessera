@@ -370,13 +370,9 @@ pub(super) fn draw_client_scene(
             canvas.restore();
         }
     } else if let Some(offloaded) = offloaded_layer {
-        let (excluded, underlay_hole) = match offloaded {
-            OffloadedSceneLayer::OverlayWindow(window) => {
-                (std::collections::HashSet::from([window]), None)
-            }
-            OffloadedSceneLayer::UnderlayHole(surface_id) => {
-                (std::collections::HashSet::new(), Some(surface_id))
-            }
+        let (overlay, underlay_hole) = match offloaded {
+            OffloadedSceneLayer::OverlaySurface(id) => (Some(id), None),
+            OffloadedSceneLayer::UnderlayHole(id) => (None, Some(id)),
         };
         renderer.draw_surfaces_ordered_with_window_shadows_and_underlay(
             device,
@@ -386,7 +382,7 @@ pub(super) fn draw_client_scene(
             dmabuf,
             windows,
             shadow_style,
-            &excluded,
+            overlay,
             underlay_hole,
         );
     } else {

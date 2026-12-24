@@ -6,23 +6,8 @@
 //! - List scroll: buttery pixel-level spring scrolling for wheel and trackpad.
 //! - Selection highlight: fluid vertical glide between rows.
 
-use crate::widgets::motion::{Spring, SpringParams};
-
-/// Opening reveal spring: critically damped (ζ = 1.0) for a calm, overshoot-free settle.
-const REVEAL_OPEN_SPRING: SpringParams = SpringParams::critically_damped(520.0);
-/// Closing dismiss spring: brisker than open so dismissal feels effortless.
-const REVEAL_CLOSE_SPRING: SpringParams = SpringParams::critically_damped(780.0);
-/// Panel height morph spring: smoothly adapts height across query changes.
-const HEIGHT_SPRING: SpringParams = SpringParams::critically_damped(580.0);
-/// Smooth list scroll spring: responsive, zero-overshoot pixel glide.
-const SCROLL_SPRING: SpringParams = SpringParams::critically_damped(720.0);
-/// Selection highlight glide spring: crisp, fluid tracking on row navigation.
-const SELECTION_SPRING: SpringParams = SpringParams::critically_damped(960.0);
-
-const VISIBILITY_EPS: f32 = 0.002;
-const VELOCITY_EPS: f32 = 0.02;
-const PIXEL_EPS: f32 = 0.25;
-const PIXEL_VEL_EPS: f32 = 1.0;
+use crate::widgets::motion::Spring;
+use tessera_design::motion::{DISMISS, EXPAND, GLIDE, REVEAL, SCROLL};
 
 /// Motion dynamics state for Pivot progressive disclosure.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,16 +48,9 @@ impl PivotMotion {
 
     /// Advance reveal visibility towards `target` given `dt` seconds and `reduced_motion`.
     pub fn advance(&mut self, target: f32, dt: f32, reduced_motion: bool) -> f32 {
-        let params = if target >= self.reveal.value {
-            REVEAL_OPEN_SPRING
-        } else {
-            REVEAL_CLOSE_SPRING
-        };
-        self.reveal.advance(target, params, dt, reduced_motion);
-        let reveal_settled = self.reveal.settled(target, VISIBILITY_EPS, VELOCITY_EPS);
-        if reveal_settled {
-            self.reveal.snap_to(target);
-        }
+        let response = if target > 0.0 { REVEAL } else { DISMISS };
+        response.advance(&mut self.reveal, target, dt, reduced_motion);
+        let reveal_settled = response.settled(&self.reveal, target);
         self.visibility = self.reveal.value.clamp(0.0, 1.0);
         self.anim_active = !reveal_settled;
         if target <= 0.0 && reveal_settled {
@@ -90,16 +68,8 @@ impl PivotMotion {
             self.height_initialized = true;
             return target_height;
         }
-        self.panel_height
-            .advance(target_height, HEIGHT_SPRING, dt, false);
-        let settled = self
-            .panel_height
-            .settled(target_height, PIXEL_EPS, PIXEL_VEL_EPS);
-        if settled {
-            self.panel_height.snap_to(target_height);
-        } else {
-            self.anim_active = true;
-        }
+        EXPAND.advance(&mut self.panel_height, target_height, dt, reduced_motion);
+        self.anim_active |= !EXPAND.settled(&self.panel_height, target_height);
         self.panel_height.value.max(1.0)
     }
 
@@ -110,16 +80,8 @@ impl PivotMotion {
             self.scroll_initialized = true;
             return target_scroll;
         }
-        self.scroll_offset
-            .advance(target_scroll, SCROLL_SPRING, dt, false);
-        let settled = self
-            .scroll_offset
-            .settled(target_scroll, PIXEL_EPS, PIXEL_VEL_EPS);
-        if settled {
-            self.scroll_offset.snap_to(target_scroll);
-        } else {
-            self.anim_active = true;
-        }
+        SCROLL.advance(&mut self.scroll_offset, target_scroll, dt, reduced_motion);
+        self.anim_active |= !SCROLL.settled(&self.scroll_offset, target_scroll);
         self.scroll_offset.value.max(0.0)
     }
 
@@ -130,14 +92,8 @@ impl PivotMotion {
             self.selection_initialized = true;
             return target_y;
         }
-        self.selection_y
-            .advance(target_y, SELECTION_SPRING, dt, false);
-        let settled = self.selection_y.settled(target_y, PIXEL_EPS, PIXEL_VEL_EPS);
-        if settled {
-            self.selection_y.snap_to(target_y);
-        } else {
-            self.anim_active = true;
-        }
+        GLIDE.advance(&mut self.selection_y, target_y, dt, reduced_motion);
+        self.anim_active |= !GLIDE.settled(&self.selection_y, target_y);
         self.selection_y.value
     }
 
@@ -171,14 +127,6 @@ impl PivotMotion {
 
     /// Reset all motion state immediately to zero.
     pub fn reset(&mut self) {
-        self.visibility = 0.0;
-        self.anim_active = false;
-        self.reveal.snap_to(0.0);
-        self.panel_height.snap_to(0.0);
-        self.height_initialized = false;
-        self.scroll_offset.snap_to(0.0);
-        self.scroll_initialized = false;
-        self.selection_y.snap_to(0.0);
-        self.selection_initialized = false;
+        *self = Self::new();
     }
 }

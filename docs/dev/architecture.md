@@ -148,7 +148,7 @@ client receives only compositor-projected state, submits its own surfaces,
 and uses scoped asynchronous actions. Compositor state, input and frame
 scheduling remain authoritative when the shell stalls or disconnects.
 Cross-process ingress uses bounded admission and per-iteration work limits.
-The [verification contract](verification/runtime-architecture.md) defines
+The [verification contract](guides/verification/runtime-architecture.md) defines
 the checks required for a component cutover.
 
 [ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md) makes that

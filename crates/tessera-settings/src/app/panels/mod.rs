@@ -3,7 +3,6 @@
 mod chooser;
 mod dock;
 mod images;
-mod studio;
 mod wallpaper;
 mod zones;
 
@@ -17,7 +16,6 @@ use optics_ui::{Input, Rect, Snapshot, Ui};
 pub(super) struct Panels {
     pub(super) wallpaper: Option<Image>,
     portrait: Option<Image>,
-    pub(super) studio: Option<studio::Studio>,
     wallpaper_preview: Option<wallpaper::WallpaperPreview>,
     loaded: bool,
     zones: zones::Editor,
@@ -93,9 +91,6 @@ impl Panels {
         c: &CanvasCommands<'_>,
         scale: f32,
     ) -> bool {
-        if let Some(studio) = &mut self.studio {
-            studio.viewport = None;
-        }
         if !matches!(host.panel, Some((_, Panel::Dock { .. }))) {
             self.dock = Default::default();
         }
@@ -167,11 +162,6 @@ impl Panels {
                     self.wallpaper.as_ref(),
                 ),
                 Panel::Dock { style, .. } => self.dock.paint(c, r, *style, self.wallpaper.as_ref()),
-                Panel::Editor(_) => {
-                    if let Some(studio) = &mut self.studio {
-                        studio.draw(c, r);
-                    }
-                }
                 Panel::Wallpaper { .. } => {
                     let target = self
                         .wallpaper_preview
@@ -310,7 +300,9 @@ mod tests {
                     ));
                 }
                 Panel::Dock { replay, .. } => assert!(replay),
-                Panel::Editor(None) => assert_eq!(page, "users"),
+                Panel::Portrait(Some(crate::kit::PortraitChange::Photo(None))) => {
+                    assert_eq!(page, "users")
+                }
                 _ => panic!("unexpected preview action"),
             }
             assert!(host.take_outbox().is_empty());

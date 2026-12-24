@@ -23,7 +23,6 @@ impl ControlCenter {
             SurfaceRole::Sheet,
             &design,
             rect,
-            f.opacity(),
             body,
             |f| {
                 f.column().with_opts(&sized(rect.w, rect.h)).show(|_| {});
@@ -37,30 +36,87 @@ impl ControlCenter {
             h: (rect.h - layout::CARD_PAD * 2.0).max(1.0),
         };
         let page_t = self.page_reveal.value.clamp(0.0, 1.0);
-        let slide_x = (1.0 - page_t) * PAGE_SLIDE_PX * self.page_slide_dir;
+        let in_alpha =
+            crate::widgets::motion::smoothstep((page_t / PAGE_INCOMING_FULL).clamp(0.0, 1.0));
+        let in_slide_x = (1.0 - page_t) * PAGE_SLIDE_PX * self.page_slide_dir;
         let content_area = Rect {
-            x: inner.x + slide_x,
+            x: inner.x + in_slide_x,
             ..inner
         };
         // Enforce the card's inner boundary during height and directional page
         // transitions so content never bleeds past the rounded frame.
         f.clip_begin(inner);
-        let base_opacity = f.opacity();
-        f.set_opacity(base_opacity * page_t);
-        match self.page {
+
+        // Cross-fade the outgoing page out while sliding gently in the opposite
+        // direction so the card never flashes empty during the first frames of
+        // a hierarchy transition.
+        if let Some(outgoing) = self.outgoing_page
+            && outgoing != self.page
+            && page_t < PAGE_OUTGOING_END
+        {
+            let out_progress = (page_t / PAGE_OUTGOING_END).clamp(0.0, 1.0);
+            let out_alpha = 1.0 - crate::widgets::motion::smoothstep(out_progress);
+            if out_alpha > 0.01 {
+                let out_slide_x = -out_progress * (PAGE_SLIDE_PX * 0.75) * self.page_slide_dir;
+                let outgoing_area = Rect {
+                    x: inner.x + out_slide_x,
+                    y: inner.y,
+                    w: inner.w,
+                    h: if self.outgoing_height > 0.0 {
+                        self.outgoing_height
+                    } else {
+                        inner.h
+                    },
+                };
+                let mut discarded = ChromeEvents::default();
+                self.rendering_outgoing = true;
+                f.push_id("control-center-outgoing");
+                {
+                    let f = &mut *tessera_design::materials::fade(f, out_alpha);
+                    self.render_page(
+                        f,
+                        outgoing,
+                        outgoing_area,
+                        (-10_000.0, -10_000.0),
+                        false,
+                        i18n,
+                        &mut discarded,
+                    );
+                }
+                f.pop_id();
+                self.rendering_outgoing = false;
+            }
+        }
+
+        {
+            let f = &mut *tessera_design::materials::fade(f, in_alpha);
+            self.render_page(f, self.page, content_area, cursor, mouse_down, i18n, out);
+        }
+        f.clip_end();
+    }
+
+    fn render_page(
+        &mut self,
+        f: &mut Frame,
+        page: Page,
+        content_area: Rect,
+        cursor: (f32, f32),
+        mouse_down: bool,
+        i18n: &Localizer,
+        out: &mut ChromeEvents,
+    ) {
+        match page {
             Page::Main => self.render_main_surface(f, content_area, cursor, i18n, out),
             Page::Wifi => {
                 self.render_wifi_detail_view(f, content_area, cursor, mouse_down, i18n, out)
             }
             Page::Bluetooth => self.render_bluetooth_detail_view(f, content_area, i18n, out),
             Page::Sound | Page::Microphone => {
-                self.render_audio_detail_view(f, content_area, i18n, out);
+                self.render_audio_detail_view(f, page == Page::Microphone, content_area, i18n, out);
             }
             Page::Profiles => self.render_profiles(f, content_area, i18n, out),
             Page::Cast => self.render_cast_detail_view(f, content_area, i18n, out),
         }
-        f.set_opacity(base_opacity);
-        f.clip_end();
     }
 
     fn render_main_surface(
@@ -90,10 +146,8 @@ impl ControlCenter {
         y += header_step;
         remaining_h -= header_step;
         if self.session_open {
-            let prev_opacity = f.opacity();
-            f.set_opacity(prev_opacity * self.session_reveal.value.clamp(0.0, 1.0));
             self.render_session_strip(
-                f,
+                &mut materials::fade(f, self.session_reveal.value),
                 Rect {
                     y,
                     h: SESSION_STRIP_H,
@@ -102,7 +156,7 @@ impl ControlCenter {
                 i18n,
                 out,
             );
-            f.set_opacity(prev_opacity);
+
             let strip_step = SESSION_STRIP_H + layout::SECTION_GAP;
             y += strip_step;
             remaining_h -= strip_step;
@@ -248,7 +302,7 @@ impl ControlCenter {
         f.set_theme(themes::hud(&hud));
         // A capped card scrolls; its column then leaves a gutter so the
         // scrollbar never sits on top of a tile's disclosure.
-        let scrolls = self.controls_natural_height() > self.target_height + 0.5;
+        let scrolls = self.page_scrolls(self.main_natural_height() - layout::CARD_PAD * 2.0);
         let column_w = if scrolls {
             (content.w - SCROLL_GUTTER).max(1.0)
         } else {
@@ -291,13 +345,14 @@ impl ControlCenter {
         f.set_theme(original);
         match tray {
             Some(anchor) => self.render_tray_shelf_cells(f, anchor, &cells, 1.0, cursor, i18n),
-            None => {
+            None if !self.rendering_outgoing => {
                 if let Some(key) = self.menu_open_for.take() {
                     self.close_menu(key);
                 }
                 self.tray_shelf = None;
                 self.tray_page = 0;
             }
+            None => {}
         }
     }
 
@@ -717,11 +772,13 @@ impl ControlCenter {
                             );
                             // A held press scrubs the highlight; releasing off the
                             // control cancels the preview.
-                            self.kbd_backlight_preview = if outcome.dragging {
-                                outcome.hovered
-                            } else {
-                                None
-                            };
+                            if !self.rendering_outgoing {
+                                self.kbd_backlight_preview = if outcome.dragging {
+                                    outcome.hovered
+                                } else {
+                                    None
+                                };
+                            }
                             if let Some(index) = outcome.clicked
                                 && let Some(level) = tiers.get(index).map(|tier| tier.value)
                             {

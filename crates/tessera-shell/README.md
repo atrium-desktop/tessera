@@ -21,7 +21,7 @@ the hosting loop.
 - Provide the shared modal-application layout and material primitive used by
   compositor-owned application components.
 - Re-export the optional `persona` feature wrapping `tessera-avatar`, which
-  owns `persona::Profile` and the shared still/VRM portrait, motion, and
+  owns `persona::Profile` and the shared static portrait and
   transactional-reload runtime used by the lock screen and Control Center.
 - Draw Pivot, Echo notification banners and history, Vista, Reel, Aperture
   screen capture, Ink screen annotation, the Interaction Domain transfer shelf,
@@ -43,8 +43,8 @@ Product-specific tokens and materials come from `tessera-design`; generic UI
 behavior remains in optics-ui.
 
 Persona fields are display content, never authenticated Actor identity. The
-portrait backend chooses and prepares content; each host owns its camera,
-geometry, fallback style, and motion triggers. See the
+portrait backend chooses and prepares content; each host owns its
+geometry and fallback style. See the
 [Persona Reference](../../docs/reference/persona.md).
 
 ## Runtime Effect

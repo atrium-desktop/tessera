@@ -85,10 +85,51 @@ impl Default for DriverConfig {
 /// Automatically kills and reaps the process on drop so test panics never leak
 /// orphaned desktop clients.
 pub struct ManagedChild {
+    group: bool,
     child: Option<Child>,
 }
 
 impl ManagedChild {
+    pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        Ok(Self {
+            child: Some(command.spawn()?),
+            group: false,
+        })
+    }
+
+    /// External applications may spawn helpers. Signal only a group that we
+    /// created, while the child PID is still reserved by the kernel.
+    pub fn spawn_group(command: &mut Command) -> io::Result<Self> {
+        use std::os::unix::process::CommandExt;
+        let mut child = Self::spawn(command.process_group(0))?;
+        child.group = true;
+        Ok(child)
+    }
+
+    pub fn id(&self) -> io::Result<u32> {
+        self.child
+            .as_ref()
+            .map(Child::id)
+            .ok_or_else(|| io::Error::other("child already reaped"))
+    }
+
+    /// Commands with large replies cannot wait for exit with an undrained pipe.
+    pub fn output(command: &mut Command, timeout: Duration) -> io::Result<Vec<u8>> {
+        use std::io::{Read, Seek};
+        let mut file = tempfile::tempfile()?;
+        let mut child = Self::spawn(command.stdout(file.try_clone()?).stdin(Stdio::null()))?;
+        let status = child.wait_exit(timeout)?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "{command:?} exited with {status}"
+            )));
+        }
+        file.rewind()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     /// Wait up to `timeout` for the child to exit cleanly, returning both its
     /// exit status and any captured stderr output.
     pub fn wait_exit_with_stderr(&mut self, timeout: Duration) -> io::Result<(ExitStatus, String)> {
@@ -120,7 +161,7 @@ impl ManagedChild {
             .map(|(status, _)| status)
     }
 
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         match self.child.as_mut() {
             Some(child) => child.try_wait(),
             None => Ok(None),
@@ -147,6 +188,22 @@ impl ManagedChild {
 impl Drop for ManagedChild {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
+            if self.group && matches!(child.try_wait(), Ok(None)) {
+                let group = -(child.id() as i32);
+                // SAFETY: process_group(0) made this live child the group leader.
+                unsafe {
+                    libc::kill(group, libc::SIGTERM);
+                }
+                if wait_until(Duration::from_secs(3), || {
+                    matches!(child.try_wait(), Ok(Some(_)))
+                }) {
+                    return;
+                }
+                // SAFETY: the group leader is still unreaped.
+                unsafe {
+                    libc::kill(group, libc::SIGKILL);
+                }
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -216,7 +273,12 @@ impl DesktopDriver {
     /// Start an isolated `tessera` compositor instance and connect a typed
     /// owner-admin IPC client authorized via the disposable session config.
     pub fn spawn(config: DriverConfig) -> io::Result<Self> {
-        Self::spawn_on(config, None)
+        Self::spawn_on(config, None, false)
+    }
+
+    /// A fresh session bus for reproducible media tests with isolated caches.
+    pub fn spawn_isolated(config: DriverConfig) -> io::Result<Self> {
+        Self::spawn_on(config, None, true)
     }
 
     /// Route host Wayland input and presentation through a private parent
@@ -228,10 +290,15 @@ impl DesktopDriver {
                 ..DriverConfig::default()
             },
             Some(self.runtime_dir.join(&self.wayland_display)),
+            false,
         )
     }
 
-    fn spawn_on(config: DriverConfig, parent: Option<PathBuf>) -> io::Result<Self> {
+    fn spawn_on(
+        config: DriverConfig,
+        parent: Option<PathBuf>,
+        private_bus: bool,
+    ) -> io::Result<Self> {
         let native = config.backend == AutomationBackend::Drm;
         let output_config = if native {
             drm_output_config()?
@@ -297,12 +364,12 @@ impl DesktopDriver {
                 path,
                 if native {
                     if std::env::var_os("TESSERA_PROFILE_DETAIL").is_some() {
-                        "warn,tessera::cpu_frame=trace,tessera::scanout=trace,tessera::flip_detail=trace,tessera::gpu_frame=trace"
+                        "warn,tessera::cpu_frame=trace,tessera::scanout=trace,tessera::flip_detail=trace,tessera::gpu_frame=trace,tessera::app_frame=trace,tessera::shell_frame=trace"
                     } else {
                         "warn,tessera::cpu_frame=trace,tessera::scanout=trace"
                     }
                 } else {
-                    "warn,tessera::cpu_frame=trace,tessera::gpu_frame=trace,tessera::pacing=trace,tessera::app_frame=trace"
+                    "warn,tessera::cpu_frame=trace,tessera::gpu_frame=trace,tessera::pacing=trace,tessera::app_frame=trace,tessera::shell_frame=trace"
                 },
             )
         } else {
@@ -353,17 +420,17 @@ impl DesktopDriver {
             }
         }
 
-        let session_bus = if native {
-            let bus = crate::common::dbus::PrivateBus::start()
-                .ok_or_else(|| io::Error::other("DRM profile requires a private dbus-daemon"))?;
+        let session_bus = if native || private_bus {
+            cmd.env("XDG_CACHE_HOME", root.path().join("cache"));
+            let bus = crate::common::dbus::PrivateBus::start().ok_or_else(|| {
+                io::Error::other("isolated profile requires a private dbus-daemon")
+            })?;
             cmd.env("DBUS_SESSION_BUS_ADDRESS", bus.address());
             Some(bus)
         } else {
             None
         };
-        let mut child = ManagedChild {
-            child: Some(cmd.spawn()?),
-        };
+        let mut child = ManagedChild::spawn(&mut cmd)?;
 
         let mut early_exit: Option<ExitStatus> = None;
         let ready = wait_until(Duration::from_secs(12), || {
@@ -491,9 +558,7 @@ impl DesktopDriver {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        Ok(ManagedChild {
-            child: Some(cmd.spawn()?),
-        })
+        ManagedChild::spawn(&mut cmd)
     }
 
     /// Run the real `tessera` CLI binary against this isolated session and
@@ -550,8 +615,8 @@ impl DesktopDriver {
         self.primary_scale
     }
 
-    pub fn trace_offset(&self) -> u64 {
-        fs::metadata(&self.log_path).unwrap().len()
+    pub fn trace_offset(&self) -> io::Result<u64> {
+        Ok(fs::metadata(&self.log_path)?.len())
     }
 
     /// Keep startup diagnostics in the source log. Only the child timeline
@@ -569,7 +634,10 @@ impl DesktopDriver {
             let path = self.log_path.with_extension("sample");
             // Publish the workload and its trace together, after the bounded
             // copy succeeds. The original log remains available on failure.
-            let mut sample = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+            let mut sample = tempfile::NamedTempFile::new_in(
+                path.parent()
+                    .ok_or_else(|| io::Error::other("missing trace directory"))?,
+            )?;
             writeln!(sample, "vista-profile-v1 {profile}")?;
             if io::copy(&mut source.take(len), &mut sample)? != len {
                 return Err(io::Error::other("incomplete profile trace"));
@@ -586,19 +654,26 @@ impl DesktopDriver {
 
     /// Check the complete recording including startup. A later successful
     /// frame can conceal a rejected render in a rolling telemetry window.
-    pub fn assert_no_presentation_errors(&self) {
+    pub fn check_presentation(&self) -> io::Result<()> {
         use std::io::BufRead;
-        let log = fs::File::open(&self.log_path).unwrap();
-        let length = log.metadata().unwrap().len();
+        let log = fs::File::open(&self.log_path)?;
+        let length = log.metadata()?.len();
         let mut reader = std::io::BufReader::new(std::io::Read::take(log, length));
         let mut line = String::new();
-        while reader.read_line(&mut line).unwrap() > 0 {
-            assert!(
-                !line.contains("compositor: presentation error:")
-                    && !line.contains("compositor: shell chrome render failed:"),
-                "{line}"
-            );
+        while reader.read_line(&mut line)? > 0 {
+            if line.contains("compositor: presentation error:")
+                || line.contains("compositor: shell chrome render failed:")
+            {
+                return Err(io::Error::other(line));
+            }
             line.clear();
+        }
+        Ok(())
+    }
+
+    pub fn assert_no_presentation_errors(&self) {
+        if let Err(error) = self.check_presentation() {
+            panic!("{error}");
         }
     }
 
@@ -936,7 +1011,7 @@ impl DesktopDriver {
             }
         }
         self.step_pause();
-        Err(last_err.expect("transient capture retry exhausted"))
+        Err(last_err.unwrap_or_else(|| io::Error::other("capture retry exhausted")))
     }
 
     /// Capture and decode the rendered output into an RGBA image for pixel assertions.

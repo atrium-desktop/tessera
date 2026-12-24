@@ -19,31 +19,11 @@
 //! callers pass the flag straight through ([`approach`], [`Spring::advance`],
 //! [`Hysteresis::step`]) instead of hand-writing a per-site snap.
 //!
-//! # Surface
-//!
-//! This module is the crate's motion *entry point*, not a second implementation: it
-//! re-exports exactly the `optics_ui::motion` names chrome uses and adds the one
-//! Tessera-specific coefficient ([`blend`]). Nothing is re-exported "for later", so
-//! the compiler keeps the list honest.
+//! Product responses, followers and settle rules live in tessera_design::motion.
 
 pub use optics_ui::motion::{
     Hysteresis, Spring, SpringParams, approach, ease_in_cubic, ease_out_cubic, smoothstep,
 };
-
-/// The fraction of the remaining distance an exponential follower covers this
-/// frame: `1 - e^(-rate·dt)`, frame-rate independent and clamped to `[0, 1]`.
-///
-/// This is exactly the coefficient [`approach`] applies internally, exposed for
-/// callers that drive their own persistence — a rect that eases toward a target
-/// through a `lerp`, a per-slot card blend — while still delegating the *math*
-/// to `optics_ui::motion` per `[INV-ARCH-49]`. Never re-derive this with a bare
-/// `1.0 - (-rate * dt).exp()`: that duplicates mechanism the ADR places in
-/// `optics_ui::motion` and loses the NaN/dt clamping the library guarantees. Under
-/// reduced motion the coefficient is `1.0` (one-frame resolve).
-#[inline]
-pub fn blend(rate: f32, dt_seconds: f32, reduced_motion: bool) -> f32 {
-    approach(0.0, 1.0, rate, dt_seconds, reduced_motion)
-}
 
 #[cfg(test)]
 mod tests {
@@ -70,25 +50,6 @@ mod tests {
         assert_eq!(smoothstep(-0.5), 0.0);
         assert_eq!(smoothstep(1.5), 1.0);
         assert!(smoothstep(0.3) < smoothstep(0.4));
-    }
-
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the seam's own test checks `blend` against the closed-form follow"
-    )]
-    fn test_blend_matches_exponential_follow() {
-        // Zero time covers no ground; a zero/negative rate snaps to the target.
-        assert_eq!(blend(15.0, 0.0, false), 0.0);
-        assert_eq!(blend(0.0, 1.0 / 60.0, false), 1.0);
-        // The coefficient equals the closed-form exponential follow.
-        let rate = 15.0f32;
-        let dt = 1.0f32 / 60.0;
-        let expected = 1.0 - (-rate * dt).exp();
-        assert!((blend(rate, dt, false) - expected).abs() < 1e-6);
-        assert!((0.0..=1.0).contains(&blend(rate, dt, false)));
-        // Reduced motion resolves in a single frame.
-        assert_eq!(blend(rate, dt, true), 1.0);
     }
 
     #[test]

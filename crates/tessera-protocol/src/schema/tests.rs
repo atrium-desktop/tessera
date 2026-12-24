@@ -2444,6 +2444,16 @@ fn frame_stats_request_and_response_roundtrip() {
         retry_frames: 4,
         max_retry_streak: 1,
         last_path: "overlay".into(),
+        plane_inventory: [(
+            "eDP-1".into(),
+            PlaneInventory {
+                auxiliary: 2,
+                nv12: 1,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
         plane_rejections: PlaneRejectionStats {
             direct_current_block: Some("color-mismatch".into()),
             direct: [("color-mismatch".into(), 12)].into_iter().collect(),

@@ -73,7 +73,7 @@ use tessera_desktop::output::Scale;
 use tessera_desktop::output::automatic_scale;
 use tessera_desktop::output::physical_ppi;
 use tessera_primitives::Size;
-use tessera_primitives::completion::{FlipReceipt, FlipSignal, FlipState};
+use tessera_primitives::completion::{FlipReceipt, FlipSignal, FlipStamp, FlipState};
 use tessera_primitives::input::ButtonState;
 use tessera_primitives::input::InputEvent;
 use tessera_primitives::input::InputStatus;
@@ -259,6 +259,25 @@ impl AsFd for Card {
 }
 
 impl DrmBackend {
+    /// Resolve the receipt synchronously after accepting this output, before
+    /// dispatch can retire its flip. A foreign staging job owns its own signal.
+    pub fn pending_flip_receipt(&mut self, connector: &str) -> Option<FlipReceipt> {
+        for card in &self.secondary_cards {
+            if let Some(receipt) = card.staging_receipt(connector) {
+                return Some(receipt);
+            }
+        }
+        let primary = self.displays.outputs.iter().zip(&mut self.slots);
+        let secondary = self
+            .secondary_cards
+            .iter_mut()
+            .flat_map(|card| card.displays.outputs.iter().zip(&mut card.slots));
+        primary
+            .chain(secondary)
+            .find(|(output, slot)| output.name == connector && slot.pending)
+            .map(|(_, slot)| slot.track_pending_flip())
+    }
+
     /// Last hardware presentation in CLOCK_MONOTONIC units, without collecting statistics.
     pub fn last_flip_mono_us(&self, connector: &str) -> Option<u64> {
         self.output_flip_slots()
@@ -639,7 +658,8 @@ pub struct SecureFlip {
 
 impl SecureFlip {
     fn presented_on(&self, slot: &PlaneSlot) -> bool {
-        Rc::ptr_eq(&self.slot, &slot.flip_identity) && self.receipt.state() == FlipState::Presented
+        Rc::ptr_eq(&self.slot, &slot.flip_identity)
+            && matches!(self.receipt.state(), FlipState::Presented(_))
     }
 }
 
@@ -656,14 +676,20 @@ impl PlaneSlot {
         event: &control::PageFlipEvent,
         connector: &str,
         monotonic: bool,
-    ) {
-        if self.pending {
-            self.flip_timing.complete(event, connector, monotonic);
-            if let Some((signal, _)) = self.flip_completion.take() {
-                signal.presented();
-            }
+    ) -> Option<FlipStamp> {
+        if !self.pending {
+            return None;
         }
         self.pending = false;
+        let mut stamp = self.flip_timing.complete(event, connector, monotonic);
+        stamp.variable_refresh = self
+            .committed_props
+            .as_ref()
+            .is_some_and(|p| p.vrr_enabled != 0);
+        if let Some((signal, _)) = self.flip_completion.take() {
+            signal.presented(stamp);
+        }
+        Some(stamp)
     }
 
     fn mark_scanout_disabled(&mut self) {
@@ -693,6 +719,8 @@ impl PlaneSlot {
 
 #[derive(Debug, Default)]
 struct FlipTiming {
+    sequence: u64,
+    asynchronous: bool,
     commit_started: Option<std::time::Duration>,
     commit_returned: Option<std::time::Duration>,
     gpu_sample: Option<std::num::NonZeroU64>,
@@ -803,7 +831,32 @@ impl FlipTiming {
         });
     }
 
-    fn complete(&mut self, flip: &control::PageFlipEvent, connector: &str, monotonic: bool) {
+    fn complete(
+        &mut self,
+        flip: &control::PageFlipEvent,
+        connector: &str,
+        monotonic: bool,
+    ) -> FlipStamp {
+        // Extend the kernel MSC within this CRTC epoch, including u32 wrap.
+        self.sequence = match self.latest {
+            Some(previous) if previous.crtc == u32::from(flip.crtc) => self
+                .sequence
+                .wrapping_add(u64::from(flip.frame.wrapping_sub(previous.sequence))),
+            _ => u64::from(flip.frame),
+        };
+        let hardware_clock = monotonic && !flip.duration.is_zero();
+        let time = if hardware_clock {
+            flip.duration
+        } else {
+            crate::monotonic_time().unwrap_or_default()
+        };
+        let stamp = FlipStamp {
+            monotonic_ns: time.as_nanos().min(u128::from(u64::MAX)) as u64,
+            sequence: self.sequence,
+            hardware_clock,
+            vsync: !std::mem::take(&mut self.asynchronous),
+            variable_refresh: false,
+        };
         let elapsed_us = |start| {
             flip.duration
                 .checked_sub(start)
@@ -875,8 +928,9 @@ impl FlipTiming {
         let gap = gap.filter(|_| scanout_trace);
         let clock = if monotonic { "monotonic" } else { "unverified" };
         // Other surfaces can update on time while the window under study misses a refresh.
+        // Direct and auxiliary-only submissions have no renderer sample.
+        // Their KMS timestamps still belong to this exact CRTC and sequence.
         let detailed_scanout = scanout_trace
-            && frame.is_some()
             && (log::log_enabled!(target: "tessera::app_frame", log::Level::Trace)
                 || log::log_enabled!(target: "tessera::flip_detail", log::Level::Trace));
         let gpu_trace =
@@ -890,11 +944,11 @@ impl FlipTiming {
                 sample.crtc, sample.sequence, flip.duration.as_micros());
         }
         if gap.is_none() && !gpu_trace && !detailed_scanout {
-            return;
+            return stamp;
         }
         let commit_mono_us = commit_started.map(|stamp| stamp.as_micros());
         let render_ready =
-            crate::sync::sync_file_signal_time(render_fence.as_ref().map(AsFd::as_fd));
+            tessera_telemetry::fence::sync_file_signal_time(render_fence.as_ref().map(AsFd::as_fd));
         let render_ready_mono_us = render_ready.micros();
         if detailed_scanout {
             log::trace!(target: "tessera::scanout",
@@ -916,6 +970,7 @@ impl FlipTiming {
                 flip.duration.as_micros(),
             );
         }
+        stamp
     }
 }
 
@@ -1483,6 +1538,11 @@ pub struct DrmBackend {
 }
 
 impl DrmBackend {
+    /// Initialize the relative motion accumulator in backend coordinates at startup.
+    pub fn seed_pointer_position(&mut self, position: (f32, f32)) {
+        self.pointer = position;
+    }
+
     /// Set the unified hardware presentation bypass policy (ADR-0291).
     ///
     /// Enabling bypass tiers allocates nothing by itself: every plane commit

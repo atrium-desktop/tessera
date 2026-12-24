@@ -173,8 +173,8 @@ impl CompositorRuntime<'_> {
         // Only the ordinary desktop pass has this stacking. Preview layers
         // and transitions can sample pixels outside a surface's placement.
         use tessera_composite::presentation::DesktopOcclusion;
+        let mut top_surface = None;
         let stack = if client_sets.shm.len() + client_sets.dmabuf.len() >= 2
-            && offloaded_surface_ids.is_empty()
             && !server.session_locked()
             && !server.show_desktop_in_effect()
             && !server.transitions_pending()
@@ -183,7 +183,12 @@ impl CompositorRuntime<'_> {
         {
             let order =
                 server.client_surface_frame_order_with(&client_sets.visible, &client_sets.occluded);
-            DesktopOcclusion::from_stack(&order, &client_sets.shm, &client_sets.dmabuf)
+            top_surface = order.last().copied();
+            if offloaded_surface_ids.is_empty() {
+                DesktopOcclusion::from_stack(&order, &client_sets.shm, &client_sets.dmabuf)
+            } else {
+                DesktopOcclusion::default()
+            }
         } else {
             DesktopOcclusion::default()
         };
@@ -203,7 +208,9 @@ impl CompositorRuntime<'_> {
             offloaded_surface_ids,
             &stack,
         );
-        (damage, sampled, client_sets.into())
+        let mut planes = super::scanout::PlaneSurfaces::from(client_sets);
+        planes.top_surface = top_surface;
+        (damage, sampled, planes)
     }
 
     /// Assess this frame's output damage from every change signal the

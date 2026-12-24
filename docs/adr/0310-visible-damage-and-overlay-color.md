@@ -112,5 +112,5 @@ skipped hidden update is visible on exposure without a new commit. The optional
 compares warmed, cached offscreen draws across the canonical scenarios (including
 `covered_video_4k`). It excludes video decode, repeated
 uploads, readback and KMS. For live validation, use the
-[frame counters](../dev/observability.md) and
+[frame counters](../dev/internals/observability.md) and
 [KMS procedure](../how-to/kms-overlay-validation.md).

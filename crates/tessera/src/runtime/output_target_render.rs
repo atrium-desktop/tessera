@@ -41,12 +41,12 @@ impl CompositorRuntime<'_> {
         &mut self,
         presented_outputs: Option<&[&str]>,
         completion: CompletionFence,
-    ) {
+    ) -> Result<(), optics_gfx::Error> {
         if self.host.presents_through_host_swapchain() {
             if self.server.retired_buffers_pending() {
-                self.release_nested_retired_buffers();
+                self.release_nested_retired_buffers()?;
             }
-            return;
+            return Ok(());
         }
 
         let fences = completion.into_read_completions();
@@ -59,23 +59,23 @@ impl CompositorRuntime<'_> {
         }
         self.retained_output_completions
             .record(presented_outputs, &fences);
+        Ok(())
     }
 
     pub(super) fn release_retired_buffers_after_direct_scanout(
         &mut self,
         presented_outputs: &[&str],
         completion: CompletionFence,
-    ) {
-        self.release_retired_buffers_after_composited_frame(Some(presented_outputs), completion);
+    ) -> Result<(), optics_gfx::Error> {
+        self.release_retired_buffers_after_composited_frame(Some(presented_outputs), completion)
     }
 
-    pub(super) fn release_idle_retired_buffers(&mut self) {
+    pub(super) fn release_idle_retired_buffers(&mut self) -> Result<(), optics_gfx::Error> {
         if !self.server.retired_buffers_pending() {
-            return;
+            return Ok(());
         }
         if self.host.presents_through_host_swapchain() {
-            self.release_nested_retired_buffers();
-            return;
+            return self.release_nested_retired_buffers();
         }
         let (has_unscoped, pending_outputs) = self.server.retired_buffer_pending_outputs();
         let fences = self
@@ -83,27 +83,34 @@ impl CompositorRuntime<'_> {
             .completion_for_idle(has_unscoped, &pending_outputs);
         self.server
             .release_retired_buffers_on_outputs(None, &fences);
+        Ok(())
     }
 
-    fn release_nested_retired_buffers(&mut self) {
+    fn release_nested_retired_buffers(&mut self) -> Result<(), optics_gfx::Error> {
         if self.nested_completion.is_none() {
-            let wait_start = std::time::Instant::now();
-            self.active_frame_profile
-                .flags
-                .insert(tessera_composite::presentation::FrameFlags::HAD_WAIT_IDLE);
-            self.device.wait_idle();
-            self.active_frame_profile.stages.sync_wait_us = self
-                .active_frame_profile
-                .stages
-                .sync_wait_us
-                .saturating_add(tessera_composite::presentation::duration_to_us(
-                    wait_start.elapsed(),
-                ));
-            self.nested_completion = Some(Vec::new());
+            self.wait_for_nested_submission()?;
         }
         if let Some(fences) = &self.nested_completion {
             self.server.release_retired_buffers_on_outputs(None, fences);
         }
+        Ok(())
+    }
+
+    pub(super) fn wait_for_nested_submission(&mut self) -> Result<(), optics_gfx::Error> {
+        let wait_start = std::time::Instant::now();
+        self.active_frame_profile
+            .flags
+            .insert(tessera_composite::presentation::FrameFlags::HAD_WAIT_IDLE);
+        self.device.wait_idle()?;
+        self.active_frame_profile.stages.sync_wait_us = self
+            .active_frame_profile
+            .stages
+            .sync_wait_us
+            .saturating_add(tessera_composite::presentation::duration_to_us(
+                wait_start.elapsed(),
+            ));
+        self.nested_completion = Some(Vec::new());
+        Ok(())
     }
 
     /// Whether the normal frame can use the per-output target path.
@@ -233,7 +240,7 @@ impl CompositorRuntime<'_> {
         mirror_cursor_dirty: bool,
         reel: Option<&tessera_shell::component::ReelPresentation>,
     ) -> Result<PresentationOutcome, Box<dyn std::error::Error>> {
-        let active_overlays = self.active_overlay_dmabufs();
+        let mut active_overlays = self.active_overlay_dmabufs();
         if active_overlays.len() != self.bypass.plane_state.aux_count() {
             let missing_outputs: Vec<String> = self
                 .bypass
@@ -440,7 +447,7 @@ impl CompositorRuntime<'_> {
             // and release any retired client buffers immediately using the
             // retained completion fence so swapchains never deadlock (ADR-0250,
             // `[INV-ARCH-159]`).
-            self.release_idle_retired_buffers();
+            self.release_idle_retired_buffers()?;
             let callbacks_sent = self.presentation.frame_callbacks_allowed()
                 && self
                     .server
@@ -471,26 +478,21 @@ impl CompositorRuntime<'_> {
                 self.damage.force_full_redraw = true;
                 self.invalidate_all_surface_damage();
             }
-            self.release_idle_retired_buffers();
+            self.release_idle_retired_buffers()?;
             self.server
                 .send_frame_callbacks(self.server.monotonic_ms(), PresentedSurfaces::Nothing);
         } else {
             let mut effective_sampled: Vec<usize> = sampled_surface_ids.to_vec();
-            for (active, _) in active_overlays.values() {
-                if presented_sources
-                    .iter()
-                    .any(|(output, _)| *output == active.output)
-                    && !effective_sampled.contains(&active.surface_id)
-                {
-                    effective_sampled.push(active.surface_id);
-                }
-            }
-            let target_refs = presented_sources
-                .iter()
-                .map(|(output, _)| output.as_str())
-                .collect::<Vec<_>>();
+            let mut target_refs = Vec::with_capacity(presented_sources.len());
             for (output, _) in &presented_sources {
-                self.bypass.plane_state.commit_composited(output);
+                target_refs.push(output.as_str());
+                let aux = active_overlays.remove(output).map(|(active, _)| active);
+                if let Some(layer) = &aux
+                    && !effective_sampled.contains(&layer.surface_id)
+                {
+                    effective_sampled.push(layer.surface_id);
+                }
+                self.bypass.plane_state.commit_composited(output, aux);
             }
             self.server.acknowledge_presented_surface_damage_on_outputs(
                 effective_sampled.iter(),
@@ -500,8 +502,8 @@ impl CompositorRuntime<'_> {
             self.release_retired_buffers_after_composited_frame(
                 Some(&target_refs),
                 merge_completions(committed_fences),
-            );
-            self.server.send_frame_callbacks_with_output_samples(
+            )?;
+            self.notify_submission(
                 self.server.monotonic_ms(),
                 PresentedSurfaces::Sampled {
                     ids: &effective_sampled,

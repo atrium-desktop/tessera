@@ -150,7 +150,9 @@ impl Graphics {
     }
 
     pub fn destroy_surface(&self, surface: RenderSurface) {
-        self.device.wait_idle();
+        if let Err(error) = self.device.wait_idle() {
+            log::error!("GPU wait failed during surface teardown: {error}");
+        }
         let vk_surface = surface.vk_surface;
         drop(surface);
         self.ash.destroy_surface(vk_surface);
@@ -263,13 +265,7 @@ impl RenderSurface {
         // The device is a separate canvas pass, outside Optics' damage tree.
         let gesture =
             host.illustration.is_some() && !host.overlay_open && self.preview.route_scroll(input);
-        let gesture = gesture
-            || self
-                .panels
-                .studio
-                .as_mut()
-                .is_some_and(|s| s.route(host, input))
-            || self.panels.route_zones(host, input);
+        let gesture = gesture || self.panels.route_zones(host, input);
         // Draft edits and navigation can change the preview during layout.
         // Finish this frame with the original canvas and schedule the new
         // palette even when the pointer stops moving or motion is reduced.

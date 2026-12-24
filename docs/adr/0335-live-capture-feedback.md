@@ -66,6 +66,6 @@ The budget is a scheduling policy. Local enqueue, RTP timestamps and
 RTCP reception cannot establish actual display latency. Keep packet
 dependencies intact during pressure. No second encoded FIFO or inferred
 receiver presentation credits are needed. The hardware harness in the
-[runbook](../dev/runbooks/miracast.md) alternates GBM and mapped input
+[runbook](../dev/guides/runbooks/miracast.md) alternates GBM and mapped input
 and decodes each transition. Virtual-time policy tests cover missing,
 duplicate and wrapped reports, independent sessions and recovery.

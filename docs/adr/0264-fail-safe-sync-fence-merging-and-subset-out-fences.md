@@ -144,7 +144,7 @@ intact.
 ### Invariants & Behavioral Boundaries
 
 Amends existing invariants rather than minting redundant tags
-([Invariants](../dev/invariants.md) §4):
+([Invariants](../dev/standards/invariants.md) §4):
 
 - **`[INV-ARCH-159]` (Amended):** A failed `SYNC_IOC_MERGE` or incomplete KMS
   `OUT_FENCE_PTR` set must never degrade into an immediate unsynchronized

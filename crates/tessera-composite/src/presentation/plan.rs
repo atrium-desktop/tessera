@@ -24,6 +24,39 @@ use super::overlay::{AuxPlaneChange, AuxPlanePlacement, OverlayPlan, OverlayProo
 use super::scanout::{DirectScanoutProofKey, PrimaryPlanePlan};
 use super::underlay::UnderlayPlan;
 
+/// Global policy is evaluated once. All paths report the same first blocker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SceneBlocker {
+    /// Transient per-candidate wait. Never cache as a KMS configuration failure.
+    AcquirePending,
+    SessionLocked,
+    CapturePending,
+    ApertureFreeze,
+    SurfaceTransition,
+    Vista,
+    Reel,
+    MirrorPresent,
+    WorkspaceGlow,
+    Ink,
+}
+
+impl SceneBlocker {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AcquirePending => "acquire-pending",
+            Self::SessionLocked => "session-locked",
+            Self::CapturePending => "capture-pending",
+            Self::ApertureFreeze => "aperture-freeze",
+            Self::SurfaceTransition => "surface-transition",
+            Self::Vista => "vista",
+            Self::Reel => "window-switcher",
+            Self::MirrorPresent => "mirror-present",
+            Self::WorkspaceGlow => "workspace-glow",
+            Self::Ink => "ink",
+        }
+    }
+}
+
 /// Shared scene-level blockers observed once per frame and consumed by every
 /// plane tier (`DirectScanout`, `Overlay`, `Underlay`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,18 +73,32 @@ pub struct OutputSceneBlockers {
 }
 
 impl OutputSceneBlockers {
-    /// Whether any global scene state disqualifies hardware plane bypasses.
-    #[inline]
+    pub const fn first(self) -> Option<SceneBlocker> {
+        if self.session_locked {
+            Some(SceneBlocker::SessionLocked)
+        } else if self.mirror_present {
+            Some(SceneBlocker::MirrorPresent)
+        } else if self.capture_pending {
+            Some(SceneBlocker::CapturePending)
+        } else if self.aperture_freeze {
+            Some(SceneBlocker::ApertureFreeze)
+        } else if self.transition_pending {
+            Some(SceneBlocker::SurfaceTransition)
+        } else if self.vista_active {
+            Some(SceneBlocker::Vista)
+        } else if self.reel_active {
+            Some(SceneBlocker::Reel)
+        } else if self.workspace_glow_active {
+            Some(SceneBlocker::WorkspaceGlow)
+        } else if self.ink_active {
+            Some(SceneBlocker::Ink)
+        } else {
+            None
+        }
+    }
+
     pub const fn any_blocking(self) -> bool {
-        self.session_locked
-            || self.capture_pending
-            || self.aperture_freeze
-            || self.transition_pending
-            || self.vista_active
-            || self.reel_active
-            || self.mirror_present
-            || self.workspace_glow_active
-            || self.ink_active
+        self.first().is_some()
     }
 }
 
@@ -293,19 +340,26 @@ impl PerOutputPlaneState {
         }
     }
 
-    /// Commit a composited Primary plane (with no auxiliary bypass) on `output`.
-    pub fn commit_composited(&mut self, output: &str) -> OutputPlaneTransition {
-        let prev = self.outputs.insert(
-            output.to_owned(),
-            CommittedOutputPlane::Composited { aux: None },
-        );
-        match prev {
-            Some(CommittedOutputPlane::Direct { .. }) => OutputPlaneTransition::LeftDirect,
-            Some(CommittedOutputPlane::Composited { aux: Some(_) }) => {
-                OutputPlaneTransition::Aux(AuxPlaneChange::Deactivated)
-            }
-            _ => OutputPlaneTransition::None,
-        }
+    /// Publish the complete successful Primary commit. A rendered Primary
+    /// can carry an auxiliary plane in the same atomic transaction.
+    pub fn commit_composited(
+        &mut self,
+        output: &str,
+        aux: Option<AuxPlanePlacement>,
+    ) -> OutputPlaneTransition {
+        debug_assert!(aux.as_ref().is_none_or(|layer| layer.output == output));
+        let previous = self.state_for(output);
+        let change = AuxPlaneChange::between(previous.aux(), aux.as_ref());
+        let transition = if previous.is_direct() {
+            OutputPlaneTransition::LeftDirect
+        } else if change == AuxPlaneChange::None {
+            OutputPlaneTransition::None
+        } else {
+            OutputPlaneTransition::Aux(change)
+        };
+        self.outputs
+            .insert(output.to_owned(), CommittedOutputPlane::Composited { aux });
+        transition
     }
 
     /// Forget `output`'s committed plane ownership (e.g., returning a direct
@@ -333,59 +387,12 @@ impl PerOutputPlaneState {
         ) {
             return AuxPlaneChange::None;
         }
-        let current_aux = match self.outputs.remove(output) {
-            Some(CommittedOutputPlane::Composited { aux }) => aux,
-            _ => None,
-        };
-        match (current_aux, wanted) {
-            (None, None) => {
-                self.outputs.insert(
-                    output.to_owned(),
-                    CommittedOutputPlane::Composited { aux: None },
-                );
-                AuxPlaneChange::None
-            }
-            (None, Some(wanted)) => {
-                self.outputs.insert(
-                    output.to_owned(),
-                    CommittedOutputPlane::Composited { aux: Some(wanted) },
-                );
-                AuxPlaneChange::Activated
-            }
-            (Some(_), None) => {
-                self.outputs.insert(
-                    output.to_owned(),
-                    CommittedOutputPlane::Composited { aux: None },
-                );
-                AuxPlaneChange::Deactivated
-            }
-            (Some(mut active), Some(wanted)) => {
-                let same = active.window == wanted.window
-                    && active.output == wanted.output
-                    && active.target == wanted.target
-                    && active.zpos == wanted.zpos
-                    && active.role == wanted.role
-                    && active.primary_zpos == wanted.primary_zpos
-                    && (!active.is_below_primary() || active.surface_id == wanted.surface_id);
-                let change = if same {
-                    AuxPlaneChange::Updated
-                } else {
-                    AuxPlaneChange::Replaced
-                };
-                active.surface_id = wanted.surface_id;
-                active.window = wanted.window;
-                active.output = wanted.output;
-                active.target = wanted.target;
-                active.zpos = wanted.zpos;
-                active.role = wanted.role;
-                active.primary_zpos = wanted.primary_zpos;
-                self.outputs.insert(
-                    output.to_owned(),
-                    CommittedOutputPlane::Composited { aux: Some(active) },
-                );
-                change
-            }
-        }
+        let change = AuxPlaneChange::between(self.active_for(output), wanted.as_ref());
+        self.outputs.insert(
+            output.to_owned(),
+            CommittedOutputPlane::Composited { aux: wanted },
+        );
+        change
     }
 
     /// Reconcile a full per-output map of wanted auxiliary bypass placements
@@ -768,18 +775,23 @@ mod tests {
             AuxPlaneChange::Activated
         );
         assert_eq!(
-            state.reconcile_output("DP-2", Some(dp2)),
+            state.reconcile_output("DP-2", Some(dp2.clone())),
             AuxPlaneChange::Activated
         );
         assert_eq!(state.aux_count(), 2);
         assert_eq!(state.active_for("DP-1").unwrap().window, WindowId(1));
         assert_eq!(state.active_for("DP-2").unwrap().window, WindowId(2));
 
+        // Completing a render must preserve both accepted auxiliary roles.
+        // Otherwise every new video buffer reactivates the plane and forces a
+        // full Primary repaint instead of taking the auxiliary-only path.
+        for placement in [&dp1, &dp2] {
+            let change = state.commit_composited(&placement.output, Some(placement.clone()));
+            assert!(!change.requires_primary_repaint());
+            assert_eq!(state.active_for(&placement.output), Some(placement));
+        }
         // In-place buffer update on DP-1 does not disturb DP-2.
-        let dp1_next = AuxPlanePlacement {
-            surface_id: 11,
-            ..dp1
-        };
+        let dp1_next = dp1;
         assert_eq!(
             state.reconcile_output("DP-1", Some(dp1_next)),
             AuxPlaneChange::Updated
@@ -1036,7 +1048,7 @@ mod tests {
                             let name = CONNECTORS[output];
                             let was_direct = state.is_direct(name);
                             let had_aux = state.active_for(name).is_some();
-                            let transition = state.commit_composited(name);
+                            let transition = state.commit_composited(name, None);
                             if was_direct {
                                 assert_eq!(transition, OutputPlaneTransition::LeftDirect);
                                 assert!(transition.requires_primary_repaint());

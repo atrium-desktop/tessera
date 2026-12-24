@@ -742,6 +742,8 @@ pub struct SurfaceRec {
     /// or a teardown frees the object, so no entry outlives its resource.
     pub(crate) presentation_feedback: Vec<*mut ffi::wl_resource>,
     pub(crate) pending_presentation_feedback: Vec<*mut ffi::wl_resource>,
+    /// Accepted submissions are independent of subsequent surface commits.
+    submitted_feedback: Vec<(tessera_primitives::completion::FlipReceipt, FeedbackBatch)>,
     // xdg-shell role state.
     xdg_surface: *mut ffi::wl_resource,
     xdg_toplevel: *mut ffi::wl_resource,
@@ -1034,6 +1036,7 @@ impl SurfaceRec {
             pending_frame_callbacks: Vec::new(),
             presentation_feedback: Vec::new(),
             pending_presentation_feedback: Vec::new(),
+            submitted_feedback: Vec::new(),
             xdg_surface: std::ptr::null_mut(),
             xdg_toplevel: std::ptr::null_mut(),
             xdg_decoration: std::ptr::null_mut(),
@@ -1455,6 +1458,13 @@ pub(crate) struct OutputGlobal {
     active: bool,
 }
 
+struct FeedbackBatch {
+    resources: Vec<*mut ffi::wl_resource>,
+    connector: Option<String>,
+    refresh_ns: u32,
+    frame: u64,
+}
+
 #[derive(Clone, Copy)]
 struct TopBorderClick {
     window_id: tessera_desktop::window::WindowId,
@@ -1791,6 +1801,11 @@ pub(crate) struct ClosingFrame {
     /// (`wp_color_management_v1` tag), so the ghost renders like the live
     /// surface did.
     pub color: Option<tessera_primitives::color::ContentColor>,
+    /// Preserve video matrix and quantization through the close animation.
+    pub yuv_color: Option<(
+        tessera_primitives::color::YuvCoefficients,
+        tessera_primitives::color::ColorRange,
+    )>,
     /// The in-flight close transition (fade + slight shrink).
     pub transition: tessera_desktop::transition::WindowTransition,
 }
@@ -2295,6 +2310,7 @@ pub(crate) struct State {
     /// completed for one presented frame shares its sequence number, letting a
     /// client correlate the timestamp with a specific flip.
     pub(crate) presentation_seq: u64,
+    feedback_in_flight: bool,
     /// Last remembered floating window position and size per application ID.
     /// Bounded to [`MAX_APP_GEOMETRY_ENTRIES`] (mirroring the persisted
     /// store's own ceiling) because `app_id` is client-supplied.

@@ -2756,6 +2756,16 @@ pub struct PlaneRejectionStats {
     pub underlay: std::collections::BTreeMap<String, u64>,
 }
 
+/// Inventory after DRM discovery. Counts describe prerequisites, not TEST_ONLY success.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlaneInventory {
+    pub auxiliary: u32,
+    pub below_primary: u32,
+    pub underlay_capable: u32,
+    pub nv12: u32,
+    pub p010: u32,
+}
+
 /// Point-in-time rolling compositor frame-timing telemetry snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameStatsSnapshot {
@@ -2788,6 +2798,9 @@ pub struct FrameStatsSnapshot {
     /// Cumulative plane bypass rejection breakdown. Absent on older compositors.
     #[serde(default)]
     pub plane_rejections: PlaneRejectionStats,
+    /// Current inventory per physical source, separate from cumulative rejections.
+    #[serde(default)]
+    pub plane_inventory: std::collections::BTreeMap<String, PlaneInventory>,
     /// Rolling sums across acquired GPU targets. Absent on older compositors.
     #[serde(default)]
     pub damage_px_window: u64,

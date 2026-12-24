@@ -3,7 +3,7 @@
 This document defines how Tessera is verified by hand: running the built
 system in a real environment, checking its behavior against stated criteria,
 and recording what was observed. It governs every document under
-`docs/dev/verification/`.
+`docs/dev/guides/verification/`.
 
 Verification complements automated testing; it never replaces it. A check a
 machine can decide belongs in a test under [Testing Standards](testing.md).
@@ -26,12 +26,12 @@ counts as a pass. It is not a design record, a bug diary, or a task list.
 | Document class | Question it answers | Location | Standard |
 | :--- | :--- | :--- | :--- |
 | **Automated test** | Does the code hold this property? (machine-decided) | crate `src/`, `tests/` | [Testing](testing.md) |
-| **Verification procedure** | Does the running system behave correctly here? | `docs/dev/verification/` | This document |
-| **Acceptance gate** | Is this area ready to release on real hardware? | `docs/dev/verification/` | This document |
-| **Support matrix** | What has been verified, where, and when? | `docs/dev/verification/support-matrix.md` | This document |
-| **Runbook** | How is this subsystem operated and diagnosed? | `docs/dev/runbooks/` | [Runbooks](runbooks.md) |
-| **Triage case** | Which layer owns this user-visible symptom? | `docs/dev/triage/` | [Triage index](../triage/index.md) |
-| **How-to guide** | How does a user or packager accomplish a goal? | `docs/how-to/` | [Taxonomy](taxonomy.md) |
+| **Verification procedure** | Does the running system behave correctly here? | `docs/dev/guides/verification/` | This document |
+| **Acceptance gate** | Is this area ready to release on real hardware? | `docs/dev/guides/verification/` | This document |
+| **Support matrix** | What has been verified, where, and when? | `docs/dev/guides/verification/support-matrix.md` | This document |
+| **Runbook** | How is this subsystem operated and diagnosed? | `docs/dev/guides/runbooks/` | [Runbooks](runbooks.md) |
+| **Triage case** | Which layer owns this user-visible symptom? | `docs/dev/internals/investigations/` | [Triage index](../internals/investigations/index.md) |
+| **How-to guide** | How does a user or packager accomplish a goal? | `docs/how-to/` | [Taxonomy](documentation.md) |
 
 A procedure that users or packagers also need, and that crosses no internal
 boundary, is a how-to guide; the verification index links to it
@@ -69,7 +69,7 @@ Low cost / high speed                                         High cost / broad 
 
 ## 3. Document Classes & Structure
 
-`docs/dev/verification/` holds exactly these classes. Each file belongs to one.
+`docs/dev/guides/verification/` holds exactly these classes. Each file belongs to one.
 
 | Class | File name | Purpose |
 | :--- | :--- | :--- |
@@ -101,7 +101,7 @@ A procedure contains, in order:
 5. **Expected results** — the observable outcome of each step: a log line, CLI
    output, a captured image, or a visible behavior.
 6. **Fault split** (when useful) — symptom to owning layer, linking a
-   [triage case](../triage/index.md) or subsystem [runbook](runbooks.md) for
+   [triage case](../internals/investigations/index.md) or subsystem [runbook](runbooks.md) for
    depth.
 
 ### Acceptance Gate Structure
@@ -146,11 +146,11 @@ An acceptance gate contains, in order:
    environment variable such as `TESSERA_PREVIEW=control-center` may choose
    what is open or seeded at startup. It never alters authentication,
    authorization, or capture behavior. See
-   [Development Environment Variables](../environment-variables.md).
+   [Development Environment Variables](../internals/environment-variables.md).
 5. **Previews are Cargo examples.** Parameterized inspection of a standalone
    surface is a `<name>-preview` example of the app's package; no production
    target carries preview code, and there is no preview feature. The contract
-   is in [Previews](../verification/previews.md#3-architecture--authoring-contract-how-to-write-one).
+   is in [Previews](../guides/verification/previews.md#3-architecture--authoring-contract-how-to-write-one).
    Security-sensitive surfaces take this rule absolutely: simulated
    authentication exists only in a preview.
 6. **Never real credentials.** Procedures use fake values for passwords and
@@ -169,7 +169,7 @@ An acceptance gate contains, in order:
 
 ## 5. Evidence & the Support Matrix
 
-[`support-matrix.md`](../verification/support-matrix.md) is the single place
+[`support-matrix.md`](../guides/verification/support-matrix.md) is the single place
 that answers "what is verified right now". It records results; procedures
 define how to get them.
 
@@ -211,7 +211,7 @@ define how to get them.
 3. **Crystallize findings.** A check that reveals a hardware quirk or a
    diagnostic recipe moves that knowledge to the subsystem's
    [runbook](runbooks.md); a symptom-attribution lesson moves to a
-   [triage case](../triage/index.md). The procedure keeps only the check.
+   [triage case](../internals/investigations/index.md). The procedure keeps only the check.
 4. **Names describe purpose.** New files follow the class names in
    [Section 3](#3-document-classes--structure). Do not use a `-testing`
    suffix: these documents are not automated tests.

@@ -48,7 +48,7 @@ The single `scripts/install.sh` is removed and its two audiences are split:
   package-integration hooks. The documented manifest includes `aegis-portal`,
   `fuji`, and the portal configuration the script omitted.
 - **Development XDG integration** uses a throwaway staging prefix created with
-  `mktemp`, documented in [Setup](../dev/setup.md). A test that needs Dock,
+  `mktemp`, documented in [Setup](../dev/guides/setup.md). A test that needs Dock,
   launcher, icon, and `TryExec` discovery builds the debug binary, copies it
   and its `contrib/` metadata into the temporary prefix, prepends that prefix
   to `PATH` and `XDG_DATA_DIRS` for the current shell, runs the compositor with

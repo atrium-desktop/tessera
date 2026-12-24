@@ -1823,6 +1823,23 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
         }
     }
 
+    for (output, planes) in &stats.plane_inventory {
+        use std::fmt::Write as _;
+        let underlay = if planes.auxiliary == 0 {
+            "no-aux-plane"
+        } else if planes.below_primary == 0 {
+            "no-lower-zpos"
+        } else if planes.underlay_capable == 0 {
+            "no-primary-alpha"
+        } else {
+            "candidate-dependent"
+        };
+        let _ = write!(
+            out,
+            "\n{output} auxiliary planes: {} | NV12 {} | P010 {} | underlay {} ({underlay})",
+            planes.auxiliary, planes.nv12, planes.p010, planes.underlay_capable
+        );
+    }
     let rej = &stats.plane_rejections;
     if rej.direct_current_block.is_some()
         || !rej.direct.is_empty()
@@ -2494,6 +2511,17 @@ mod tests {
             retry_frames: 0,
             max_retry_streak: 0,
             last_path: "direct_scanout".into(),
+            plane_inventory: [(
+                "eDP-1".into(),
+                tessera_protocol::PlaneInventory {
+                    auxiliary: 4,
+                    nv12: 2,
+                    p010: 2,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
             plane_rejections: tessera_protocol::PlaneRejectionStats {
                 direct_current_block: Some("color-mismatch".into()),
                 direct: [("color-mismatch".into(), 9), ("kms-rejected".into(), 2)]
@@ -2578,6 +2606,7 @@ mod tests {
         assert!(rendered.contains("frames: 100 (window: 100) | last_path: direct_scanout"));
         assert!(rendered.contains("missed: 5, 5.00%"));
         assert!(rendered.contains("direct 80% (80)"));
+        assert!(rendered.contains("underlay 0 (no-lower-zpos)"));
         assert!(rendered.contains(
             "plane rejections (total): direct-block=color-mismatch | direct [color-mismatch=9, kms-rejected=2] | overlay [plane-format=4] | underlay [none]"
         ));

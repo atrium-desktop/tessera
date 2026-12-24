@@ -65,76 +65,66 @@ back: which frames reached the display, when, at what refresh, and in what order
 
 ## Decision Outcome
 
-Chosen option: "Advertise `wp_presentation` and complete feedback from the
-presented frame", because it is the compositor half of the pacing contract
-Optics now depends on, and the association ADR-0077 asked for already exists at
-one point: the frame-callback completion that runs after the output presents.
+Amended 2026-12-24. The Wayland presentation-time protocol associates
+feedback with a surface commit and calls for its realized presentation
+time once known. A successful nonblocking atomic ioctl establishes that
+KMS accepted a frame. The corresponding page-flip event establishes
+when scanout began. Keep these lifecycle points separate.
 
-### 1. Queue on the surface, complete with the frame
+### 1. Select the commit at submission
 
-`wp_presentation.feedback(surface)` creates a `wp_presentation_feedback` whose
-user data is the target `SurfaceRec`; the object is queued on that surface. Like
-a `wl_surface.frame` callback, it is *not* completed at request time. When the
-presented frame is finalized, every feedback queued on a surface the frame
-actually sampled is completed with one shared event:
+A client requests feedback for its next surface commit. After a successful
+submission, the runtime passes the sampled surfaces, outputs and an output
+receipt resolver to the server. Composition, direct scanout and auxiliary
+planes use the same path. A surface's selected output, refresh period and
+one-shot requests stay attached to that submission. Subsequent commits,
+moves and visibility changes cannot redirect them. Frame callbacks retain
+their existing pacing policy. Cursor-only and no-damage cycles still have
+no sampled content.
 
-- `tv_sec_hi`/`tv_sec_lo`/`tv_nsec`: the presentation instant on
-  `CLOCK_MONOTONIC`, the clock the global's `clock` event announces
-  (`monotonic_ns`).
-- `refresh`: the output period in nanoseconds, derived from the fastest physical
-  output's `refresh_mhz` (`1e12 / mhz`), or `0` for unknown.
-- `seq_lo`/`seq_hi`: a monotonic presented-frame counter (`State::presentation_seq`),
-  incremented once per frame that completes at least one feedback.
-- `flags`: `0`. The compositor claims no versus-clock, hardware-clock, or
-  zero-copy guarantee it cannot substantiate from a page flip today.
+### 2. Complete physical feedback on the matching CRTC event
 
-A frame streamed offscreen (ADR-0186) presents the surfaces it samples too, so
-the same completion runs for a virtual output's frame.
+Reuse the existing `FlipReceipt` shared by the platform and consumers
+of display completion. The CRTC owner publishes a single stamp per
+accepted submission. A foreign staging job forwards that stamp only
+once its own scanout completes. The server resolves the waiting requests
+after backend dispatch. It sends `sync_output` for every matching live
+binding of the requesting client before `presented`.
 
-### 2. Discard, never dangle
+- Use the kernel timestamp when the card supplies monotonic event times.
+  Otherwise sample CLOCK_MONOTONIC at event dispatch and omit HW_CLOCK.
+- Extend the kernel's 32-bit vertical retrace sequence within the CRTC
+  epoch. Different outputs can complete independently.
+- Report HW_COMPLETION and only set VSYNC on synchronized flips. Leave
+  ZERO_COPY unset without proof for the individual surface.
+- Freeze the output period at submission. Version 1 clients receive zero
+  refresh during variable refresh. Version 2 can use the nominal rate.
+- Missing or retired physical receipts cannot certify display. Discard
+  the associated requests. Unmap discards unsent content. Destruction
+  drains outstanding requests and disconnect unlinks destroyed resources.
 
-A feedback that cannot be tied to a live surface is completed as `discarded`
-immediately. A queued feedback whose surface unmaps or is destroyed before its
-frame presents is drained and `discarded` (`discard_surface_feedback`). The
-resource carries a destroy hook (`feedback_resource_destroy`) that unlinks it
-from the surface queue, so our own completion, a client teardown, and a client
-disconnect are all safe in any order: the queue is emptied with `mem::take`
-before any resource is destroyed, so the hook never observes a partially
-drained list.
+### 3. Software outputs
 
-### 3. Advertise, do not fabricate
-
-The global is created at version 1 in `server/lifecycle.rs`, alongside the other
-stable extension globals. Advertisement is unconditional; *precision* is not:
-the nested backend reports `refresh_mhz = 0`, so it advertises "refresh unknown"
-rather than a synthesized 60 Hz, and the flags word stays empty.
+Headless, nested and offscreen presentation retain their software
+completion point, per-frame ordering and zero hardware flags. Unknown
+refresh is zero. No physical receipt or artificial delay is introduced.
 
 ### Invariants & Behavioral Boundaries
 
 - `[INV-ARCH-84] Presentation Feedback Is Commit-Correlated`: a
   `wp_presentation_feedback` may be completed as `presented` only from a frame
-  that sampled the surface it was requested on; a surface that unmaps, is
-  destroyed, or never presents is reported `discarded`, never `presented`.
+  that sampled the requested commit. Discard updates that never reach a
+  presentation and unlink requests on teardown.
 - `[INV-ARCH-85] No Fabricated Presentation Timing`: the `refresh` field is the
   real domain presentation period or `0`; the timestamp is `CLOCK_MONOTONIC`;
   no capability flag is set that the compositor cannot substantiate from the
   presentation path.
-- `[INV-ARCH-86] One Presentation-Period Derivation`: the period advertised in
-  `wp_presentation_feedback.refresh` and the period the compositor's own redraw
-  scheduler paces against are the *same* value, produced by the single
-  derivation `tessera_desktop::output::presentation_domain_period_ns`. That one
-  function owns **both** halves — *which* outputs form the domain and the
-  arithmetic over them — because deriving the two halves separately is how they
-  drift. The period is bounded by the **slowest physical** output of the atomic
-  batch, because the batch retires only when the last CRTC flips. Two specific
-  divergences are prohibited because both shipped:
-  - **Arithmetic**: advertising the *fastest* panel's period on a
-    mixed-refresh desktop names a cadence the compositor cannot honour, so a
-    client that paces to it over-commits and drops frames by construction.
-  - **Membership**: virtual outputs are headless stream targets (ADR-0186),
-    never part of the DRM atomic batch, so a slow virtual output (e.g. a 24 Hz
-    capture target) must not bound the physical domain. Counting them in only
-    one of the two sites re-creates the same split in the opposite direction.
+- `[INV-ARCH-86] One Presentation-Period Derivation`: use the selected
+  output's mode for its nominal refresh interval. Independent outputs
+  must not inherit another panel's rate. The shared physical domain
+  fallback uses `presentation_domain_period_ns`, which excludes virtual
+  stream targets and selects the slowest known physical rate. See
+  [ADR-0185](0185-per-output-presentation-domains.md) for grouping.
 - `[INV-ARCH-84]` is enforced structurally: `PresentedSurfaces` makes "no frame
   reached the display" a distinct value from "this frame drew everything", so a
   cursor-plane-only commit or a no-damage cycle completes no
@@ -149,20 +139,20 @@ The first implementation derived `refresh` from the fastest physical output
 (`.max()` over `refresh_mhz`) while the compositor's own scheduler derived its
 cadence from the slowest (`.min()`). On a single-output desktop the two agree;
 on a 165 Hz + 60 Hz desktop the compositor presented at 60 Hz but advertised
-the 6.94 ms period of the 165 Hz panel, so an Optics host (`iris_pacer`, Optics
+the 6.06 ms period of the 165 Hz panel, so an Optics host (`iris_pacer`, Optics
 ADR-0122) paced to 165 Hz, over-committed, and dropped frames — the exact
 misattribution this ADR exists to prevent, inverted.
 
-Both sites now call `presentation_domain_period_ns`, and `[INV-ARCH-86]` makes
-the shared derivation an invariant rather than a convention. That function
+The shared-domain implementation moved both sites to
+`presentation_domain_period_ns`. That function
 filters to physical outputs itself, because a first attempt unified only the
 arithmetic and left the two sites reading different output sets (the scheduler
 over `output_infos`, which includes virtual outputs; the feedback over
 `physical_outputs`).
 
 ### 2. `[INV-ARCH-84]` was violated by four of six call sites
-`send_frame_callbacks` both paces clients (`wl_callback.done`) *and* completes
-`wp_presentation_feedback`, and it was called from six places. Only the two
+Originally, `send_frame_callbacks` paced clients (`wl_callback.done`) and
+completed `wp_presentation_feedback` at six call sites. Only the two
 paths that actually present a frame (composited, direct scanout) know which
 surfaces were sampled; the cursor-only commit and the no-damage cycle rendered
 nothing, yet completed `presented` for every presentation-visible surface — on
@@ -190,11 +180,13 @@ host pace correctly. A non-current mode is still ignored — it names a rate the
 host is not presenting — and `0` still means "not yet known", which the domain
 derivation treats as unknown rather than inventing 60 Hz.
 
-When per-output presentation domains
-([ADR-0185](0185-per-output-presentation-domains.md)) land,
-`presentation_domain_period_ns` becomes per-domain — it already takes any
-iterator of `OutputInfo` — and this ADR still holds: feedback for a surface
-presented by domain *D* reports *D*'s period.
+### 4. Physical completion follows the selected output
+
+With per-output submission, a faster panel can complete before its
+neighbors. A shared session clock loses that distinction. Keep the
+selected connector and its nominal mode together with its flip receipt.
+A submit-time software timestamp can lead scanout by a refresh period
+or more, even when the renderer submits every frame on time.
 
 ## Rejected Alternatives & Negative Knowledge
 
@@ -206,7 +198,7 @@ presented by domain *D* reports *D*'s period.
   that paces on display feedback. Those hosts degrade to a fixed fallback
   cadence on high-refresh panels, and the failure appears as the host's fault
   (micro-stutter, a soft frame rate), which is precisely the misattribution
-  `docs/dev/triage/fullscreen-frame-pacing.md` exists to correct.
+  `docs/dev/internals/investigations/fullscreen-frame-pacing.md` exists to correct.
 
 ### Advertise but complete with an estimated callback clock
 
@@ -215,9 +207,8 @@ presented by domain *D* reports *D*'s period.
 - **Why rejected**: [ADR-0077](0077-presentation-domain-redraw-state-machine.md)
   already prohibited it. An estimated deadline is a scheduling guess, and a
   client that subtracts its own `CLOCK_MONOTONIC` reading from a guess computes
-  a latency that is not a latency. The completion point chosen here is the
-  post-present frame finalization, so the timestamp is the instant the frame was
-  handed to the display rather than a prediction of it.
+  a latency that is not a latency. For DRM the event timestamp belongs to the
+  CRTC that actually presented the submitted content.
 
 ## Consequences
 
@@ -227,16 +218,13 @@ presented by domain *D* reports *D*'s period.
   Tessera, and can pace to a 120/144 Hz panel instead of its fallback.
 - `discarded` is delivered promptly on unmap and teardown, so a client's
   feedback bookkeeping cannot leak or stall across a window close.
-- The compositor stays honest on nested/headless backends: refresh `0`, flags
-  `0`, and no protocol error.
+- Software outputs report zero hardware flags and the known refresh period.
 
 ### Negative / Trade-offs
 
-- **Page-flip sequence is compositor-local.** `seq` is a monotonic counter, not
-  the DRM/KMS flip sequence; it orders presentations but does not name a kernel
-  flip. Plumbing the real `PageFlipEvent` sequence and timestamp up from
-  `tessera-platform` would make `seq` and `tv_sec`/`tv_nsec` exact and could
-  additionally set the `VSYNC`/`HW_CLOCK` flags, and remains follow-up work.
+- Physical feedback arrives later than the frame callback. A sampled
+  request stays live until its output completes or retires. The kernel
+  event approximates display timing and excludes unknown panel latency.
 - **Occluded surfaces wait.** A surface that is mapped but not sampled by any
   presented frame keeps its feedback queued until it is next presented or
   destroyed; the client is not told about a frame it did not see. This matches

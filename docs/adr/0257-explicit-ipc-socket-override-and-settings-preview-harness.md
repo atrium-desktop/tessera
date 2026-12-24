@@ -13,7 +13,7 @@ negative_knowledge: true
 - Status: Accepted
 - Date: 2026-11-25
 - Deciders: Tessera Maintainers
-- Consulted: `crates/tessera-env`, `crates/tessera-ipc`, `crates/tessera`, `crates/tessera-control`, `crates/tessera-settings`, `crates/tessera-mcp`, `scripts/run-nested-session.sh`, `docs/dev/verification/`
+- Consulted: `crates/tessera-env`, `crates/tessera-ipc`, `crates/tessera`, `crates/tessera-control`, `crates/tessera-settings`, `crates/tessera-mcp`, `scripts/run-nested-session.sh`, `docs/dev/guides/verification/`
 - Extends: [ADR-0238](0238-settings-is-a-standalone-application-behind-its-own-scope.md) (standalone Settings application), [ADR-0147](0147-process-bootstrap-seam-and-runtime-environment-facts.md) (runtime-environment resolution)
 - Related: [ADR-0027](0027-ipc-and-introspection.md), [ADR-0128](0128-peer-identity-bound-built-in-scopes-and-capture-indicator.md)
 - Amended by: [ADR-0278](0278-development-previews-are-cargo-examples.md) — the Settings and lock previews become the `settings-preview` and `lock-preview` Cargo examples; the `dev-preview` feature and `DEV_ONLY` registrations are removed
@@ -88,7 +88,7 @@ Chosen option: **3**.
 
 ### In-process `--mock` flag on `tessera-settings`
 - **Why considered**: avoids a second binary target.
-- **Why rejected**: puts mock state and simulated authority inside a privileged first-party binary, violating `docs/dev/verification/surface-verification.md`, and cannot verify production exclusion at packaging time.
+- **Why rejected**: puts mock state and simulated authority inside a privileged first-party binary, violating `docs/dev/guides/verification/surface-verification.md`, and cannot verify production exclusion at packaging time.
 
 ### Bypassing IPC in the preview harness
 - **Why considered**: slightly less code than implementing `tessera_ipc::Handler`.

@@ -1,18 +1,14 @@
 //! Motion dynamics for the pure application Dock (ADR-0139, ADR-0174, ADR-0254, ADR-0256).
 //!
-//! Owns the analytic springs, easing curves, and settle detection for the Dock:
-//! - Reveal & hide travels on a critically damped [`Spring`] (ζ = 1.0, ω₀² = 320.0)
-//!   driving a clean edge slide and opacity fade (no collapsed capsule morph).
-//! - Tile magnification wave travels on an under-damped [`Spring`] (ζ = 0.85, ω₀² = 900.0).
-//! - Tooltip callout alpha decays/approaches via [`approach`].
-//! - Swapchain ring drain counter guarantees clean purges across all frames in flight.
+//! Dock owns live springs and swapchain drain. Responses live in tessera-design.
 
 use std::collections::HashMap;
 
 use optics_ui::Rect;
 use tessera_desktop::dock::DockPosition;
 
-use crate::widgets::motion::{Spring, SpringParams, approach, smoothstep};
+use crate::widgets::motion::{Spring, smoothstep};
+use tessera_design::motion::{AUTOHIDE, FEEDBACK, MAGNIFY};
 
 /// Visual thickness of the dock bar (height on Top/Bottom, width on Left/Right).
 pub const DOCK_PANEL_HEIGHT: f32 = 74.0;
@@ -30,13 +26,6 @@ pub const DOCK_TILE_MAX: f32 = 84.0;
 pub const SPRING_OVERSHOOT_MARGIN: f32 = 1.05;
 /// How far (in rest-tile widths) the magnification reaches from the cursor.
 pub const MAGNIFY_RADIUS_TILES: f32 = 2.0;
-/// Spring stiffness (ω₀²) for tile size → target.
-pub const SPRING_STIFFNESS: f32 = 900.0;
-/// Spring damping ratio for tiles.
-pub const SPRING_DAMPING: f32 = 0.85;
-/// Shared motion parameters for tile magnification springs.
-pub const DOCK_SPRING: SpringParams = SpringParams::new(SPRING_STIFFNESS, SPRING_DAMPING);
-
 /// Side length a brand-new tile grows in from.
 pub const DOCK_TILE_BIRTH: f32 = 6.0;
 /// Gap between adjacent rest slots inside the bar.
@@ -50,15 +39,8 @@ pub const DOCK_DOT: f32 = 5.0;
 /// Width of a running-indicator stadium (pill) for multiple instances.
 pub const DOCK_DOT_STADIUM: f32 = 12.0;
 
-/// Reveal spring tuning: critically damped (ζ = 1.0) so the panel slides in/out
-/// cleanly without overshoot.
-pub const DOCK_REVEAL_SPRING: SpringParams = SpringParams::critically_damped(320.0);
-/// Value/velocity tolerances at which the reveal spring is considered at rest.
-pub const REVEAL_SETTLE_VALUE_EPS: f32 = 0.002;
-pub const REVEAL_SETTLE_VELOCITY_EPS: f32 = 0.02;
-
-/// Frames the dock keeps reporting its maximum footprint damage after reveal settles.
-pub const SETTLED_DRAIN_FRAMES: u8 = 3;
+/// Frames to retain vacated hover popovers outside the dock strip.
+pub const HOVER_DRAIN_FRAMES: u8 = 3;
 
 /// Inactivity timeout in seconds before an autohiding dock hides after interaction.
 pub const AUTOHIDE_IDLE_TIMEOUT: f32 = 0.50;
@@ -67,8 +49,6 @@ pub const AUTOHIDE_QUICK_DISMISS_TIMEOUT: f32 = 0.15;
 
 /// Pointer dwell before an application name callout appears (snappy macOS timing).
 pub const TOOLTIP_DWELL: f32 = 0.06;
-/// Exponential fade speed for the dock tooltip callout.
-pub const TOOLTIP_FADE_SPEED: f32 = 22.0;
 pub const TOOLTIP_HEIGHT: f32 = 28.0;
 pub const TOOLTIP_BEAK_HEIGHT: f32 = 6.5;
 pub const TOOLTIP_BEAK_WIDTH: f32 = 18.0;
@@ -90,16 +70,13 @@ pub const DRAG_REMOVE_ENTER_DISTANCE: f32 = 100.0;
 pub const DRAG_REMOVE_EXIT_DISTANCE: f32 = 80.0;
 /// Dragged tile opacity once pulled into the "Remove" tear-off state.
 pub const DRAG_REMOVE_ICON_OPACITY: f32 = 0.48;
-/// Exponential fade speed for the drag-to-remove icon translucency and "Remove" callout.
-pub const DRAG_REMOVE_FADE_SPEED: f32 = 20.0;
-
 /// Motion dynamics state for the Dock.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DockMotion {
     /// Reveal spring: 0.0 = hidden (0 pixels), 1.0 = fully revealed.
     pub reveal: Spring,
-    /// Number of settled frames remaining in the swapchain ring drain.
-    pub settled_drain_frames: u8,
+    /// Reveal or tile magnification reached its final geometry this frame.
+    pub settled_this_frame: bool,
     /// Per-tile size springs keyed by tile key.
     pub sizes: HashMap<String, Spring>,
     /// Application name tooltip callout alpha in `[0.0, 1.0]`.
@@ -120,7 +97,7 @@ impl DockMotion {
     pub fn new() -> Self {
         Self {
             reveal: Spring::new(1.0),
-            settled_drain_frames: 0,
+            settled_this_frame: false,
             sizes: HashMap::new(),
             tooltip_alpha: 0.0,
             anim_active: false,
@@ -138,26 +115,18 @@ impl DockMotion {
     #[inline]
     #[must_use]
     pub fn reveal_animating(&self, target: f32) -> bool {
-        !self
-            .reveal
-            .settled(target, REVEAL_SETTLE_VALUE_EPS, REVEAL_SETTLE_VELOCITY_EPS)
+        !AUTOHIDE.settled(&self.reveal, target)
     }
 
-    /// Advance the reveal spring toward `target` and manage the swapchain drain ring.
+    /// Advance the reveal spring toward `target` and start a new damage assessment.
     pub fn advance_reveal(&mut self, target: f32, dt: f32, reduced_motion: bool) {
         let was_animating = self.reveal_animating(target);
-        self.reveal
-            .advance_substep(target, DOCK_REVEAL_SPRING, dt, 1.0 / 60.0, reduced_motion);
+        AUTOHIDE.advance(&mut self.reveal, target, dt, reduced_motion);
         let is_settled = !self.reveal_animating(target);
 
-        if !is_settled {
-            self.settled_drain_frames = 0;
-        } else if was_animating {
-            self.reveal.snap_to(target);
-            self.settled_drain_frames = SETTLED_DRAIN_FRAMES;
-        } else if self.settled_drain_frames > 0 {
-            self.settled_drain_frames -= 1;
-        }
+        // Report the final strip once. Optics repairs missed damage when
+        // each image is acquired, even if the next update is much later.
+        self.settled_this_frame = was_animating && is_settled;
     }
 
     /// Advance one tile spring toward its target size.
@@ -167,21 +136,12 @@ impl DockMotion {
         dt: f32,
         reduced_motion: bool,
     ) -> f32 {
-        spring.advance_substep(target, DOCK_SPRING, dt, 1.0 / 60.0, reduced_motion)
+        MAGNIFY.advance(spring, target, dt, reduced_motion)
     }
 
     /// Advance the tooltip callout fade towards `target` (`0.0` or `1.0`).
     pub fn advance_tooltip(&mut self, target: f32, dt: f32, reduced_motion: bool) {
-        self.tooltip_alpha = approach(
-            self.tooltip_alpha,
-            target,
-            TOOLTIP_FADE_SPEED,
-            dt,
-            reduced_motion,
-        );
-        if target == 0.0 && self.tooltip_alpha < 0.01 {
-            self.tooltip_alpha = 0.0;
-        }
+        self.tooltip_alpha = FEEDBACK.unit(self.tooltip_alpha, target, dt, reduced_motion);
     }
 
     /// Whether any chrome animation is pending and requires another frame.

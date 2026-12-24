@@ -44,8 +44,14 @@ impl ControlCenter {
     /// Measure the same visible sections used by the audio column. The sheet
     /// owns outer padding and clamps this request to the available work area.
     pub(in crate::components::control_center) fn audio_content_height(&self) -> f32 {
+        self.audio_content_height_for(self.page == Page::Microphone)
+    }
+
+    pub(in crate::components::control_center) fn audio_content_height_for(
+        &self,
+        input: bool,
+    ) -> f32 {
         let status = &self.status;
-        let input = self.page == Page::Microphone;
         let (level, devices) = if input {
             (status.microphone_volume, status.audio_inputs.len())
         } else {
@@ -70,6 +76,7 @@ impl ControlCenter {
     pub(crate) fn render_audio_detail_view(
         &mut self,
         f: &mut Frame,
+        input: bool,
         area: Rect,
         i18n: &Localizer,
         out: &mut ChromeEvents,
@@ -78,8 +85,7 @@ impl ControlCenter {
         let type_scale = self.design.typography;
         let original = f.theme();
         let status = self.status.clone();
-        let input = self.page == Page::Microphone;
-        let scrolls = self.page_scrolls(self.audio_content_height());
+        let scrolls = self.page_scrolls(self.audio_content_height_for(input));
 
         f.set_theme(themes::hud(&hud));
         f.place(
@@ -99,7 +105,9 @@ impl ControlCenter {
                         ..Default::default()
                     })
                     .show(|f| {
-                        self.render_audio_detail_header(f, area, i18n, &hud, type_scale, out);
+                        self.render_audio_detail_header(
+                            f, input, area, i18n, &hud, type_scale, out,
+                        );
                         // The capture indicator sits directly under the header,
                         // above every control, because it is the one reading on
                         // this page the user did not ask for and must not have
@@ -170,6 +178,7 @@ impl ControlCenter {
     fn render_audio_detail_header(
         &mut self,
         f: &mut Frame,
+        input: bool,
         area: Rect,
         i18n: &Localizer,
         hud: &ControlCenterColors,
@@ -182,7 +191,7 @@ impl ControlCenter {
             DetailHeaderOpts {
                 back_id: "tessera-audio-back-btn",
                 back_label: i18n.text(Message::Back),
-                title: i18n.text(if self.page == Page::Microphone {
+                title: i18n.text(if input {
                     Message::Microphone
                 } else {
                     Message::Sound

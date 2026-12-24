@@ -26,7 +26,6 @@ use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_primitives::input::{KeyAction, KeyChar, Mods, XKB_KEY_ISO_Left_Tab, key_action};
 
-const EMPHASIS_RATE: f32 = 44.0;
 const LABEL_ICON_SIZE: f32 = 16.0;
 /// Gap between app icon and title text in the caption.
 const LABEL_ICON_GAP: f32 = 6.0;
@@ -320,20 +319,12 @@ impl Vista {
             self.anim_active = false;
             return;
         }
+        let previous = self.visibility;
+        self.visibility =
+            tessera_design::motion::spatial(previous, self.open, dt, self.reduced_motion);
+        // Schedule the final geometry even on a one-frame landing.
         let target = if self.open { 1.0 } else { 0.0 };
-        let duration = if self.open { 0.22 } else { 0.18 };
-        let step = if self.reduced_motion {
-            1.0
-        } else {
-            dt / duration
-        };
-        let delta = target - self.visibility;
-        self.visibility = if delta.abs() <= step {
-            target
-        } else {
-            self.visibility + step * delta.signum()
-        };
-        self.anim_active = delta != 0.0;
+        self.anim_active = previous != target;
     }
 
     fn progress(&self) -> f32 {
@@ -452,16 +443,7 @@ impl Vista {
                 continue;
             };
             any_moving |= *entry != target;
-            *entry = crate::widgets::motion::approach(
-                *entry,
-                target,
-                EMPHASIS_RATE,
-                dt,
-                self.reduced_motion,
-            );
-            if (*entry - target).abs() <= 0.005 {
-                *entry = target;
-            }
+            *entry = tessera_design::motion::EMPHASIS.unit(*entry, target, dt, self.reduced_motion);
         }
         if any_moving {
             self.anim_active = true;
@@ -712,7 +694,7 @@ impl Chrome for Vista {
             return;
         }
         // Fade captions late so they never fly across neighbouring content.
-        frame.set_opacity(chrome_opacity);
+        let frame = &mut *tessera_design::materials::fade(frame, chrome_opacity);
         let design = self.design;
         let colors = design.colors;
         let radii = design.radii;
@@ -1036,7 +1018,6 @@ impl Chrome for Vista {
                 tessera_design::SurfaceRole::FloatingPanel,
                 &design,
                 bar_rect,
-                chrome_opacity,
                 bar_material,
                 |_| {},
             );
@@ -1120,8 +1101,6 @@ impl Chrome for Vista {
             }
             frame.set_theme(orig_theme);
         }
-
-        frame.set_opacity(1.0);
     }
 
     fn captures_keyboard(&self) -> bool {

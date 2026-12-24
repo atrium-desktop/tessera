@@ -110,7 +110,6 @@ pub(crate) enum Panel {
         replay: bool,
     },
     Portrait(Option<PortraitChange>),
-    Editor(Option<crate::editor::Command>),
     Wallpaper {
         draft: tessera_desktop::settings::WallpaperSettings,
         pick: Option<WallpaperPickTarget>,
@@ -133,7 +132,6 @@ pub struct Kit<'a> {
     pub(crate) portrait_status: Option<Message>,
     pub(crate) wallpaper_picked: Option<(WallpaperPickTarget, String)>,
     pub(crate) wallpaper_status: Option<WallpaperPreviewStatus>,
-    pub(crate) editor: Option<&'a std::cell::RefCell<crate::editor::Editor>>,
     pub(crate) illustration: std::cell::Cell<Option<Illustration>>,
     pub(crate) palette: Palette,
     pub(crate) design: &'a Design,
@@ -268,7 +266,6 @@ impl<'a> Kit<'a> {
             portrait_status: None,
             wallpaper_picked: None,
             wallpaper_status: None,
-            editor: None,
             palette,
             design,
             i18n,

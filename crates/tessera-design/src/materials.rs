@@ -297,15 +297,47 @@ pub fn elevation_bounds(design: &Design, role: SurfaceRole, bounds: Rect, opacit
     }
 }
 
+/// Multiply the enclosing opacity for a subtree. The exclusive borrow
+/// restores the parent on every exit path, including an early return.
+#[must_use]
+pub fn fade<'a, 'ui>(
+    frame: &'a mut optics_ui::Frame<'ui>,
+    factor: f32,
+) -> impl std::ops::DerefMut<Target = optics_ui::Frame<'ui>> + 'a {
+    struct Scope<'a, 'ui> {
+        frame: &'a mut optics_ui::Frame<'ui>,
+        parent: f32,
+    }
+
+    impl<'ui> std::ops::Deref for Scope<'_, 'ui> {
+        type Target = optics_ui::Frame<'ui>;
+        fn deref(&self) -> &Self::Target {
+            self.frame
+        }
+    }
+
+    impl std::ops::DerefMut for Scope<'_, '_> {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            self.frame
+        }
+    }
+
+    impl Drop for Scope<'_, '_> {
+        fn drop(&mut self) {
+            self.frame.set_opacity(self.parent);
+        }
+    }
+
+    let parent = frame.opacity();
+    frame.set_opacity(parent * factor.clamp(0.0, 1.0));
+    Scope { frame, parent }
+}
+
 /// Place a floating body together with its analytic elevation shadow.
 ///
 /// Attaches [`elevation_shadow`] directly onto `body.shadow` (unless the
 /// caller already supplied an explicit shadow), so Optics draws the halo under
 /// the body's exact rounded-rect silhouette with no extra scene nodes.
-///
-/// Compensates for an active `Frame::set_opacity` so callers that fade via
-/// `frame.set_opacity(alpha)` and also pass `alpha` as `opacity` get a linear
-/// shadow fade (`alpha`) instead of a squared fade (`alpha²`).
 ///
 /// Under a backdrop-sampling material the body is also reported to the
 /// active [`record_backdrop_bodies`] ledger, which is how the compositor
@@ -316,25 +348,19 @@ pub fn place_floating(
     role: SurfaceRole,
     design: &Design,
     bounds: Rect,
-    opacity: f32,
     mut body: LayoutOpts,
     place: impl FnOnce(&mut optics_ui::Frame),
 ) {
     if body.shadow.blur <= 0.0 && body.shadow.color == Color::TRANSPARENT {
-        let frame_opacity = frame.opacity();
-        let shadow_opacity = if frame_opacity > 0.001 {
-            (opacity / frame_opacity).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        body.shadow = elevation_shadow(design, role, bounds, shadow_opacity);
+        // Optics applies the node opacity to both fill and shadow on replay.
+        body.shadow = elevation_shadow(design, role, bounds, 1.0);
     }
     report_backdrop_body(
         design,
         bounds,
         body.corner_radii.max_radius(),
         body.corner_curvature,
-        opacity,
+        frame.opacity(),
         None,
     );
     frame.place(id, &chrome_place(bounds, body), place);
@@ -352,7 +378,6 @@ pub fn place_body(
     id: &str,
     design: &Design,
     bounds: Rect,
-    opacity: f32,
     body: LayoutOpts,
     place: impl FnOnce(&mut optics_ui::Frame),
 ) {
@@ -361,7 +386,7 @@ pub fn place_body(
         bounds,
         body.corner_radii.max_radius(),
         body.corner_curvature,
-        opacity,
+        frame.opacity(),
         None,
     );
     frame.place(id, &chrome_place(bounds, body), place);
@@ -544,6 +569,42 @@ mod tests {
             w: 120.0,
             h: 48.0,
         }
+    }
+
+    #[test]
+    fn nested_fades_share_backdrop_opacity_and_restore_the_parent() {
+        let design = Design::dark().with_material(tessera_desktop::settings::Material::Frosted);
+        let mut ui = optics_ui::Ui::headless().unwrap();
+        let input = optics_ui::Input::new((800., 600.), 1. / 60.);
+        let (_, bodies) = record_backdrop_bodies(|| {
+            ui.frame(&input, |frame| {
+                {
+                    let frame = &mut *fade(frame, 0.5);
+                    place_floating(
+                        &mut fade(frame, 0.5),
+                        "nested",
+                        SurfaceRole::FloatingPanel,
+                        &design,
+                        body_at(0.),
+                        panel(&design),
+                        |_| {},
+                    );
+                    assert_eq!(frame.opacity(), 0.5);
+                    place_body(
+                        frame,
+                        "parent",
+                        &design,
+                        body_at(200.),
+                        panel(&design),
+                        |_| {},
+                    );
+                }
+                assert_eq!(frame.opacity(), 1.);
+            });
+        });
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0].opacity, 0.25);
+        assert_eq!(bodies[1].opacity, 0.5);
     }
 
     #[test]

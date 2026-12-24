@@ -12,8 +12,19 @@ pub struct FlipReceipt(Rc<Cell<FlipState>>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlipState {
     Pending,
-    Presented,
+    Presented(FlipStamp),
     Retired,
+}
+
+/// The completion event for one scanout, on the compositor's monotonic clock.
+/// When the device uses another clock, record the dispatch time instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlipStamp {
+    pub monotonic_ns: u64,
+    pub sequence: u64,
+    pub hardware_clock: bool,
+    pub vsync: bool,
+    pub variable_refresh: bool,
 }
 
 /// Owned by the CRTC slot until an event or a successful disable.
@@ -26,8 +37,12 @@ impl FlipSignal {
         (Self(Rc::clone(&state)), FlipReceipt(state))
     }
 
-    pub fn presented(self) {
-        self.0.set(FlipState::Presented);
+    pub fn receipt(&self) -> FlipReceipt {
+        FlipReceipt(Rc::clone(&self.0))
+    }
+
+    pub fn presented(self, stamp: FlipStamp) {
+        self.0.set(FlipState::Presented(stamp));
     }
 
     pub fn retired(self) {

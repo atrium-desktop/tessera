@@ -34,19 +34,13 @@ impl SettingsModule for UsersModule {
             icon: Glyph::Users.id(),
             tint: PageTint::Orange,
             category: ModuleCategory::System,
-            keywords: &[
-                "accounts", "avatar", "portrait", "photo", "vrm", "头像", "形象",
-            ],
+            keywords: &["accounts", "avatar", "portrait", "photo", "头像", "形象"],
             apply_policy: ApplyPolicy::Local,
         }
     }
     fn update_settings(&mut self, _: &SettingsSnapshot) {}
     fn render(&mut self, f: &mut Frame, k: &Kit, _: &mut ModuleEvents) {
         use Message::*;
-        if let Some(editor) = k.editor {
-            editor.borrow_mut().render(f, k);
-            return;
-        }
         let i = k.i18n();
         k.group(f, "current-user", Some(i.text(AccountCurrent)), None, |g| {
             let label = if self.current.is_empty() {
@@ -54,14 +48,15 @@ impl SettingsModule for UsersModule {
             } else {
                 &self.current
             };
-            let (node, clicked) = g.canvas(AvatarEdit, 112.);
+            let (node, clicked) = g.canvas(AccountChoose, 112.);
             let pending = matches!(k.portrait_status, Some(AccountChoosing | AccountLoading));
             let mut change = None;
             let choose = i.text(AccountChoose);
             let w = k.scaled(160.);
             if g.row(label, None, true, w, |f, k| {
                 kit::button(f, k, choose, true, pending)
-            }) {
+            }) || (clicked && !pending)
+            {
                 change = Some(PortraitChange::Photo(None));
             }
             if k.portrait_status == Some(AccountFailed) {
@@ -78,13 +73,6 @@ impl SettingsModule for UsersModule {
                 }) {
                     change = Some(PortraitChange::Photo(Some(path.trim().into())));
                 }
-            }
-            if g.row(i.text(AccountVrm), None, true, w, |f, k| {
-                kit::button(f, k, i.text(AvatarEdit), false, pending)
-            }) || (clicked && !pending)
-            {
-                k.panel.set(Some((node, Panel::Editor(None))));
-                return;
             }
             if g.custom(|f, k| kit::button(f, k, i.text(AccountDefault), false, pending)) {
                 change = Some(PortraitChange::Automatic);

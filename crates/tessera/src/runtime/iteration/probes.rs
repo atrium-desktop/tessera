@@ -262,10 +262,10 @@ impl CompositorRuntime<'_> {
         }
         // A catalog rescan delivers its icons as decoded bitmaps on a worker
         // thread; the GPU upload for all of them is spread across frames here
-        // rather than landing on one. Repaint compositor chrome only if it is
-        // actively composing (AppPicker / Vista / Reel).
-        if self.advance_icon_upload() {
-            self.mark_compositor_chrome_dirty();
+        // rather than landing on one. Always publish and invalidate retained
+        // textures. Only a visible catalog consumer needs an output repaint.
+        if self.advance_icon_upload() && self.shell.compositor_catalog_visible() {
+            self.damage.mark_chrome_dirty();
         }
         while let Some(tessera_shell::catalog::ScanResult {
             icon_theme: refreshed_theme,

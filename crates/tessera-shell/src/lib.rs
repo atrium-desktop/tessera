@@ -989,21 +989,42 @@ impl Shell {
                 component.update(ChromeUpdate::DockExpanded(dock_expanded));
             }
             let ui = &mut self.ui;
-            let ((), backdrop_bodies) = tessera_design::materials::record_backdrop_bodies(|| {
-                ui.frame(input, |f| {
-                    for component in components.iter_mut() {
-                        if participates_in_shell_pass(
-                            component.as_ref(),
-                            freeze,
-                            modal_active,
-                            reel_active,
-                            exclusive_presentation_active,
-                        ) {
-                            component.render(f, input, windows, workspaces, i18n, events);
+            let mut draw = |input: &Input, events: &mut ChromeEvents| {
+                let ((), bodies) = tessera_design::materials::record_backdrop_bodies(|| {
+                    ui.frame(input, |f| {
+                        for component in components.iter_mut() {
+                            if participates_in_shell_pass(
+                                component.as_ref(),
+                                freeze,
+                                modal_active,
+                                reel_active,
+                                exclusive_presentation_active,
+                            ) {
+                                component.render(f, input, windows, workspaces, i18n, events);
+                            }
                         }
-                    }
+                    });
                 });
-            });
+                bodies
+            };
+            let mut backdrop_bodies = draw(input, events);
+            // Navigation can change the active page while building it. Replay
+            // once with the same pointer state but no extra elapsed time or
+            // input edges. Only the presented pass contributes backdrop bodies.
+            if std::mem::take(&mut events.immediate_rebuild) {
+                let mut follow_up = Input::new(input.display_size(), 0.0);
+                let (cx, cy) = input.cursor();
+                follow_up.set_cursor(cx, cy);
+                for button in [
+                    optics_ui::MouseButton::Left,
+                    optics_ui::MouseButton::Right,
+                    optics_ui::MouseButton::Middle,
+                ] {
+                    follow_up.set_mouse_down(button, input.mouse_down(button));
+                }
+                backdrop_bodies = draw(&follow_up, events);
+                events.immediate_rebuild = false;
+            }
             // An in-sheet bell press can switch to history during render.
             if immersive_active {
                 self.dismiss_banners_in_history();

@@ -1,4 +1,4 @@
-//! Tessera's 3D scene runtime (ADR-0262): glTF 2.0 / VRM loading, a scene
+//! Tessera's 3D scene runtime (ADR-0262): glTF 2.0 loading, a scene
 //! hierarchy with animation, and a depth-tested mesh renderer.
 //!
 //! Optics carried this as `optics-scene` plus the gfx scene core until its
@@ -231,17 +231,6 @@ impl Scene {
         } else {
             None
         }
-    }
-
-    pub fn humanoid_bone_position(&self, bone_name: &str) -> Option<[f32; 3]> {
-        let bone_name = std::ffi::CString::new(bone_name).ok()?;
-        let mut position = sys::optics_gfx_vec3::default();
-        let opts = sys::tessera_scene_humanoid_bone_position_opts {
-            bone_name: bone_name.as_ptr(),
-            out_position: &mut position,
-        };
-        unsafe { sys::tessera_scene_humanoid_bone_position(self.raw, &opts) }
-            .then_some([position.x, position.y, position.z])
     }
 
     pub fn animation_from_glb(&self, bytes: &[u8]) -> Result<Animation, Error> {

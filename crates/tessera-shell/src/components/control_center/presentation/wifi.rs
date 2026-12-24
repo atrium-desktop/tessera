@@ -1137,10 +1137,9 @@ impl ControlCenter {
                 self.wifi_caret_x = self.wifi_caret_target_x;
             } else {
                 self.wifi_caret_phase = (self.wifi_caret_phase + dt) % WIFI_CARET_BLINK_PERIOD;
-                self.wifi_caret_x = crate::widgets::motion::approach(
+                self.wifi_caret_x = tessera_design::motion::EMPHASIS.advance(
                     self.wifi_caret_x,
                     self.wifi_caret_target_x,
-                    45.0,
                     dt,
                     false,
                 );

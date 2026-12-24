@@ -4,7 +4,6 @@ use tessera_dbus::{Connection, FromValue, MessageStream, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FileFilter {
-    Any,
     Image,
     Video,
     Model3d,
@@ -22,7 +21,7 @@ fn filter_entry(label: &str, patterns: &[&str]) -> Value {
     ])
 }
 
-fn portal_filters(filter: FileFilter) -> Option<Value> {
+fn portal_filters(filter: FileFilter) -> Value {
     const IMAGES: &[&str] = &[
         "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp", "*.tif", "*.tiff", "*.qoi",
     ];
@@ -30,7 +29,6 @@ fn portal_filters(filter: FileFilter) -> Option<Value> {
     const MODELS: &[&str] = &["*.glb"];
 
     let mut entries = match filter {
-        FileFilter::Any => return None,
         FileFilter::Image => vec![filter_entry("Images", IMAGES)],
         FileFilter::Video => vec![filter_entry("Videos", VIDEOS)],
         FileFilter::Model3d => vec![filter_entry("3D Models (.glb)", MODELS)],
@@ -40,18 +38,10 @@ fn portal_filters(filter: FileFilter) -> Option<Value> {
         ],
     };
     entries.push(filter_entry("All files", &["*"]));
-    Some(Value::Variant(Box::new(Value::Array(
-        "(sa(us))".into(),
-        entries,
-    ))))
+    Value::Variant(Box::new(Value::Array("(sa(us))".into(), entries)))
 }
 
-/// Cancellation is distinct from a missing portal or an unreadable file.
-pub(super) fn choose(title: &str) -> Result<Option<String>, ()> {
-    choose_filtered(title, FileFilter::Any)
-}
-
-/// Open the XDG FileChooser portal with optional file-type filters.
+/// Open the file chooser. A cancellation returns Ok(None).
 pub(super) fn choose_filtered(title: &str, filter: FileFilter) -> Result<Option<String>, ()> {
     let bus = Connection::session().map_err(|_| ())?;
     const RESPONSES: &str = concat!(
@@ -60,9 +50,7 @@ pub(super) fn choose_filtered(title: &str, filter: FileFilter) -> Result<Option<
     );
     let signals = MessageStream::for_match_rule(&bus, RESPONSES).map_err(|_| ())?;
     let mut options = HashMap::<String, Value>::new();
-    if let Some(filters) = portal_filters(filter) {
-        options.insert("filters".into(), filters);
-    }
+    options.insert("filters".into(), portal_filters(filter));
     let reply = bus
         .call_method(
             Some("org.freedesktop.portal.Desktop"),

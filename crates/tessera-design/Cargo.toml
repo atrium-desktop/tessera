@@ -14,5 +14,8 @@ tessera-theme.workspace = true
 tessera-desktop.workspace = true
 optics-ui = { workspace = true }
 
+[build-dependencies]
+optics-build.workspace = true
+
 [lints]
 workspace = true

@@ -141,8 +141,8 @@ notifications with `tessera notification send "Summary" "Body"`.
 
 ## Use the Header
 
-The header shows your avatar (a photo, a live 3D VRM model, or your
-initials), display name, and `@user · host`. On battery-powered devices the
+The header shows your photo or the built-in silhouette, display name, and
+`@user · host`. On battery-powered devices the
 gauge shows the charge percentage. Hover over it for charging and power
 saver details. On narrow displays it takes the place of the account line.
 

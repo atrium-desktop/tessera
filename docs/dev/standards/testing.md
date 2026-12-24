@@ -2,7 +2,7 @@
 
 This document defines how automated tests are written, organized, and run in
 Tessera. Automated tests are Stage 1 of the
-[crystallization pipeline](taxonomy.md#5-experience-crystallization-pipeline):
+[crystallization pipeline](documentation.md):
 any behavior a test can hold belongs in a test, not in a manual procedure.
 
 Manual checks against a running system follow

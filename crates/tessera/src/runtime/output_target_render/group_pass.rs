@@ -1043,12 +1043,10 @@ impl CompositorRuntime<'_> {
             );
         match commit_result {
             Ok(kms_fence) => {
-                if had_group_underlay {
-                    self.active_frame_profile.path =
-                        tessera_composite::presentation::FramePath::Underlay;
-                } else if had_group_overlay {
-                    self.active_frame_profile.path =
-                        tessera_composite::presentation::FramePath::Overlay;
+                if had_group_overlay {
+                    self.active_frame_profile
+                        .path
+                        .note_aux_commit(had_group_underlay);
                 }
                 outcome.committed_fences.push(kms_fence);
                 outcome

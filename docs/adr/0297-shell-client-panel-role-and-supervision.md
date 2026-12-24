@@ -197,7 +197,7 @@ history, presented by the Control Center, not re-toasted.
 
 A component migrates when its commands and actions exist on the protocol or
 the IPC, its embedded registration is deleted, and the
-[verification contract](../dev/verification/runtime-architecture.md) gates
+[verification contract](../dev/guides/verification/runtime-architecture.md) gates
 hold for it.
 
 The shell owns the Dock's persistent state (pins, order, edge) in
@@ -213,7 +213,11 @@ covers every point where it captures the pointer, checked by
 `assert_input_region_covers_capture`. The application catalog (discovery,
 icon decoding, the GPU icon cache and the change-detecting scan worker) lives
 in `tessera_shell::catalog` and is used by both hosts, each on its own
-device.
+device. On publication, always retire retained scenes before releasing
+the old icon textures. Request compositor damage only when a participating
+AppPicker, Vista or Reel draws from that catalog. An unrelated visible
+component such as a hot zone does not consume those icons. Separate panels
+submit their own surface damage.
 
 ### Invariants & Behavioral Boundaries
 
@@ -326,4 +330,4 @@ device.
 - `cargo run --locked -p xtask -- check-boundaries` enforces the client's
   dependency edges.
 - Nested and physical runs follow the
-  [runtime verification contract](../dev/verification/runtime-architecture.md).
+  [runtime verification contract](../dev/guides/verification/runtime-architecture.md).

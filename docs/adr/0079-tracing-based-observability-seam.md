@@ -79,10 +79,10 @@ recovery.
 - JSON output is available for aggregation without a rebuild via
   `AEGIS_LOG_FORMAT=json`.
 - Level hygiene is an ongoing discipline; the convention is recorded in
-  `docs/dev/observability.md`. Per-request and routine-recovery traffic that
+  `docs/dev/internals/observability.md`. Per-request and routine-recovery traffic that
   previously ran at `info`/`warn` is downgraded to `debug` as it is
   identified.
 
 See [Comparative Survey](../explanation/comparative-survey.md) for how the
 seam relates to other compositors and [Nested Backend
-Development](../dev/nested-backend.md) for the `RUST_LOG` workflow.
+Development](../dev/guides/nested-backend.md) for the `RUST_LOG` workflow.

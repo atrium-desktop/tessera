@@ -82,5 +82,5 @@ gap. The receiver remains the authority on observed presentation.
 The compositor tests drive simultaneous 30 and 60 fps streams on a
 120 Hz clock. Portal tests use a private PipeWire daemon and an independent
 compositor fixture. The caster tests cover loss, stale reports, recovery,
-caps, rejected changes and an RTCP loopback. The [runbook](../dev/runbooks/miracast.md)
+caps, rejected changes and an RTCP loopback. The [runbook](../dev/guides/runbooks/miracast.md)
 includes a VA-API decode test and the remaining receiver checks.

@@ -30,7 +30,8 @@ fn collapse_dock_for_maximized(dock: &mut Dock, display: (f32, f32)) {
     dock.set_space_use(SpaceUse::Maximized);
     let was_reduced = dock.reduced_motion;
     dock.reduced_motion = true;
-    for _ in 0..=super::motion::SETTLED_DRAIN_FRAMES {
+    // Apply the reduced-motion transition and observe the next idle frame.
+    for _ in 0..2 {
         dock.step_autohide_motion(0.016, (display.0 * 0.5, display.1 * 0.5), display, false);
     }
     dock.reduced_motion = was_reduced;
@@ -826,4 +827,39 @@ fn submenu_close_retires_damage_without_infinite_scene_changed_loop() {
         "idle open menu must not emit scene_changed forever after submenu closes"
     );
     assert_eq!(dock.menu_damage_rect, Some(main_env));
+}
+
+#[test]
+fn tooltip_exit_keeps_ticking_after_pointer_leaves_a_fully_visible_label() {
+    let mut dock = Dock::new();
+    dock.tooltip_tile = Some("editor".into());
+    dock.motion.tooltip_alpha = 1.0;
+    assert!(dock.hover_surface_animating());
+    for _ in 0..60 {
+        dock.motion.advance_tooltip(0., 1. / 60., false);
+    }
+    assert_eq!(dock.tooltip_alpha(), 0.);
+    assert!(!dock.hover_surface_animating());
+}
+
+#[test]
+fn reveal_settle_repairs_the_strip_once_even_after_a_long_idle() {
+    let mut dock = Dock::new();
+    dock.reduced_motion = true;
+    let display = (1536.0, 960.0);
+    for space in [SpaceUse::Maximized, SpaceUse::Available] {
+        dock.set_space_use(space);
+        dock.step_autohide_motion(0.016, (500.0, 400.0), display, false);
+        assert!(dock.damage_pending());
+        assert!(dock.requires_composition());
+        assert!(
+            dock.damage_regions(&[], display)
+                .is_some_and(|r| !r.is_empty())
+        );
+        assert!(!dock.anim_pending());
+        // An unrelated event may drive the next preparation seconds later.
+        dock.step_autohide_motion(0.016, (500.0, 400.0), display, false);
+        assert!(!dock.damage_pending());
+        assert_eq!(dock.requires_composition(), space == SpaceUse::Available);
+    }
 }

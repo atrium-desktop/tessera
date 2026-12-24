@@ -65,6 +65,8 @@ pub enum EventKind {
     VblankGap,
     /// Client staged DMA-BUF promoted (`a = held_ns`, `b = window_id`, `d = surface_id`, `flags = bit0: acquire_ready`).
     AppPromote,
+    /// Visible DMA-BUF input. Window ID, modifier, scene slot, fourcc and root flag.
+    DmabufInput,
 }
 
 /// Fixed-size, allocation-free binary telemetry record.
@@ -89,6 +91,29 @@ pub struct FlightEvent {
 }
 
 impl FlightEvent {
+    /// A snapshot ordinal is deliberately local to one scene. Surface resource
+    /// pointers and process credentials must never cross the diagnostic API.
+    #[must_use]
+    pub const fn dmabuf_input(
+        mono_us: u64,
+        window: u64,
+        modifier: u64,
+        slot: u64,
+        fourcc: u32,
+        root: bool,
+    ) -> Self {
+        Self {
+            mono_us,
+            facet: Facet::APP_FRAME,
+            kind: EventKind::DmabufInput,
+            a: window,
+            b: modifier,
+            c: slot,
+            d: fourcc,
+            flags: root as u32,
+        }
+    }
+
     #[must_use]
     pub const fn wait_wake(mono_us: u64, timeout_us: u64, waited_us: u64) -> Self {
         Self {

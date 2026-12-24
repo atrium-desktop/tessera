@@ -191,11 +191,10 @@ pub(crate) fn place_callout(
     design: &Design,
     layout: CalloutLayout,
     radius: f32,
-    opacity: f32,
     content: impl FnOnce(&mut Frame),
 ) {
     let style = design.surfaces.for_role(role);
-    let opacity = opacity.clamp(0.0, 1.0);
+    let opacity = frame.opacity();
     if opacity <= 0.001 {
         return;
     }

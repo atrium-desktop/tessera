@@ -141,6 +141,7 @@ impl State {
                 buffer_width: (*rec).width,
                 buffer_height: (*rec).height,
                 color: (*rec).image_description.clone(),
+                yuv_color: (*rec).color_representation.coefficients,
                 transition,
             };
             if frame.dmabuf.is_some() {
@@ -422,6 +423,7 @@ impl State {
             last_work_area: tessera_primitives::Rect::default(),
             epoch: std::time::Instant::now(),
             presentation_seq: 0,
+            feedback_in_flight: false,
             last_app_geometries,
             window_state_store,
             window_state_path,

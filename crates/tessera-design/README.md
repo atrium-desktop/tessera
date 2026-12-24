@@ -5,6 +5,10 @@ chrome components on top of optics-ui.
 
 ## Responsibilities
 
+- Define [motion profiles](src/motion.rs) and scoped opacity for chrome.
+  See the [motion guide](../../docs/dev/design/foundations/motion.md) for
+  the offline gallery and integration examples.
+
 - Map opaque roles from `tessera-theme` to Optics in `colors` and expose
   `ProductColors`, `ControlCenterColors`, `SceneColors`, and `DockColors` roles.
 - Define radii, stroke widths, the chrome type scale, and role-based
@@ -26,8 +30,8 @@ chrome components on top of optics-ui.
 
 ## Boundaries
 
-The crate uses tessera-theme, tessera-desktop and optics-ui. It contains no rendering calls, input
-handling, retained UI state, or application intents. Generic widget and
+The crate uses tessera-theme, tessera-desktop and optics-ui. Its material helpers place Optics nodes and record backdrop geometry.
+It owns no input handling, retained UI state or application intents. Generic widget and
 layout capabilities belong in optics-ui. Component-specific geometry, state, and
 behavior stay in the owning chrome crate.
 

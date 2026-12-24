@@ -775,14 +775,14 @@ fn run_abba_scenario(
         for _ in 0..WARMUP_FRAMES {
             target.draw_ordered(device, order, frames, damage);
         }
-        device.wait_idle();
+        device.wait_idle().expect("complete GPU benchmark work");
 
         let mut block_pixels = 0u64;
         let mut block_times = Vec::with_capacity(SAMPLE_FRAMES);
         for _ in 0..SAMPLE_FRAMES {
             let start = Instant::now();
             let scope = target.draw_ordered(device, order, frames, damage);
-            device.wait_idle();
+            device.wait_idle().expect("complete GPU benchmark work");
             let ms = start.elapsed().as_secs_f64() * 1000.0;
             block_times.push(ms);
             let (px, _, rects) = damage_metrics(&scope, OUTPUT_SIZE);

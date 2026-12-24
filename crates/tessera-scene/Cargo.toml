@@ -1,6 +1,6 @@
 [package]
 name = "tessera-scene"
-description = "glTF 2.0 / VRM scene runtime and depth-tested mesh renderer on the Optics gfx public RHI"
+description = "glTF 2.0 scene runtime and depth-tested mesh renderer on the Optics gfx public RHI"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true

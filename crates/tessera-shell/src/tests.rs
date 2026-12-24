@@ -1131,6 +1131,34 @@ fn the_overlay_elision_respects_chrome_on_any_edge() {
     );
 }
 
+#[test]
+fn chrome_intersection_keeps_the_gap_between_decorations() {
+    let mut shell = Shell::headless().unwrap();
+    for y in [0, 90] {
+        shell.add(Box::new(PersistentBand {
+            footprint: Some(tessera_primitives::Rect::new(0, y, 100, 10)),
+            visible: true,
+        }));
+    }
+    let area = optics_gfx::CanvasRenderArea {
+        x: 0.,
+        y: 20.,
+        width: 200.,
+        height: 160.,
+    };
+    assert!(!shell.chrome_intersects_render_area(area, 2., (100, 100)));
+    assert!(shell.chrome_intersects_render_area(
+        optics_gfx::CanvasRenderArea { y: 19.5, ..area },
+        2.,
+        (100, 100)
+    ));
+    shell.add(Box::new(PersistentBand {
+        footprint: None,
+        visible: true,
+    }));
+    assert!(shell.chrome_intersects_render_area(area, 2., (100, 100)));
+}
+
 /// A decoration that is not visible owns no pixels, so it must not block the
 /// elision at all.
 #[test]
@@ -1253,7 +1281,6 @@ impl Chrome for FloatingBody {
             tessera_design::SurfaceRole::FloatingPanel,
             &self.design,
             FLOATING_BODY,
-            1.0,
             body,
             |_| {},
         );
@@ -1740,9 +1767,11 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
             present(&mut shell);
         }
         assert!(shell.requires_composition(), "Vista should be visible");
+        assert!(shell.compositor_catalog_visible());
         shell.toggle_vista();
         assert!(!shell.vista_active());
         assert!(shell.vista_reveal().is_some());
+        assert!(shell.compositor_catalog_visible());
         assert_converges_to_idle("Vista", &mut shell, display, center, dt, 180);
         assert_eq!(shell.vista_reveal(), None);
     }
@@ -1773,6 +1802,7 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
             shell.requires_composition(),
             "Reel should be visible after prepare_reel"
         );
+        assert!(shell.compositor_catalog_visible());
         shell.finish_reel();
         let mut settled = false;
         for _ in 0..120 {
@@ -1838,6 +1868,7 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         });
         shell.prepare_frame(&input_at(display, dt, center));
         assert!(shell.requires_composition(), "AppPicker should be visible");
+        assert!(shell.compositor_catalog_visible());
         shell.cancel_app_pick();
         assert_converges_to_idle("AppPicker", &mut shell, display, center, dt, 60);
     }
@@ -2091,6 +2122,19 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
 }
 
 #[test]
+fn catalog_repaint_requires_a_participating_icon_consumer() {
+    let mut shell = Shell::headless().unwrap();
+    shell.add(Box::new(OrdinaryChrome));
+    assert!(shell.requires_composition());
+    assert!(!shell.compositor_catalog_visible());
+
+    shell.add(Box::new(MockReelPresentation));
+    assert!(shell.compositor_catalog_visible());
+    shell.aperture_freeze = true;
+    assert!(!shell.compositor_catalog_visible());
+}
+
+#[test]
 fn set_app_catalog_invalidates_retained_scenes() {
     let mut shell = Shell::headless().unwrap();
     shell.prepare_frame(&Input::new((1280.0, 720.0), 0.016));
@@ -2243,4 +2287,34 @@ fn an_accent_only_update_reaches_the_context_and_survives_material_fallback() {
     );
     shell.set_appearance(&DesktopPreferences::default(), None, Material::Opaque);
     assert_eq!(*shell.design(), tessera_design::Design::dark());
+}
+
+#[test]
+fn rebuilding_a_page_consumes_one_frame_of_time() {
+    use std::{cell::RefCell, rc::Rc};
+    struct Probe(Rc<RefCell<Vec<f32>>>);
+    impl Chrome for Probe {
+        fn requires_composition(&self) -> bool {
+            true
+        }
+        fn render(
+            &mut self,
+            _frame: &mut Frame,
+            input: &Input,
+            _windows: &[Window],
+            _workspaces: &WorkspaceSnapshot,
+            _i18n: &Localizer,
+            out: &mut ChromeEvents,
+        ) {
+            self.0.borrow_mut().push(input.dt());
+            out.immediate_rebuild = true;
+        }
+    }
+    let mut shell = Shell::headless().unwrap();
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    shell.add(Box::new(Probe(steps.clone())));
+    let dt = 1.0 / 144.0;
+    shell.prepare_frame(&Input::new((800., 600.), dt));
+    assert_eq!(&*steps.borrow(), &[dt, 0.0]);
+    assert!(!shell.events.immediate_rebuild);
 }

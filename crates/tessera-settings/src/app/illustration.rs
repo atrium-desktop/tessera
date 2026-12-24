@@ -388,7 +388,7 @@ mod tests {
         );
         session.end().unwrap();
         assert_eq!(preview.motion.progress, 1.);
-        let (_, _, _, pixels) = canvas.read_pixels().unwrap();
+        let pixels = canvas.pixels().unwrap();
         assert!(
             pixels
                 .chunks_exact(4)
@@ -443,7 +443,9 @@ mod tests {
         });
         let snapshot = ui.snapshot().unwrap();
         let r = bounds(&mut ui, host.illustration.unwrap().node).unwrap();
-        let mut canvas = Canvas::new_cpu(630, 540, 1.).unwrap();
+        let width = 630;
+        let stride = width as usize * 4;
+        let mut canvas = Canvas::new_cpu(width, 540, 1.).unwrap();
         let mut preview = Preview::default();
         for &family in Family::ALL {
             host.illustration.as_mut().unwrap().family = family;
@@ -463,10 +465,10 @@ mod tests {
                     .unwrap();
                 assert_eq!(active, progress != 1.);
                 session.end().unwrap();
-                let (_, _, stride, pixels) = canvas.read_pixels().unwrap();
+                let pixels = canvas.pixels().unwrap();
                 let before = r.y.max(host.page_top) * scale;
                 assert!(
-                    pixels[..before.floor() as usize * stride as usize]
+                    pixels[..before.floor() as usize * stride]
                         .iter()
                         .all(|&v| v == 0),
                     "{family:?}"
@@ -479,13 +481,7 @@ mod tests {
         }
         let mut seat = crate::app::input::InputState::default();
         seat.pointer_moved((200., 200.));
-        seat.axis(
-            Default::default(),
-            tessera_wl_client::AxisScroll {
-                absolute: r.y as f64,
-                discrete: 0,
-            },
-        );
+        seat.scroll(tessera_wl_client::Scroll::Pixels(0., -r.y));
         let wheel = seat.take_frame(input.display_size(), 0.016);
         ui.activate(&snapshot).unwrap();
         ui.frame(&wheel, |f| {
@@ -507,8 +503,8 @@ mod tests {
             .render(&mut ui, &snapshot, &host, &input, &session, scale)
             .unwrap();
         session.end().unwrap();
-        let (_, _, stride, pixels) = canvas.read_pixels().unwrap();
-        let toolbar = (host.page_top * scale).floor() as usize * stride as usize;
+        let pixels = canvas.pixels().unwrap();
+        let toolbar = (host.page_top * scale).floor() as usize * stride;
         assert!(pixels[..toolbar].iter().all(|&v| v == 0));
         assert!(pixels[toolbar..].iter().any(|&v| v != 0));
         assert!(host.navigate("display"));
@@ -590,7 +586,9 @@ mod tests {
     fn pointer_states_leave_the_card_background_unchanged() {
         let mut ui = Ui::headless().unwrap();
         let mut host = SettingsHost::new(Some("about"));
-        let mut canvas = Canvas::new_cpu(960, 720, 1.).unwrap();
+        let width = 960;
+        let stride = width as usize * 4;
+        let mut canvas = Canvas::new_cpu(width, 720, 1.).unwrap();
         let localizer = Localizer::new("zh-CN");
         let mut reference = None;
         for (inside, pressed, down, released) in [
@@ -618,15 +616,12 @@ mod tests {
             }
             ui.activate(&snapshot).unwrap();
             session.end().unwrap();
-            let (_, _, stride, pixels) = canvas.read_pixels().unwrap();
+            let pixels = canvas.pixels().unwrap();
             // Sample the card inside the pressable but well clear of the device.
-            let i = (slot.y as usize + 30) * stride as usize + (slot.x as usize + 30) * 4;
-            let rgba = &pixels[i..i + 4];
+            let i = (slot.y as usize + 30) * stride + (slot.x as usize + 30) * 4;
+            let rgba: [u8; 4] = pixels[i..i + 4].try_into().unwrap();
             assert_eq!(rgba[3], 255);
-            assert_eq!(
-                reference.get_or_insert_with(|| rgba.to_vec()).as_slice(),
-                rgba
-            );
+            assert_eq!(*reference.get_or_insert(rgba), rgba);
             assert_eq!(host.illustration.unwrap().replay, released);
         }
     }

@@ -20,13 +20,12 @@ use tessera_config::LockScreenStyle;
 
 use crate::LockState;
 use crate::profile::Profile;
-use crate::render::{AvatarStatus, LockBackground, LockPalette, LockVisual};
+use crate::render::{LockBackground, LockPalette, LockVisual};
 
 /// Inputs shared by every paint stage of one frame.
 pub struct FramePresentation<'a> {
     pub logical: (u32, u32),
     pub avatar: Option<&'a optics_gfx::Image>,
-    pub avatar_status: AvatarStatus,
     pub state: &'a LockState,
     pub profile: &'a Profile,
     /// 0..=1 reveal progress of the identity content.

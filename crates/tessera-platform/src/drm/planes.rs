@@ -79,12 +79,24 @@ impl YuvColorProps {
         Some((enc, rng))
     }
 
-    pub(super) fn supports(
-        &self,
-        coeff: tessera_primitives::color::YuvCoefficients,
-        range: tessera_primitives::color::ColorRange,
-    ) -> bool {
-        self.values_for(coeff, range).is_some()
+    /// RGB needs no property writes. A YUV scanout must resolve both
+    /// properties on the same plane, at eligibility and commit time.
+    pub(super) fn resolve(
+        props: Option<&Self>,
+        fourcc: u32,
+        color: Option<(
+            tessera_primitives::color::YuvCoefficients,
+            tessera_primitives::color::ColorRange,
+        )>,
+    ) -> Result<Option<(u64, u64)>, DrmError> {
+        if !tessera_primitives::dmabuf::is_yuv_fourcc(fourcc) {
+            return Ok(None);
+        }
+        let (coeff, range) = color.ok_or(DrmError::ScanoutUnsupported)?;
+        props
+            .and_then(|p| p.values_for(coeff, range))
+            .map(Some)
+            .ok_or(DrmError::ScanoutUnsupported)
     }
 
     /// Program mutable `COLOR_ENCODING` and `COLOR_RANGE` enum values onto
@@ -252,7 +264,44 @@ pub(super) struct AuxPlaneAllocation {
     pub(super) policy: tessera_primitives::PresentationPolicy,
 }
 
+/// Index and color properties are one proof. An earlier plane with a matching
+/// modifier may still lack the requested YUV matrix or quantization.
+pub(super) struct AuxMatch {
+    pub index: usize,
+    pub color: Option<(u64, u64)>,
+}
+
 impl AuxPlaneAllocation {
+    pub(super) fn select(
+        &self,
+        format: u32,
+        modifier: u64,
+        zpos: Option<u32>,
+        color: Option<(
+            tessera_primitives::color::YuvCoefficients,
+            tessera_primitives::color::ColorRange,
+        )>,
+        needs_in_fence: bool,
+    ) -> Option<AuxMatch> {
+        self.discovered
+            .iter()
+            .enumerate()
+            .find_map(|(index, plane)| {
+                if !plane.supports(format, modifier)
+                    || !plane.supports_zpos(zpos)
+                    || (needs_in_fence && plane.props.in_fence_fd.is_none())
+                {
+                    return None;
+                }
+                let values =
+                    YuvColorProps::resolve(plane.yuv_color.as_ref(), format, color).ok()?;
+                Some(AuxMatch {
+                    index,
+                    color: values,
+                })
+            })
+    }
+
     pub(super) fn disabled(discovered: Vec<AuxPlaneCapabilities>) -> Self {
         Self {
             discovered,
@@ -357,6 +406,20 @@ pub(super) struct PrimaryPlane {
 }
 
 impl PrimaryPlane {
+    /// Evaluate the actual scanout plane, independent of which card owns it.
+    pub(super) fn accepts_scanout(
+        &self,
+        fourcc: u32,
+        modifier: u64,
+        color: Option<(
+            tessera_primitives::color::YuvCoefficients,
+            tessera_primitives::color::ColorRange,
+        )>,
+    ) -> bool {
+        self.supports_scanout(fourcc, modifier)
+            && YuvColorProps::resolve(self.yuv_color.as_ref(), fourcc, color).is_ok()
+    }
+
     pub(super) fn supports_alpha(&self, fourcc: u32, modifier: u64) -> bool {
         self.alpha_formats
             .iter()
@@ -717,6 +780,25 @@ mod tests {
         assert!(capabilities.supports_zpos(Some(4)));
         assert!(!capabilities.supports_zpos(Some(1)));
         assert!(!capabilities.supports_zpos(Some(5)));
+        use tessera_primitives::color::{ColorRange, YuvCoefficients};
+        let format = DrmFourcc::Nv12 as u32;
+        let mut first = capabilities;
+        first.formats[0].fourcc = format;
+        let mut second = first.clone();
+        second.yuv_color = Some(YuvColorProps {
+            encoding_handle: None,
+            range_handle: None,
+            encodings: vec![(YuvCoefficients::Bt601, 7)],
+            ranges: vec![(ColorRange::Full, 3)],
+        });
+        let planes = AuxPlaneAllocation::disabled(vec![first, second]);
+        let color = Some((YuvCoefficients::Bt601, ColorRange::Full));
+        let proof = planes.select(format, 0, Some(2), color, false).unwrap();
+        assert_eq!(proof.index, 1);
+        assert_eq!(proof.color, Some((7, 3)));
+        assert!(planes.select(format, 0, Some(2), None, false).is_none());
+        assert!(planes.select(format, 0, Some(2), color, true).is_none());
+        assert!(planes.select(format, 0, Some(1), color, false).is_none());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Shared geometry and reveal motion for sheets and notification banners.
 
 use crate::component::{Reserved, SCREEN_CORNER_INSET as EDGE_MARGIN};
-use crate::widgets::motion::SpringParams;
+
 use optics_ui::Rect;
 use tessera_desktop::{
     dock::DockPosition,
@@ -9,7 +9,7 @@ use tessera_desktop::{
 };
 
 const WIDTH: f32 = 396.0;
-pub(super) const REVEAL_SPRING: SpringParams = SpringParams::critically_damped(480.0);
+
 const REVEAL_SLIDE: f32 = 24.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -491,7 +491,7 @@ impl CompositorRuntime<'_> {
                 }
             }
         });
-        let overlay_frame = self.active_overlay_dmabuf().map(|(_, frame)| frame);
+        let mut overlay_frame = self.active_overlay_dmabuf();
         if self.bypass.plane_state.has_any_aux() && overlay_frame.is_none() {
             self.bypass.plane_state.deactivate_aux_all();
             self.damage.force_full_redraw = true;
@@ -609,14 +609,13 @@ impl CompositorRuntime<'_> {
         };
         let target_presentation = self.can_present_union_targets();
         let commit_start = std::time::Instant::now();
+        let mut submitted_aux = None;
         let present_result = if target_presentation {
             self.host
                 .compose_only(self.surface, submitted, damage_rects)
-        } else if let (Some(active), Some(overlay_surface), None) = (
-            self.bypass.plane_state.primary_active(),
-            overlay_frame.as_ref(),
-            present_targets.as_deref(),
-        ) {
+        } else if let (Some((active, overlay_surface)), None) =
+            (overlay_frame.as_ref(), present_targets.as_deref())
+        {
             let is_underlay = active.is_below_primary();
             let res = self.host.present_with_overlay(
                 self.surface,
@@ -632,11 +631,8 @@ impl CompositorRuntime<'_> {
                 },
             );
             if res.is_ok() {
-                self.active_frame_profile.path = if is_underlay {
-                    tessera_composite::presentation::FramePath::Underlay
-                } else {
-                    tessera_composite::presentation::FramePath::Overlay
-                };
+                self.active_frame_profile.path.note_aux_commit(is_underlay);
+                submitted_aux = overlay_frame.take().map(|(placement, _)| placement);
             }
             res
         } else if let Some(targets) = present_targets.as_deref() {
@@ -656,11 +652,8 @@ impl CompositorRuntime<'_> {
                 if self.bypass.plane_state.has_any_aux()
                     && matches!(&error, HostError::Drm(DrmError::ScanoutUnsupported))
                 {
-                    if let (Some(active), Some(surface)) = (
-                        self.bypass.plane_state.primary_active().cloned(),
-                        overlay_frame.as_ref(),
-                    ) {
-                        self.remember_overlay_rejection_for(&active, surface);
+                    if let Some((active, surface)) = overlay_frame.as_ref() {
+                        self.remember_overlay_rejection_for(active, surface);
                     }
                     self.bypass.plane_state.deactivate_aux_all();
                     self.damage.force_full_redraw = true;
@@ -731,6 +724,7 @@ impl CompositorRuntime<'_> {
             UnionPresentArgs {
                 completion_fence,
                 present_targets: present_targets.as_deref(),
+                submitted_aux,
                 target_presentation,
                 frame_slot,
                 image_index,
@@ -761,6 +755,7 @@ impl CompositorRuntime<'_> {
         let UnionPresentArgs {
             completion_fence,
             present_targets,
+            mut submitted_aux,
             target_presentation,
             frame_slot,
             image_index,
@@ -782,7 +777,7 @@ impl CompositorRuntime<'_> {
         let mut left_scanout = false;
         if let Some(targets) = present_targets {
             for target in targets {
-                left_scanout |= self.bypass.plane_state.commit_composited(target)
+                left_scanout |= self.bypass.plane_state.commit_composited(target, None)
                     == tessera_composite::presentation::OutputPlaneTransition::LeftDirect;
             }
         } else if !target_presentation {
@@ -794,7 +789,15 @@ impl CompositorRuntime<'_> {
                 .map(|output| output.connector.clone())
                 .collect();
             for connector in connectors {
-                left_scanout |= self.bypass.plane_state.commit_composited(&connector)
+                let aux = if submitted_aux
+                    .as_ref()
+                    .is_some_and(|layer| layer.output == connector)
+                {
+                    submitted_aux.take()
+                } else {
+                    None
+                };
+                left_scanout |= self.bypass.plane_state.commit_composited(&connector, aux)
                     == tessera_composite::presentation::OutputPlaneTransition::LeftDirect;
             }
         }
@@ -898,9 +901,8 @@ impl CompositorRuntime<'_> {
                 self.secure_presentation.nested = Some(completions);
                 self.reconcile_secure_presentation();
             } else {
-                // The released Optics ABI and some GPUs cannot
-                // provide a window submission sync_file.
-                self.device.wait_idle();
+                // Without a sync_file, confirm GPU completion before acknowledging the lock.
+                self.wait_for_nested_submission()?;
                 self.server.presentation_complete();
             }
         }
@@ -909,18 +911,19 @@ impl CompositorRuntime<'_> {
         self.release_retired_buffers_after_composited_frame(
             presented_outputs.as_deref(),
             merged_completion_fence,
-        );
+        )?;
 
         // Pace clients: fire frame callbacks for this presentation and
         // complete `wp_presentation_feedback` for exactly the surfaces
         // this frame sampled (ADR-0122, `[INV-ARCH-84]`).
-        self.server.send_frame_callbacks_on_outputs(
+        self.notify_submission(
             self.server.monotonic_ms(),
             PresentedSurfaces::Sampled {
                 ids: sampled_surface_ids,
                 drew_preview_sources,
             },
             presented_outputs.as_deref(),
+            &|_| None,
         );
 
         // The frame landed: re-anchor the present-side damage
@@ -1859,6 +1862,7 @@ struct PickerResolveEnv<'a> {
 struct UnionPresentArgs<'a> {
     completion_fence: tessera_platform::sync::CompletionFence,
     present_targets: Option<&'a [String]>,
+    submitted_aux: Option<tessera_composite::presentation::AuxPlanePlacement>,
     target_presentation: bool,
     frame_slot: usize,
     image_index: usize,

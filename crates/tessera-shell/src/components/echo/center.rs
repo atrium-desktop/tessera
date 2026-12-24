@@ -113,7 +113,6 @@ impl Echo {
             SurfaceRole::Sheet,
             design,
             header,
-            f.opacity(),
             materials::canvas_panel(design, &hud),
             |f| {
                 f.row()
@@ -214,7 +213,6 @@ impl Echo {
                 SurfaceRole::Sheet,
                 design,
                 list,
-                f.opacity(),
                 materials::canvas_panel(design, &hud),
                 |f| {
                     f.centered(rect.w, list.h, |f| {

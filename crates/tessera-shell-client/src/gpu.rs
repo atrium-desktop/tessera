@@ -120,7 +120,9 @@ impl Graphics {
     }
 
     pub fn destroy_surface(&self, surface: PanelSurface) {
-        self.device.wait_idle();
+        if let Err(error) = self.device.wait_idle() {
+            log::error!("GPU wait failed during surface teardown: {error}");
+        }
         let vk_surface = surface.vk_surface;
         drop(surface);
         self.ash.destroy_surface(vk_surface);

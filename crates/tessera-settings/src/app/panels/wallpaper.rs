@@ -83,18 +83,27 @@ impl WallpaperPreview {
         }
     }
 
+    fn retire_active(&mut self, device: &Device) -> Result<(), optics_gfx::Error> {
+        if self.active.is_some() {
+            device.wait_idle()?;
+            if let Some(old) = self.active.take() {
+                let retired = old.retire();
+                std::thread::spawn(move || drop(retired));
+            }
+        }
+        Ok(())
+    }
+
     /// Cancel any in-flight decode, synchronize the GPU, and release the live
     /// preview (and any preview `ffmpeg` subprocess) when leaving the page.
     pub(super) fn clear(&mut self, device: &Device, host: &mut SettingsHost) {
         if let Some(cancel) = self.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
-        if self.active.is_some() || self.target.is_some() {
-            device.wait_idle();
-        }
-        if let Some(old) = self.active.take() {
-            let retired = old.retire();
-            std::thread::spawn(move || drop(retired));
+        if let Err(error) = self.retire_active(device) {
+            log::error!("GPU wait failed clearing wallpaper preview: {error}");
+            host.wallpaper_status = Some(WallpaperPreviewStatus::Failed);
+            return;
         }
         self.target = None;
         self.requested_assets = None;
@@ -164,12 +173,8 @@ impl WallpaperPreview {
         self.requested_assets = Some(assets);
 
         if clean.validate().is_err() {
-            if self.active.is_some() {
-                device.wait_idle();
-                if let Some(old) = self.active.take() {
-                    let retired = old.retire();
-                    std::thread::spawn(move || drop(retired));
-                }
+            if let Err(error) = self.retire_active(device) {
+                log::error!("GPU wait failed retiring wallpaper preview: {error}");
             }
             host.wallpaper_status = Some(WallpaperPreviewStatus::Failed);
             return animating;
@@ -215,13 +220,13 @@ impl WallpaperPreview {
                 Ok(prepared) => match prepared.activate(device, surface) {
                     Ok(mut wallpaper) => {
                         wallpaper.set_reduced_motion(host.reduced_motion());
-                        if self.active.is_some() {
-                            device.wait_idle();
+                        if let Err(error) = self.retire_active(device) {
+                            log::error!("GPU wait failed replacing wallpaper preview: {error}");
+                            host.wallpaper_status = Some(WallpaperPreviewStatus::Failed);
+                            updated = true;
+                            continue;
                         }
-                        if let Some(old) = self.active.replace(wallpaper) {
-                            let retired = old.retire();
-                            std::thread::spawn(move || drop(retired));
-                        }
+                        self.active = Some(wallpaper);
                         host.wallpaper_status = Some(WallpaperPreviewStatus::Ready);
                     }
                     Err(failure) => {

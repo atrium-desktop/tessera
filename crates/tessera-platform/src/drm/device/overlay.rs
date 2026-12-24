@@ -156,37 +156,18 @@ impl DrmBackend {
             .geometry
             .scanout_source(sw, sh)
             .ok_or(DrmError::ScanoutUnsupported)?;
-        let plane_index = self.displays.outputs[output_index]
-            .planes
-            .overlay
-            .discovered
-            .iter()
-            .position(|plane| {
-                plane.supports(layer.surface.drm_format, layer.surface.modifier)
-                    && plane.supports_zpos(layer.zpos)
-                    && (layer.surface.acquire_fence < 0 || plane.props.in_fence_fd.is_some())
-            })
-            .ok_or(DrmError::ScanoutUnsupported)?;
-        let yuv_color = if tessera_primitives::dmabuf::is_yuv_fourcc(layer.surface.drm_format) {
-            let (coeff, range) = layer
-                .surface
-                .yuv_color
-                .ok_or(DrmError::ScanoutUnsupported)?;
-            let yuv_props = self.displays.outputs[output_index]
-                .planes
-                .overlay
-                .discovered[plane_index]
-                .yuv_color
-                .as_ref()
-                .ok_or(DrmError::ScanoutUnsupported)?;
-            Some(
-                yuv_props
-                    .values_for(coeff, range)
-                    .ok_or(DrmError::ScanoutUnsupported)?,
+        let allocation = &self.displays.outputs[output_index].planes.overlay;
+        let matched = allocation
+            .select(
+                layer.surface.drm_format,
+                layer.surface.modifier,
+                layer.zpos,
+                layer.surface.yuv_color,
+                layer.surface.acquire_fence >= 0,
             )
-        } else {
-            None
-        };
+            .ok_or(DrmError::ScanoutUnsupported)?;
+        let yuv_color = matched.color;
+        let plane_index = matched.index;
         if layer.surface.fd < 0 {
             return Err(DrmError::ScanoutUnsupported);
         }
@@ -383,71 +364,18 @@ impl DrmBackend {
         if layer.underlay && layer.zpos.is_none() {
             return Err(DrmError::ScanoutUnsupported);
         }
-        let Some(plane) = self.displays.outputs[output_index]
-            .planes
-            .overlay
-            .discovered
-            .iter()
-            .find(|plane| {
-                plane.supports(layer.surface.drm_format, layer.surface.modifier)
-                    && plane.supports_zpos(layer.zpos)
-            })
-        else {
-            log::debug!(
-                "drm: {} import on {} rejected: no plane supports {format:?} modifier={modifier:?} zpos={:?}",
-                if layer.underlay {
-                    "underlay"
-                } else {
-                    "overlay"
-                },
-                layer.output,
-                layer.zpos
-            );
-            return Err(DrmError::ScanoutUnsupported);
-        };
-        let yuv_color = if tessera_primitives::dmabuf::is_yuv_fourcc(layer.surface.drm_format) {
-            let Some((coeff, range)) = layer.surface.yuv_color else {
-                log::debug!(
-                    "drm: {} import on {} rejected: YUV {format:?} missing color metadata",
-                    if layer.underlay {
-                        "underlay"
-                    } else {
-                        "overlay"
-                    },
-                    layer.output
-                );
-                return Err(DrmError::ScanoutUnsupported);
-            };
-            let Some(yuv_props) = plane.yuv_color.as_ref() else {
-                log::debug!(
-                    "drm: {} import on {} rejected: plane {:?} lacks YUV color props for {format:?}",
-                    if layer.underlay {
-                        "underlay"
-                    } else {
-                        "overlay"
-                    },
-                    layer.output,
-                    plane.handle
-                );
-                return Err(DrmError::ScanoutUnsupported);
-            };
-            let Some(values) = yuv_props.values_for(coeff, range) else {
-                log::debug!(
-                    "drm: {} import on {} rejected: plane {:?} cannot represent {coeff:?}/{range:?}",
-                    if layer.underlay {
-                        "underlay"
-                    } else {
-                        "overlay"
-                    },
-                    layer.output,
-                    plane.handle
-                );
-                return Err(DrmError::ScanoutUnsupported);
-            };
-            Some(values)
-        } else {
-            None
-        };
+        let allocation = &self.displays.outputs[output_index].planes.overlay;
+        let matched = allocation
+            .select(
+                layer.surface.drm_format,
+                layer.surface.modifier,
+                layer.zpos,
+                layer.surface.yuv_color,
+                false,
+            )
+            .ok_or(DrmError::ScanoutUnsupported)?;
+        let yuv_color = matched.color;
+        let plane = &allocation.discovered[matched.index];
         if layer.surface.fd < 0 {
             return Err(DrmError::ScanoutUnsupported);
         }

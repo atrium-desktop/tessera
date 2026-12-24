@@ -773,6 +773,21 @@ impl SecondaryScanoutCard {
             .map(AsyncStagingWorker::wake_fd)
     }
 
+    pub(super) fn staging_receipt(
+        &self,
+        connector: &str,
+    ) -> Option<tessera_primitives::completion::FlipReceipt> {
+        let ring = self.staging_rings.get(connector)?;
+        ring.in_flight
+            .as_ref()
+            .map(|job| job.completion_signal.receipt())
+            .or_else(|| {
+                ring.ready
+                    .as_ref()
+                    .map(|job| job.completion_signal.receipt())
+            })
+    }
+
     fn has_in_flight_staging(&self, connector: &str) -> bool {
         self.staging_rings
             .get(connector)
@@ -809,7 +824,7 @@ impl SecondaryScanoutCard {
                     .enumerate()
                     .find(|(_, slot)| slot.crtc == flip.crtc)
                 {
-                    slot.mark_flip_presented(
+                    let stamp = slot.mark_flip_presented(
                         &flip,
                         &self.displays.outputs[index].name,
                         self.card.monotonic_flip_timestamps,
@@ -817,8 +832,10 @@ impl SecondaryScanoutCard {
                     if let Some(retiring) = slot.retiring.take() {
                         Self::release_one_shot(&self.card, retiring);
                     }
-                    if let Some(signal) = self.pending_staging_signals[index].take() {
-                        signal.presented();
+                    if let Some(stamp) = stamp
+                        && let Some(signal) = self.pending_staging_signals[index].take()
+                    {
+                        signal.presented(stamp);
                     }
                     flipped_indices.push(index);
                 }
@@ -1015,21 +1032,10 @@ impl SecondaryScanoutCard {
         else {
             return false;
         };
-        if !output.planes.primary.supports_scanout(fourcc, modifier) {
-            return false;
-        }
-        if tessera_primitives::dmabuf::is_yuv_fourcc(fourcc) {
-            let Some((coeff, range)) = yuv_color else {
-                return false;
-            };
-            return output
-                .planes
-                .primary
-                .yuv_color
-                .as_ref()
-                .is_some_and(|yuv| yuv.supports(coeff, range));
-        }
-        true
+        output
+            .planes
+            .primary
+            .accepts_scanout(fourcc, modifier, yuv_color)
     }
 
     /// Modifiers usable for a render target that will be presented on this
@@ -1273,34 +1279,15 @@ impl SecondaryScanoutCard {
         }
         let format =
             DrmFourcc::try_from(surface.drm_format).map_err(|_| DrmError::ScanoutUnsupported)?;
-        let yuv_color = if tessera_primitives::dmabuf::is_yuv_fourcc(surface.drm_format) {
-            let Some((coeff, range)) = surface.yuv_color else {
-                log::debug!(
-                    "drm(secondary): direct scanout on {connector} rejected: YUV {format:?} missing color metadata"
-                );
-                return Err(DrmError::ScanoutUnsupported);
-            };
-            let Some(yuv_props) = self.displays.outputs[index]
+        let yuv_color = super::planes::YuvColorProps::resolve(
+            self.displays.outputs[index]
                 .planes
                 .primary
                 .yuv_color
-                .as_ref()
-            else {
-                log::debug!(
-                    "drm(secondary): direct scanout on {connector} rejected: primary plane lacks YUV color props for {format:?}"
-                );
-                return Err(DrmError::ScanoutUnsupported);
-            };
-            let Some(values) = yuv_props.values_for(coeff, range) else {
-                log::debug!(
-                    "drm(secondary): direct scanout on {connector} rejected: primary plane cannot represent {coeff:?}/{range:?}"
-                );
-                return Err(DrmError::ScanoutUnsupported);
-            };
-            Some(values)
-        } else {
-            None
-        };
+                .as_ref(),
+            surface.drm_format,
+            surface.yuv_color,
+        )?;
         let acquire_fence = None;
         let modifier = DrmModifier::from(surface.modifier);
         let desc = ClientScanoutDesc {

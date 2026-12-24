@@ -1,119 +1,10 @@
-/* glTF animation sampling and VRMC_vrm_animation humanoid retargeting. */
+/* glTF animation sampling. */
 #include "internal.h"
 
 #include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-static const char *const human_bone_names[SG_HUMAN_BONE_COUNT] = {
-    "hips",
-    "spine",
-    "chest",
-    "upperChest",
-    "neck",
-    "head",
-    "leftEye",
-    "rightEye",
-    "jaw",
-    "leftUpperLeg",
-    "leftLowerLeg",
-    "leftFoot",
-    "leftToes",
-    "rightUpperLeg",
-    "rightLowerLeg",
-    "rightFoot",
-    "rightToes",
-    "leftShoulder",
-    "leftUpperArm",
-    "leftLowerArm",
-    "leftHand",
-    "rightShoulder",
-    "rightUpperArm",
-    "rightLowerArm",
-    "rightHand",
-    "leftThumbMetacarpal",
-    "leftThumbProximal",
-    "leftThumbDistal",
-    "leftIndexProximal",
-    "leftIndexIntermediate",
-    "leftIndexDistal",
-    "leftMiddleProximal",
-    "leftMiddleIntermediate",
-    "leftMiddleDistal",
-    "leftRingProximal",
-    "leftRingIntermediate",
-    "leftRingDistal",
-    "leftLittleProximal",
-    "leftLittleIntermediate",
-    "leftLittleDistal",
-    "rightThumbMetacarpal",
-    "rightThumbProximal",
-    "rightThumbDistal",
-    "rightIndexProximal",
-    "rightIndexIntermediate",
-    "rightIndexDistal",
-    "rightMiddleProximal",
-    "rightMiddleIntermediate",
-    "rightMiddleDistal",
-    "rightRingProximal",
-    "rightRingIntermediate",
-    "rightRingDistal",
-    "rightLittleProximal",
-    "rightLittleIntermediate",
-    "rightLittleDistal",
-};
-
-int sg_human_bone_index(const char *name, bool legacy_vrm0) {
-    if (!name)
-        return -1;
-    /* VRM 0.x called the three thumb bones proximal/intermediate/distal;
-     * VRM 1.0 renamed the first two metacarpal/proximal. */
-    if (legacy_vrm0) {
-        if (strcmp(name, "leftThumbProximal") == 0)
-            return 25;
-        if (strcmp(name, "leftThumbIntermediate") == 0)
-            return 26;
-        if (strcmp(name, "rightThumbProximal") == 0)
-            return 40;
-        if (strcmp(name, "rightThumbIntermediate") == 0)
-            return 41;
-    }
-    for (int i = 0; i < SG_HUMAN_BONE_COUNT; ++i)
-        if (strcmp(name, human_bone_names[i]) == 0)
-            return i;
-    return -1;
-}
-
-void sg_read_humanoid(const jv *root, const char *extension_name, bool legacy_vrm0,
-                      int out_bones[SG_HUMAN_BONE_COUNT]) {
-    const jv *extension = jv_obj_get(jv_obj_get(root, "extensions"), extension_name);
-    const jv *bones = jv_obj_get(jv_obj_get(extension, "humanoid"), "humanBones");
-    if (!bones)
-        return;
-    if (legacy_vrm0 && bones->kind == J_ARR) {
-        for (size_t i = 0; i < bones->arr.count; ++i) {
-            const jv *bone = jv_arr_at(bones, i);
-            const jv *name = jv_obj_get(bone, "bone");
-            int index =
-                name && name->kind == J_STR ? sg_human_bone_index(name->str.data, true) : -1;
-            int node = (int)jv_num(jv_obj_get(bone, "node"), -1);
-            if (index >= 0)
-                out_bones[index] = node;
-        }
-    } else if (bones->kind == J_OBJ) {
-        for (int i = 0; i < SG_HUMAN_BONE_COUNT; ++i) {
-            const jv *bone = jv_obj_get(bones, human_bone_names[i]);
-            if (bone)
-                out_bones[i] = (int)jv_num(jv_obj_get(bone, "node"), -1);
-        }
-    }
-}
-
-static optics_gfx_quat quat_inverse(optics_gfx_quat q) {
-    q = optics_gfx_quat_normalize(q);
-    return (optics_gfx_quat){-q.x, -q.y, -q.z, q.w};
-}
 
 static optics_gfx_quat quat_from(const float *v) {
     return (optics_gfx_quat){v[0], v[1], v[2], v[3]};
@@ -128,26 +19,6 @@ static void quat_to(float *v, optics_gfx_quat q, bool normalize) {
     v[3] = q.w;
 }
 
-static optics_gfx_quat retarget_rotation(const tessera_scene_node *source,
-                                         const tessera_scene_node *target, optics_gfx_quat animated,
-                                         bool normalize) {
-    /* VRM Animation pose compatibility, via NormalizedLocalRotation:
-     * N = Ws * inv(Ls) * A * inv(Ws)
-     * B = Lt * inv(Wt) * N * Wt */
-    optics_gfx_quat n = optics_gfx_quat_multiply(
-        optics_gfx_quat_multiply(optics_gfx_quat_multiply(source->rest_world_rotation,
-                                                          quat_inverse(source->rest_rotation)),
-                                 animated),
-        quat_inverse(source->rest_world_rotation));
-    optics_gfx_quat result = optics_gfx_quat_multiply(
-        optics_gfx_quat_multiply(
-            optics_gfx_quat_multiply(target->rest_rotation,
-                                     quat_inverse(target->rest_world_rotation)),
-            n),
-        target->rest_world_rotation);
-    return normalize ? optics_gfx_quat_normalize(result) : result;
-}
-
 static int find_target_by_name(const tessera_scene *target, const char *name) {
     if (!name)
         return -1;
@@ -155,13 +26,6 @@ static int find_target_by_name(const tessera_scene *target, const char *name) {
         if (target->nodes[i].name && strcmp(target->nodes[i].name, name) == 0)
             return (int)i;
     return -1;
-}
-
-static void free_nodes(tessera_scene_node *nodes, uint32_t count) {
-    if (nodes)
-        for (uint32_t i = 0; i < count; ++i)
-            free(nodes[i].name);
-    free(nodes);
 }
 
 static void free_animation(tessera_scene_animation *animation) {
@@ -196,43 +60,14 @@ static bool copy_accessor_floats(const jv *root, const sg_glb *glb, int accessor
     return true;
 }
 
-static int source_bone_for_node(const int bones[SG_HUMAN_BONE_COUNT], int node) {
-    for (int i = 0; i < SG_HUMAN_BONE_COUNT; ++i)
-        if (bones[i] == node)
-            return i;
-    return -1;
-}
-
-static void retarget_channel_values(tessera_scene_animation_channel *channel,
-                                    const tessera_scene_node *source,
-                                    const tessera_scene_node *target, bool humanoid, bool hips,
-                                    float translation_scale) {
+static void normalize_rotation_keys(tessera_scene_animation_channel *channel) {
     uint32_t samples =
         channel->interpolation == SG_INTERP_CUBIC ? channel->key_count * 3u : channel->key_count;
     if (channel->path == SG_ANIM_ROTATION) {
         for (uint32_t i = 0; i < samples; ++i) {
             bool is_value = channel->interpolation != SG_INTERP_CUBIC || i % 3u == 1u;
             optics_gfx_quat q = quat_from(channel->values + (size_t)i * 4u);
-            if (humanoid)
-                q = retarget_rotation(source, target, q, is_value);
             quat_to(channel->values + (size_t)i * 4u, q, is_value);
-        }
-    } else if (channel->path == SG_ANIM_TRANSLATION && humanoid && hips) {
-        for (uint32_t i = 0; i < samples; ++i) {
-            float *v = channel->values + (size_t)i * 3u;
-            bool is_value = channel->interpolation != SG_INTERP_CUBIC || i % 3u == 1u;
-            if (is_value) {
-                v[0] = target->rest_translation.x +
-                       (v[0] - source->rest_translation.x) * translation_scale;
-                v[1] = target->rest_translation.y +
-                       (v[1] - source->rest_translation.y) * translation_scale;
-                v[2] = target->rest_translation.z +
-                       (v[2] - source->rest_translation.z) * translation_scale;
-            } else {
-                v[0] *= translation_scale;
-                v[1] *= translation_scale;
-                v[2] *= translation_scale;
-            }
         }
     }
 }
@@ -252,14 +87,8 @@ optics_gfx_result sg_parse_animation_glb(const tessera_scene *target, const void
      * standard single-exit discipline). */
     optics_gfx_result r = OPTICS_GFX_OK;
     jv *root = nullptr;
-    tessera_scene_node *source_nodes = nullptr;
     uint32_t source_node_count = 0;
     tessera_scene_animation *animation = nullptr;
-    /* The retarget source scratch scene. Declared here so early `goto fail`
-     * exits (before it is populated) can still release its cached world
-     * order; zero-init leaves `world_order` NULL, which `free` accepts. */
-    tessera_scene source_scene = {};
-
     size_t error_offset = 0;
     root = jv_parse((const char *)glb.json, glb.json_len, &error_offset);
     if (!root || root->kind != J_OBJ) {
@@ -274,34 +103,6 @@ optics_gfx_result sg_parse_animation_glb(const tessera_scene *target, const void
     }
     source_node_count =
         nodes_json && nodes_json->kind == J_ARR ? (uint32_t)nodes_json->arr.count : 0;
-    source_nodes = source_node_count ? calloc(source_node_count, sizeof(*source_nodes)) : nullptr;
-    if (source_node_count && !source_nodes) {
-        r = OPTICS_GFX_ERROR_OUT_OF_MEMORY;
-        goto fail;
-    }
-    for (uint32_t i = 0; i < source_node_count; ++i)
-        sg_read_node(jv_arr_at(nodes_json, i), &source_nodes[i]);
-    for (uint32_t i = 0; i < source_node_count; ++i) {
-        const jv *children = jv_obj_get(jv_arr_at(nodes_json, i), "children");
-        if (!children || children->kind != J_ARR)
-            continue;
-        for (size_t j = 0; j < children->arr.count; ++j) {
-            int child = (int)jv_num(jv_arr_at(children, j), -1);
-            if (child >= 0 && (uint32_t)child < source_node_count)
-                source_nodes[child].parent = (int)i;
-        }
-    }
-    source_scene = (tessera_scene){.nodes = source_nodes, .node_count = source_node_count};
-    sg_update_worlds(&source_scene);
-    sg_update_rest_world_rotations(&source_scene);
-    int source_bones[SG_HUMAN_BONE_COUNT];
-    for (int i = 0; i < SG_HUMAN_BONE_COUNT; ++i)
-        source_bones[i] = -1;
-    const jv *extensions = jv_obj_get(root, "extensions");
-    bool vrma = jv_obj_get(extensions, "VRMC_vrm_animation") != nullptr;
-    if (vrma)
-        sg_read_humanoid(root, "VRMC_vrm_animation", false, source_bones);
-
     const jv *animations = jv_obj_get(root, "animations");
     const jv *animation_json = jv_arr_at(animations, 0);
     const jv *channels_json = jv_obj_get(animation_json, "channels");
@@ -355,12 +156,10 @@ optics_gfx_result sg_parse_animation_glb(const tessera_scene *target, const void
             continue; /* weights/morph animation is outside this renderer */
         }
 
-        int bone = source_bone_for_node(source_bones, source_node);
-        if (vrma &&
-            (bone < 0 || path == SG_ANIM_SCALE || (path == SG_ANIM_TRANSLATION && bone != 0)))
+        const jv *name = jv_obj_get(jv_arr_at(nodes_json, (size_t)source_node), "name");
+        if (!name || name->kind != J_STR)
             continue;
-        int target_node = bone >= 0 ? target->human_bones[bone]
-                                    : find_target_by_name(target, source_nodes[source_node].name);
+        int target_node = find_target_by_name(target, name->str.data);
         if (target_node < 0 || (uint32_t)target_node >= target->node_count)
             continue;
 
@@ -419,15 +218,7 @@ optics_gfx_result sg_parse_animation_glb(const tessera_scene *target, const void
             free(channel.values);
             continue;
         }
-        float scale = 1.0f;
-        if (bone == 0) {
-            float source_hips_y = fabsf(source_nodes[source_node].world.m[13]);
-            float target_hips_y = fabsf(target->nodes[target_node].world.m[13]);
-            if (source_hips_y > FLT_EPSILON && target_hips_y > FLT_EPSILON)
-                scale = target_hips_y / source_hips_y;
-        }
-        retarget_channel_values(&channel, &source_nodes[source_node], &target->nodes[target_node],
-                                bone >= 0, bone == 0, scale);
+        normalize_rotation_keys(&channel);
         float last = channel.times[channel.key_count - 1u];
         if (last > animation->duration)
             animation->duration = last;
@@ -438,18 +229,12 @@ optics_gfx_result sg_parse_animation_glb(const tessera_scene *target, const void
         r = OPTICS_GFX_ERROR_UNSUPPORTED;
         goto fail;
     }
-    /* Success: the source-scene scratch and the JSON tree are no longer
-     * needed; ownership of the animation passes to the caller. */
-    free(source_scene.world_order);
-    free_nodes(source_nodes, source_node_count);
     jv_free(root);
     *out = animation;
     return OPTICS_GFX_OK;
 
 fail:
     free_animation(animation);
-    free(source_scene.world_order);
-    free_nodes(source_nodes, source_node_count);
     jv_free(root);
     return r;
 }

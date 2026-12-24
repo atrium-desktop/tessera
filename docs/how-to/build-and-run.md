@@ -34,7 +34,7 @@ or prebuild for a spare Linux VT.
 ./scripts/run-drm-session.sh --no-build
 ```
 
-On a standard checkout the launchers fetch the Optics tag pinned in
+On a standard checkout the launchers fetch the Optics commit pinned in
 `Cargo.toml`, check the commit against `Cargo.lock`, and build the native
 libraries with Meson in release mode. They reuse a private installation in
 `${XDG_CACHE_HOME:-$HOME/.cache}/tessera/optics`. No system installation
@@ -59,19 +59,15 @@ Tessera links three native libraries from the
 release this workspace pins, or build that release once from source:
 
 ```bash
-git clone --branch "v0.0.119" --depth 1 \
-  https://github.com/ming2k/optics.git ../optics
-meson setup ../optics/build ../optics \
-  -Dtests=false -Dbuildtype=debugoptimized
-meson compile -C ../optics/build
-sudo meson install -C ../optics/build
+build_dir=$(mktemp -d)
+python3 -B scripts/dev.py ci-optics "$build_dir/optics"
+sudo meson install --no-rebuild -C "$build_dir/optics/build"
 sudo ldconfig
 pkg-config --modversion optics-gfx optics-ui optics-text
 ```
 
-Each version printed by the last command must equal the release the workspace
-pins (`v0.0.119` here; the `tag` on the `optics-gfx` dependency in `Cargo.toml` is
-authoritative — move both together). Pre-1.0 the Rust bindings and the library
+Each module must report `0.0.124`. The build script checks that the Optics
+`rev` pins in `Cargo.toml` match the commit in `Cargo.lock`. Pre-1.0 the Rust bindings and the library
 `SONAME` reject any other release instead of silently reading a different
 descriptor layout.
 
@@ -256,10 +252,6 @@ binaries. Pass `make install-data DESTDIR=...` to stage only `data/` and
 | `data/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | `/usr/lib/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | core |
 | `data/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | `/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | core |
 | `data/applications/com.hihusky.Tessera.Settings.desktop` | `/usr/share/applications/com.hihusky.Tessera.Settings.desktop` | core |
-| `data/avatars/default/NOTICE` | `/usr/share/tessera/avatars/default/NOTICE` | core |
-| `data/avatars/default/avatar.vrm` | `/usr/share/tessera/avatars/default/avatar.vrm` | core |
-| `data/avatars/default/motions/actions/greeting.vrma` | `/usr/share/tessera/avatars/default/motions/actions/greeting.vrma` | core |
-| `data/avatars/default/motions/idle/breathe.vrma` | `/usr/share/tessera/avatars/default/motions/idle/breathe.vrma` | core |
 | `data/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | `/usr/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | core |
 | `data/pam/tessera-lock` | `/etc/pam.d/tessera-lock` | core |
 | `LICENSE` | `/usr/share/licenses/tessera/LICENSE` | core |
@@ -392,7 +384,7 @@ D-Bus before starting `tessera.service`.
 | Missing an `optics-gfx`, `optics-ui`, or `optics-text` pkg-config file | Install the matching Optics release, or point `PKG_CONFIG_PATH` at its `.pc` files |
 | `error while loading shared libraries: liboptics_gfx*.so` | Run `sudo ldconfig` after installing Optics, or configure the loader cache for your prefix |
 | Building Optics fails because `slangc` is not found | Install Slang 2026.17+ (a recent Vulkan SDK bundles it) and put `slangc` on `PATH` |
-| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics `v0.0.119` validates every shader artifact |
+| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics `0.0.124` validates every shader artifact |
 | Control Center reports the network or Bluetooth service as unavailable (or casting when built with `--features miracast`) | The sibling `tessera-networkd`, `tessera-bluetoothd` (or optional `tessera-castd`) is not built beside the compositor; rebuild it with the command in [Build the source tree](#build-the-source-tree) |
 | `tessera.sock` is already in use, or startup logs `AuditError::Locked` | Another Tessera session of the same user already owns the session state; stop it first, or give this instance its own socket path as described in the [IPC reference](../reference/ipc.md#socket-path) |
 | Black screen from a hardware session | Check the modifier intersection in the log, and on a hybrid-GPU machine select the other card with `TESSERA_DRM_DEVICE` |

@@ -129,15 +129,7 @@ impl UnderlayActivityTracker {
 /// Stable rejection vocabulary for video underlay audit telemetry (ADR-0277).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UnderlayRejectReason {
-    SessionLocked,
-    CapturePending,
-    ApertureFreeze,
-    SurfaceTransition,
-    Vista,
-    Reel,
-    MirrorPresent,
-    WorkspaceGlow,
-    Ink,
+    Scene(super::SceneBlocker),
     OutputTransformed,
     NoCandidate,
     CandidateMismatch,
@@ -156,15 +148,7 @@ pub enum UnderlayRejectReason {
 impl UnderlayRejectReason {
     pub fn label(self) -> &'static str {
         match self {
-            Self::SessionLocked => "session-locked",
-            Self::CapturePending => "capture-pending",
-            Self::ApertureFreeze => "aperture-freeze",
-            Self::SurfaceTransition => "surface-transition",
-            Self::Vista => "vista",
-            Self::Reel => "window-switcher",
-            Self::MirrorPresent => "mirror-present",
-            Self::WorkspaceGlow => "workspace-glow",
-            Self::Ink => "ink",
+            Self::Scene(reason) => reason.label(),
             Self::OutputTransformed => "output-transformed",
             Self::NoCandidate => "no-candidate",
             Self::CandidateMismatch => "candidate-mismatch",
@@ -191,15 +175,7 @@ impl std::fmt::Display for UnderlayRejectReason {
 /// Scene-level facts for evaluating a subsurface underlay candidate.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UnderlaySceneFacts {
-    pub session_locked: bool,
-    pub capture_pending: bool,
-    pub aperture_freeze: bool,
-    pub transition_pending: bool,
-    pub vista_active: bool,
-    pub reel_active: bool,
-    pub mirror_present: bool,
-    pub workspace_glow_active: bool,
-    pub ink_active: bool,
+    pub blocker: Option<super::SceneBlocker>,
     pub output_transformed: bool,
     /// True when any backdrop-blur / glass region overlaps the candidate's
     /// composited rectangle (ADR-0277: glass sampling a transparent hole would
@@ -316,32 +292,8 @@ pub fn plan_underlay(
     candidate: Option<&SurfaceDmabuf>,
     plane: UnderlayPlaneFacts,
 ) -> UnderlayPlan {
-    if scene.session_locked {
-        return UnderlayPlan::rejected(UnderlayRejectReason::SessionLocked);
-    }
-    if scene.capture_pending {
-        return UnderlayPlan::rejected(UnderlayRejectReason::CapturePending);
-    }
-    if scene.aperture_freeze {
-        return UnderlayPlan::rejected(UnderlayRejectReason::ApertureFreeze);
-    }
-    if scene.transition_pending {
-        return UnderlayPlan::rejected(UnderlayRejectReason::SurfaceTransition);
-    }
-    if scene.vista_active {
-        return UnderlayPlan::rejected(UnderlayRejectReason::Vista);
-    }
-    if scene.reel_active {
-        return UnderlayPlan::rejected(UnderlayRejectReason::Reel);
-    }
-    if scene.mirror_present {
-        return UnderlayPlan::rejected(UnderlayRejectReason::MirrorPresent);
-    }
-    if scene.workspace_glow_active {
-        return UnderlayPlan::rejected(UnderlayRejectReason::WorkspaceGlow);
-    }
-    if scene.ink_active {
-        return UnderlayPlan::rejected(UnderlayRejectReason::Ink);
+    if let Some(blocker) = scene.blocker {
+        return UnderlayPlan::rejected(UnderlayRejectReason::Scene(blocker));
     }
     if scene.output_transformed {
         return UnderlayPlan::rejected(UnderlayRejectReason::OutputTransformed);

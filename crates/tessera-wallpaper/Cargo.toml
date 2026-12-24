@@ -27,6 +27,9 @@ optics-ui = { workspace = true, optional = true }
 tessera-image = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 
+[build-dependencies]
+optics-build.workspace = true
+
 [lints]
 workspace = true
 

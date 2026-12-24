@@ -10,7 +10,7 @@ see [Explanation](../explanation/index.md).
 | Page | Purpose |
 |------|---------|
 | [Configuration](config.md) | The `config.toml` schema: fields, key names, modifier names, action names, and defaults |
-| [Persona](persona.md) | Profile defaults, still/VRM source precedence, motion layout, camera parameters, and reload contract |
+| [Persona](persona.md) | Profile defaults, static photo selection, default portrait, and reload contract |
 | [System Shortcuts](keyboard-shortcuts.md) | Default global keyboard, pointer, quit, and VT controls |
 | [Rendering and KMS Planes](rendering.md) | Presentation plans, direct-scanout eligibility, rejection labels, plane roles, state transitions, and diagnostics |
 | [Command-Line Reference](cli.md) | Native `tessera` startup, resource commands, event streams, JSON, and exit-status reference |

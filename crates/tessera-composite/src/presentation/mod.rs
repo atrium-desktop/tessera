@@ -22,13 +22,13 @@ pub use damage::{
 pub(crate) use geometry::try_crop_rgba;
 pub use geometry::{clamp_logical_region, crop_rgba, logical_rect_to_physical};
 pub use overlay::{
-    AuxPlaneChange, AuxPlaneFacts, AuxPlanePlacement, AuxPlaneRole, AuxPlaneState, OverlayPlan,
-    OverlayProofKey, OverlayRejectReason, OverlayRejection, OverlaySceneFacts, OverlaySurfaceFacts,
+    AuxPlaneChange, AuxPlaneFacts, AuxPlanePlacement, AuxPlaneRole, OverlayPlan, OverlayProofKey,
+    OverlayRejectReason, OverlayRejection, OverlaySceneFacts, OverlaySurfaceFacts,
     OverlayTelemetry, aux_plane_transition_damage, intersects_any, plan_overlay,
 };
 pub use plan::{
     BypassPriority, CommittedOutputPlane, OutputPlaneAssignment, OutputPlaneTransition,
-    OutputSceneBlockers, PerOutputPlaneState, PlaneProofCache, PlaneProofKey,
+    OutputSceneBlockers, PerOutputPlaneState, PlaneProofCache, PlaneProofKey, SceneBlocker,
 };
 pub use scanout::{
     DirectScanoutProofKey, PrimaryPlanePlan, SCANOUT_SUSTAINED_BLOCK_WARNING, ScanoutLogEvent,

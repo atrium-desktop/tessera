@@ -318,6 +318,7 @@ impl CompositorRuntime<'_> {
             }
         }
         self.reconcile_presentation_state();
+        self.server.resolve_presentation_feedback();
         alive && !self.shell.should_quit() && !self.quit_requested
     }
 
@@ -718,6 +719,7 @@ impl CompositorRuntime<'_> {
                         &summary,
                         self.host,
                         &self.bypass,
+                        self.server.output_infos(),
                     ));
             }
 
@@ -849,7 +851,7 @@ impl CompositorRuntime<'_> {
             self.host.name(),
             self.frame_count
         );
-        self.device.wait_idle();
+        self.device.wait_idle()?;
         Ok(())
     }
 }
@@ -907,7 +909,28 @@ fn frame_stats_snapshot_from_summary(
     summary: &tessera_composite::presentation::FrameTelemetrySummary,
     host: &Host,
     bypass: &super::state::BypassState,
+    outputs: &[tessera_desktop::output::OutputInfo],
 ) -> tessera_protocol::FrameStatsSnapshot {
+    use tessera_primitives::dmabuf::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
+    let mut plane_inventory: std::collections::BTreeMap<_, _> = outputs
+        .iter()
+        .filter(|o| o.kind.is_physical() && !o.role.is_mirror())
+        .map(|o| {
+            (
+                o.connector.clone(),
+                tessera_protocol::PlaneInventory::default(),
+            )
+        })
+        .collect();
+    for plane in host.aux_planes() {
+        if let Some(stats) = plane_inventory.get_mut(plane.output) {
+            stats.auxiliary += 1;
+            stats.below_primary += u32::from(plane.underlay_zpos.is_some());
+            stats.underlay_capable += u32::from(plane.supports_underlay());
+            stats.nv12 += u32::from(plane.formats.iter().any(|f| f.fourcc == DRM_FORMAT_NV12));
+            stats.p010 += u32::from(plane.formats.iter().any(|f| f.fourcc == DRM_FORMAT_P010));
+        }
+    }
     let plane_rejections = tessera_protocol::PlaneRejectionStats {
         direct_current_block: bypass
             .scanout_telemetry
@@ -946,6 +969,7 @@ fn frame_stats_snapshot_from_summary(
         path_counts_total: frame_path_counts_to_wire(summary.path_counts_total),
         path_counts_window: frame_path_counts_to_wire(summary.path_counts_window),
         plane_rejections,
+        plane_inventory,
         damage_px_window: summary.pixels_window.damage,
         repaint_px_window: summary.pixels_window.repaint,
         target_px_window: summary.pixels_window.target,

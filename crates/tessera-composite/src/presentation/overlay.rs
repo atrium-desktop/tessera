@@ -6,8 +6,8 @@
 //! complete plane set with `TEST_ONLY` before anything bypasses composition
 //! (ADR-0234, ADR-0235).
 //!
-//! The policy is deliberately narrow: one topmost, single-surface, opaque
-//! dma-buf window whose buffer mapping plane `SRC_*`/`CRTC_*` can express
+//! Promote a topmost opaque single-surface window or a proven topmost video
+//! child (ADR-0343) whose buffer mapping plane `SRC_*`/`CRTC_*` can express
 //! (normal transform; a `wp_viewport` crop or scale is allowed and left to
 //! `TEST_ONLY`, ADR-0270), with no chrome or software cursor above it. Video and zero-copy client buffers are the expected first
 //! users. Notifications, menus, shadows, wallpaper, always-on-top bands, and
@@ -27,14 +27,7 @@ use tessera_primitives::SurfaceDmabuf;
 /// Stable rejection vocabulary for overlay audit telemetry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OverlayRejectReason {
-    SessionLocked,
-    CapturePending,
-    ApertureFreeze,
-    SurfaceTransition,
-    Vista,
-    Reel,
-    WorkspaceGlow,
-    Ink,
+    Scene(super::SceneBlocker),
     NoCandidate,
     CandidateMismatch,
     NotTopmost,
@@ -56,14 +49,7 @@ pub enum OverlayRejectReason {
 impl OverlayRejectReason {
     pub fn label(self) -> &'static str {
         match self {
-            Self::SessionLocked => "session-locked",
-            Self::CapturePending => "capture-pending",
-            Self::ApertureFreeze => "aperture-freeze",
-            Self::SurfaceTransition => "surface-transition",
-            Self::Vista => "vista",
-            Self::Reel => "window-switcher",
-            Self::WorkspaceGlow => "workspace-glow",
-            Self::Ink => "ink",
+            Self::Scene(reason) => reason.label(),
             Self::NoCandidate => "no-candidate",
             Self::CandidateMismatch => "candidate-mismatch",
             Self::NotTopmost => "not-topmost",
@@ -97,15 +83,11 @@ impl std::fmt::Display for OverlayRejectReason {
 /// must not intersect chrome or a software cursor.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OverlaySceneFacts {
-    pub session_locked: bool,
-    pub capture_pending: bool,
-    pub aperture_freeze: bool,
-    pub transition_pending: bool,
-    pub vista_active: bool,
-    pub reel_active: bool,
-    pub workspace_glow_active: bool,
-    pub ink_active: bool,
+    pub blocker: Option<super::SceneBlocker>,
     pub candidate_is_topmost: bool,
+    /// Owning window of a child selected from the final client draw.
+    /// A root candidate has no parent bounds.
+    pub child_parent_bounds: Option<Rect>,
     pub dma_buf_surfaces_for_window: usize,
     pub shm_surfaces_for_window: usize,
     /// Protocol overlays (IME popups, drag icons, client cursor surfaces)
@@ -249,8 +231,8 @@ impl AuxPlaneRole {
 }
 
 /// The placement of one active auxiliary-plane output layer (ADR-0314).
-/// `surface_id` changes on every client commit; the placement identity is
-/// everything else.
+/// Surface identity is stable across buffer commits. Switching to a sibling
+/// changes which pixels Primary must paint even at identical geometry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuxPlanePlacement {
     pub window: WindowId,
@@ -291,16 +273,6 @@ impl AuxPlanePlacement {
             primary_zpos: None,
         })
     }
-
-    fn same_placement(&self, other: &Self) -> bool {
-        self.window == other.window
-            && self.output == other.output
-            && self.target == other.target
-            && self.zpos == other.zpos
-            && self.role == other.role
-            && self.primary_zpos == other.primary_zpos
-            && (!self.is_below_primary() || self.surface_id == other.surface_id)
-    }
 }
 
 /// Pure transition result for the runtime overlay state machine.
@@ -324,54 +296,19 @@ impl AuxPlaneChange {
     pub fn requires_primary_repaint(self) -> bool {
         matches!(self, Self::Activated | Self::Replaced | Self::Deactivated)
     }
-}
 
-/// Runtime overlay state. All placement comparison and transition policy lives
-/// here, not in the render/present orchestration.
-#[derive(Debug, Default)]
-pub struct AuxPlaneState {
-    active: Option<AuxPlanePlacement>,
-}
-
-impl AuxPlaneState {
-    pub fn active(&self) -> Option<&AuxPlanePlacement> {
-        self.active.as_ref()
-    }
-
-    pub fn reconcile(&mut self, wanted: Option<AuxPlanePlacement>) -> AuxPlaneChange {
-        match (self.active.take(), wanted) {
-            (None, None) => AuxPlaneChange::None,
-            (None, Some(wanted)) => {
-                self.active = Some(wanted);
-                AuxPlaneChange::Activated
-            }
-            (Some(_), None) => AuxPlaneChange::Deactivated,
-            (Some(mut active), Some(wanted)) => {
-                let change = if active.same_placement(&wanted) {
-                    AuxPlaneChange::Updated
-                } else {
-                    AuxPlaneChange::Replaced
-                };
-                active.surface_id = wanted.surface_id;
-                active.window = wanted.window;
-                active.output = wanted.output;
-                active.target = wanted.target;
-                active.zpos = wanted.zpos;
-                active.role = wanted.role;
-                active.primary_zpos = wanted.primary_zpos;
-                self.active = Some(active);
-                change
-            }
-        }
-    }
-
-    /// Drop the active overlay without a candidate. Used when the candidate
-    /// disappears between planning and presentation.
-    pub fn deactivate(&mut self) -> AuxPlaneChange {
-        if self.active.take().is_some() {
-            AuxPlaneChange::Deactivated
-        } else {
-            AuxPlaneChange::None
+    /// Surface identity selects the excluded draw. Buffer generations never
+    /// participate in equality, so swapping a buffer alone leaves Primary clean.
+    pub(super) fn between(
+        previous: Option<&AuxPlanePlacement>,
+        wanted: Option<&AuxPlanePlacement>,
+    ) -> Self {
+        match (previous, wanted) {
+            (None, None) => Self::None,
+            (None, Some(_)) => Self::Activated,
+            (Some(_), None) => Self::Deactivated,
+            (Some(old), Some(new)) if old == new => Self::Updated,
+            (Some(_), Some(_)) => Self::Replaced,
         }
     }
 }
@@ -394,37 +331,18 @@ pub fn plan_overlay(
     candidate: Option<&SurfaceDmabuf>,
     plane: AuxPlaneFacts,
 ) -> OverlayPlan {
+    let video = scene.child_parent_bounds.is_some()
+        && candidate.is_some_and(|f| tessera_primitives::dmabuf::is_yuv_fourcc(f.drm_format));
     let plausible_candidate = surface.is_some_and(|surface| {
         scene.candidate_is_topmost
-            && scene.dma_buf_surfaces_for_window == 1
-            && scene.shm_surfaces_for_window == 0
+            && (video
+                || (scene.dma_buf_surfaces_for_window == 1 && scene.shm_surfaces_for_window == 0))
             && surface.opaque
             && rect_is_positive(surface.target)
     });
 
-    if scene.session_locked {
-        return OverlayPlan::composite(OverlayRejectReason::SessionLocked, plausible_candidate);
-    }
-    if scene.capture_pending {
-        return OverlayPlan::composite(OverlayRejectReason::CapturePending, plausible_candidate);
-    }
-    if scene.aperture_freeze {
-        return OverlayPlan::composite(OverlayRejectReason::ApertureFreeze, plausible_candidate);
-    }
-    if scene.transition_pending {
-        return OverlayPlan::composite(OverlayRejectReason::SurfaceTransition, plausible_candidate);
-    }
-    if scene.vista_active {
-        return OverlayPlan::composite(OverlayRejectReason::Vista, plausible_candidate);
-    }
-    if scene.reel_active {
-        return OverlayPlan::composite(OverlayRejectReason::Reel, plausible_candidate);
-    }
-    if scene.workspace_glow_active {
-        return OverlayPlan::composite(OverlayRejectReason::WorkspaceGlow, plausible_candidate);
-    }
-    if scene.ink_active {
-        return OverlayPlan::composite(OverlayRejectReason::Ink, plausible_candidate);
+    if let Some(blocker) = scene.blocker {
+        return OverlayPlan::composite(OverlayRejectReason::Scene(blocker), plausible_candidate);
     }
     let Some(surface) = surface else {
         return OverlayPlan::composite(OverlayRejectReason::NoCandidate, false);
@@ -438,7 +356,24 @@ pub fn plan_overlay(
     if !scene.candidate_is_topmost {
         return OverlayPlan::composite(OverlayRejectReason::NotTopmost, plausible_candidate);
     }
-    if scene.shm_surfaces_for_window != 0 {
+    if let Some(parent) = scene.child_parent_bounds {
+        let geometry = &candidate.geometry;
+        if !video
+            || !rect_within(surface.target, parent)
+            || geometry
+                .output_clip
+                .is_some_and(|clip| !rect_within(surface.target, clip))
+            || geometry.transition_opacity.is_some()
+            || geometry.transition_size.is_some()
+            || geometry.minimize_warp.is_some()
+        {
+            return OverlayPlan::composite(
+                OverlayRejectReason::UnsupportedMapping,
+                plausible_candidate,
+            );
+        }
+    }
+    if !video && scene.shm_surfaces_for_window != 0 {
         return OverlayPlan::composite(OverlayRejectReason::ShmSurface, plausible_candidate);
     }
     if scene.client_overlay_count != 0 {
@@ -447,7 +382,7 @@ pub fn plan_overlay(
     if surface.scene_feedback {
         return OverlayPlan::composite(OverlayRejectReason::SceneFeedback, plausible_candidate);
     }
-    if scene.dma_buf_surfaces_for_window != 1 {
+    if !video && scene.dma_buf_surfaces_for_window != 1 {
         return OverlayPlan::composite(OverlayRejectReason::NotSingleSurface, plausible_candidate);
     }
     if !surface.opaque {
@@ -714,6 +649,67 @@ mod tests {
     }
 
     #[test]
+    fn video_child_needs_order_color_and_unobstructed_output() {
+        use tessera_primitives::color::{ColorRange, YuvCoefficients};
+        let mut frame = candidate();
+        frame.drm_format = tessera_primitives::dmabuf::DRM_FORMAT_NV12;
+        let mut facts = scene();
+        facts.dma_buf_surfaces_for_window = 2;
+        facts.shm_surfaces_for_window = 1;
+        let accepted = |s, f: &SurfaceDmabuf| {
+            plan_overlay(s, Some(surface()), Some(f), plane())
+                .rejection()
+                .is_none()
+        };
+        facts.child_parent_bounds = Some(scene().output);
+        assert!(!accepted(facts, &frame));
+        frame.yuv_color = Some((YuvCoefficients::Bt709, ColorRange::Limited));
+        assert!(accepted(facts, &frame));
+        assert!(!accepted(facts, &candidate()));
+        assert!(!accepted(
+            OverlaySceneFacts {
+                child_parent_bounds: Some(rect(0, 0, 300, 300)),
+                ..facts
+            },
+            &frame
+        ));
+        frame.geometry.output_clip = Some(rect(150, 100, 640, 480));
+        assert!(!accepted(facts, &frame));
+        frame.geometry.output_clip = None;
+        frame.geometry.transition_opacity = Some(0.5);
+        assert!(!accepted(facts, &frame));
+        frame.geometry.transition_opacity = None;
+        assert!(!accepted(
+            OverlaySceneFacts {
+                child_parent_bounds: None,
+                ..facts
+            },
+            &frame
+        ));
+        assert!(!accepted(
+            OverlaySceneFacts {
+                chrome_overlaps_candidate: true,
+                ..facts
+            },
+            &frame
+        ));
+        assert!(!accepted(
+            OverlaySceneFacts {
+                client_overlay_count: 1,
+                ..facts
+            },
+            &frame
+        ));
+        assert!(!accepted(
+            OverlaySceneFacts {
+                blocker: Some(crate::presentation::SceneBlocker::MirrorPresent),
+                ..facts
+            },
+            &frame
+        ));
+    }
+
+    #[test]
     fn candidate_must_belong_to_the_surface_window() {
         let mut buffer = candidate();
         buffer.window = Some(WindowId(99));
@@ -865,19 +861,23 @@ mod tests {
     #[test]
     fn scene_gates_reject_before_candidate_selection() {
         let mut facts = scene();
-        facts.session_locked = true;
+        facts.blocker = Some(crate::presentation::SceneBlocker::SessionLocked);
         let plan = plan_overlay(facts, Some(surface()), Some(&candidate()), plane());
         assert_eq!(
             plan.rejection().map(|rejection| rejection.reason),
-            Some(OverlayRejectReason::SessionLocked)
+            Some(OverlayRejectReason::Scene(
+                crate::presentation::SceneBlocker::SessionLocked
+            ))
         );
 
         let mut facts = scene();
-        facts.capture_pending = true;
+        facts.blocker = Some(crate::presentation::SceneBlocker::CapturePending);
         let plan = plan_overlay(facts, Some(surface()), Some(&candidate()), plane());
         assert_eq!(
             plan.rejection().map(|rejection| rejection.reason),
-            Some(OverlayRejectReason::CapturePending)
+            Some(OverlayRejectReason::Scene(
+                crate::presentation::SceneBlocker::CapturePending
+            ))
         );
     }
 
@@ -921,31 +921,18 @@ mod tests {
     #[test]
     fn test_inv_arch_130_placement_identity_excludes_buffer_generation() {
         let first = placement();
-        let mut state = AuxPlaneState::default();
+        let mut sibling = first.clone();
+        sibling.surface_id += 1;
         assert_eq!(
-            state.reconcile(Some(first.clone())),
-            AuxPlaneChange::Activated
+            AuxPlaneChange::between(Some(&first), Some(&sibling)),
+            AuxPlaneChange::Replaced
         );
-
-        let mut updated = first;
-        updated.surface_id = 12;
-        assert_eq!(state.reconcile(Some(updated)), AuxPlaneChange::Updated);
-        assert_eq!(state.active().map(|active| active.surface_id), Some(12));
     }
 
     #[test]
     fn test_inv_arch_131_buffer_only_updates_do_not_damage_primary() {
         let first = placement();
-        let mut state = AuxPlaneState::default();
-        assert!(
-            state
-                .reconcile(Some(first.clone()))
-                .requires_primary_repaint()
-        );
-
-        let mut updated = first;
-        updated.surface_id = 12;
-        let change = state.reconcile(Some(updated));
+        let change = AuxPlaneChange::between(Some(&first), Some(&first));
         assert_eq!(change, AuxPlaneChange::Updated);
         assert!(!change.requires_primary_repaint());
     }
@@ -953,24 +940,17 @@ mod tests {
     #[test]
     fn test_inv_arch_132_placement_transitions_damage_primary() {
         let first = placement();
-        let mut state = AuxPlaneState::default();
-        assert!(
-            state
-                .reconcile(Some(first.clone()))
-                .requires_primary_repaint()
-        );
-
-        let mut moved = first;
+        let mut moved = first.clone();
         moved.target = rect(300, 40, 640, 480);
-        assert!(state.reconcile(Some(moved)).requires_primary_repaint());
-
-        assert!(state.reconcile(None).requires_primary_repaint());
+        assert!(AuxPlaneChange::between(None, Some(&first)).requires_primary_repaint());
+        assert!(AuxPlaneChange::between(Some(&first), Some(&moved)).requires_primary_repaint());
+        assert!(AuxPlaneChange::between(Some(&moved), None).requires_primary_repaint());
     }
 
     #[test]
     fn test_inv_arch_133_rejected_plan_never_enters_overlay_state() {
         let mut facts = scene();
-        facts.session_locked = true;
+        facts.blocker = Some(crate::presentation::SceneBlocker::SessionLocked);
         let plan = plan_overlay(facts, Some(surface()), Some(&candidate()), plane());
         assert!(
             AuxPlanePlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_none()
