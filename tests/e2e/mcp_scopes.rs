@@ -931,7 +931,7 @@ impl NestedHarness {
         let desktop = host.spawn_nested().expect("spawn nested child compositor");
         let outer = host
             .wait_for_window(Duration::from_secs(8), |w| {
-                w.app_id.as_deref() == Some("tessera")
+                w.app_id.as_deref() == Some("tessera") && w.transition.is_none()
             })
             .expect("nested tessera window mapped in host");
         host.focus(outer.id).expect("focus nested window");
@@ -1556,7 +1556,20 @@ fn mcp_desktop_scope_allow_handoff_act_pause_and_escape() {
     assert!(tool_names.contains(&"desktop_act"));
     assert!(tool_names.contains(&"switch_workspace"));
 
-    let before_handoff = harness.host.capture_output_image().unwrap();
+    // Wait for the pairing modal's dimming scrim to finish retiring before
+    // capturing the clean `before_handoff` baseline.
+    let settle_deadline = Instant::now() + Duration::from_secs(2);
+    let mut prev_top = harness.host.capture_output_image().unwrap();
+    let before_handoff = loop {
+        std::thread::sleep(Duration::from_millis(80));
+        let cur = harness.host.capture_output_image().unwrap();
+        if count_diff_pixels(&prev_top, &cur, harness.top_privacy_region(), 4) == 0
+            || Instant::now() >= settle_deadline
+        {
+            break cur;
+        }
+        prev_top = cur;
+    };
 
     // 2. Request temporary desktop control: verify Enter is ignored, then click Allow.
     let start_json =
