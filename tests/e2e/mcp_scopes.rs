@@ -995,7 +995,7 @@ impl NestedHarness {
         let expected_id = ai.send(method, params);
         let modal_region = self.center_modal_region();
         let deadline = Instant::now() + Duration::from_secs(12);
-        let mut last_enter = Instant::now() - Duration::from_secs(1);
+        let mut last_enter = Instant::now() - Duration::from_secs(2);
         loop {
             if let Some(reply) = ai.try_recv() {
                 assert_eq!(reply["id"], expected_id, "unexpected MCP id for {label}");
@@ -1008,7 +1008,7 @@ impl NestedHarness {
             );
             let current = self.host.capture_output_image().unwrap();
             if count_diff_pixels(&baseline, &current, modal_region, 12) > 400
-                && last_enter.elapsed() >= Duration::from_millis(250)
+                && last_enter.elapsed() >= Duration::from_millis(1500)
             {
                 self.host.press_key(EVDEV_KEY_ENTER).unwrap();
                 last_enter = Instant::now();
