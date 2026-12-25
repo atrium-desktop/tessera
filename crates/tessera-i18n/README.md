@@ -1,8 +1,8 @@
 # tessera-i18n
 
 `tessera-i18n` owns locale negotiation and the translated message tables that
-every chrome surface, the standalone Settings application, and the Control
-Center read.
+every chrome surface, the standalone Settings application, and Dial
+ read.
 
 ## Responsibilities
 

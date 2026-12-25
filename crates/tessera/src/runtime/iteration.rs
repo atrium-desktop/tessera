@@ -44,7 +44,7 @@ pub(super) fn queue_app_scan_parts(
     server: &tessera_wayland::Server,
     host: &Host,
     config: Option<&tessera_config::Config>,
-    scanner: &tessera_shell::catalog::Scanner,
+    scanner: &tessera_shell_catalog::Scanner,
     next_app_scan: &mut std::time::Instant,
 ) {
     let scale = effective_icon_scale(
@@ -55,7 +55,7 @@ pub(super) fn queue_app_scan_parts(
         host.scale(),
     );
     let icon_theme = effective_desktop_preferences(config).icon_theme;
-    scanner.request(tessera_shell::catalog::ScanRequest { icon_theme, scale });
+    scanner.request(tessera_shell_catalog::ScanRequest { icon_theme, scale });
     *next_app_scan = std::time::Instant::now() + APP_RESCAN_INTERVAL;
 }
 
@@ -235,7 +235,7 @@ impl CompositorRuntime<'_> {
             queue.expire(self.start.elapsed().as_millis() as u64);
             // One invalidation per iteration covers every mutation path
             // (post, dismissal, expiry, do-not-disturb): history readers
-            // such as the shell's Control Center re-query (ADR-0297).
+            // such as the shell's Dial re-query (ADR-0297).
             let revision = queue.revision();
             if self.published_notifications_revision != Some(revision) {
                 self.published_notifications_revision = Some(revision);

@@ -48,7 +48,7 @@ nested instance, use the same name for startup and socket discovery.
 
 | Variable | Values | Purpose |
 |----------|--------|---------|
-| `TESSERA_PREVIEW` | `control-center` (`control_center`), `skylight`, `vista`, `pivot`, `reel` (`switcher`), `echo` | **Opens the named surface at startup** and isolates dock state in a temporary directory. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
+| `TESSERA_PREVIEW` | `dial` (legacy `control-center`, `control_center`), `echo`, `skylight`, `vista`, `pivot`, `reel` (`switcher`) | **Opens the named surface at startup** and isolates dock state in a temporary directory. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
 | `TESSERA_SETTINGS_TRACE_FRAMES` | `1` | Emits per-frame redraw and timing diagnostics from `tessera-settings`. |
 
 > [!NOTE]
@@ -63,7 +63,6 @@ nested instance, use the same name for startup and socket discovery.
 | Variable | Values | Purpose |
 |----------|--------|---------|
 | `TESSERA_WALLPAPER` | File path | Overrides the configured wallpaper image or video at process startup (not written back to `config.toml`). |
-| `TESSERA_WALLPAPER_MODEL` | `builtin`, path to `.glb` | Overrides the 3D scene wallpaper model. |
 | `TESSERA_COLOR_SCHEME`, `TESSERA_THEME` | `system`, `dark`, `light` | Startup color-scheme override (not written back to `config.toml`). |
 | `TESSERA_ICON_THEME` | Theme name (e.g. `Papirus-Dark`) | Highest-precedence override for application icon theme resolution. |
 

@@ -6,10 +6,10 @@ use std::path::PathBuf;
 
 use tessera_desktop::app::Entry;
 use tessera_desktop::dock::DockPosition;
-use tessera_shell::catalog::{
+use tessera_shell::component::{AppCatalog, PinAction};
+use tessera_shell_catalog::{
     IconCache, apply_pin_actions, materialize_pins_for_manual_edit, resolve_pinned,
 };
-use tessera_shell::component::{AppCatalog, PinAction};
 
 use crate::dock_state::DockStateStore;
 

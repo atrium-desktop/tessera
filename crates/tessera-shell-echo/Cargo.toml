@@ -1,0 +1,31 @@
+[package]
+name = "tessera-shell-echo"
+description = "Echo notification history view and transient banner stack for the Tessera shell"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+optics-ui.workspace = true
+tessera-design.workspace = true
+tessera-desktop.workspace = true
+tessera-i18n.workspace = true
+tessera-shell.workspace = true
+
+[dev-dependencies]
+tessera-shell-preview.workspace = true
+
+[build-dependencies]
+optics-build.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "echo-preview"
+path = "examples/echo-preview.rs"
+test = true

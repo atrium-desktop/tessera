@@ -439,7 +439,7 @@ pub(super) fn draw_shell_panel(
 /// Primary canvas with smooth GPU-antialiased paths.
 pub(super) fn draw_ink_strokes(
     canvas: &optics_gfx::CanvasCommands<'_>,
-    strokes: &[tessera_shell::InkStroke],
+    strokes: &[tessera_shell_compositor::InkStroke],
     scale: f32,
 ) {
     if strokes.is_empty() {
@@ -470,7 +470,8 @@ pub(super) fn draw_ink_strokes(
             ..Default::default()
         };
         match stroke.tool {
-            tessera_shell::InkTool::Pen | tessera_shell::InkTool::Highlighter => {
+            tessera_shell_compositor::InkTool::Pen
+            | tessera_shell_compositor::InkTool::Highlighter => {
                 let Ok(path) = optics_gfx::Path::new(&arena) else {
                     continue;
                 };
@@ -491,7 +492,7 @@ pub(super) fn draw_ink_strokes(
                 }
                 canvas.stroke_path(&path, style, &brush);
             }
-            tessera_shell::InkTool::Arrow => {
+            tessera_shell_compositor::InkTool::Arrow => {
                 if stroke.points.len() < 2 {
                     continue;
                 }
@@ -520,7 +521,7 @@ pub(super) fn draw_ink_strokes(
                 }
                 canvas.stroke_path(&path, style, &brush);
             }
-            tessera_shell::InkTool::Rect => {
+            tessera_shell_compositor::InkTool::Rect => {
                 if stroke.points.len() < 2 {
                     continue;
                 }
@@ -534,7 +535,7 @@ pub(super) fn draw_ink_strokes(
                     canvas.stroke_rrect(rx, ry, rw, rh, 6.0, 6.0, color, stroke.width);
                 }
             }
-            tessera_shell::InkTool::Text => {}
+            tessera_shell_compositor::InkTool::Text => {}
         }
     }
     canvas.restore();
@@ -604,7 +605,7 @@ pub(super) fn draw_lock_scene(
 }
 
 /// Vista scene (M9): the desktop dimmed, then every visible window drawn
-/// as a live thumbnail on the shared `tessera_shell::layout::vista` grid — the exact
+/// as a live thumbnail on the shared `tessera_shell_compositor::layout::vista` grid — the exact
 /// geometry the vista chrome uses for its frames, labels, and hit-testing.
 /// Z-order is preserved bottom-to-top so overlapping thumbnails read like
 /// the desktop stack. `progress` (0..1) is the chrome's reveal animation:
@@ -622,7 +623,7 @@ pub(super) fn draw_vista_scene(
     scale: f32,
     scheme: tessera_desktop::settings::ColorScheme,
     progress: f32,
-    layout: Option<&tessera_shell::layout::vista::VistaLayout>,
+    layout: Option<&tessera_shell_compositor::layout::vista::VistaLayout>,
 ) {
     // Coalesce every SHM upload across rail miniatures and main thumbnails into
     // one Vulkan upload batch (`vkQueueSubmit`) per frame.
@@ -967,7 +968,9 @@ fn draw_vista_window(
         origin: window.position,
         size: window.size,
     };
-    let map = |_, natural| tessera_shell::layout::vista::project_to_viewport(source, cell, natural);
+    let map = |_, natural| {
+        tessera_shell_compositor::layout::vista::project_to_viewport(source, cell, natural)
+    };
     if visible == cell && renderer.is_single_surface_preview(batch, target_id) {
         renderer.draw_preview_window(device, canvas, batch, target_id, &map, style);
     } else {
@@ -984,7 +987,7 @@ fn draw_vista_window(
 }
 
 /// Workspace rail miniatures: each workspace of the output drawn live into
-/// its top-rail tile using the shared `tessera_shell::layout::vista` geometry, so
+/// its top-rail tile using the shared `tessera_shell_compositor::layout::vista` geometry, so
 /// the chrome's tile frames, captions, and hit-testing line up. A tile is
 /// clipped to its rounded rect so miniature surface trees never spill into
 /// neighbouring tiles.
@@ -1003,12 +1006,12 @@ fn draw_workspace_rail_tiles(
     scale: f32,
     progress: f32,
 ) {
-    let tiles = tessera_shell::layout::vista::rail(display, output.workspaces.len());
+    let tiles = tessera_shell_compositor::layout::vista::rail(display, output.workspaces.len());
     if tiles.is_empty() {
         return;
     }
     use tessera_primitives::Rect;
-    use tessera_shell::layout::vista::{project_to_viewport, tile_content};
+    use tessera_shell_compositor::layout::vista::{project_to_viewport, tile_content};
     let source = server
         .output_infos()
         .iter()
@@ -1102,7 +1105,7 @@ pub(super) fn draw_reel_scrim(
     canvas: &optics_gfx::CanvasCommands<'_>,
     logical_size: (u32, u32),
     scale: f32,
-    presentation: &tessera_shell::component::ReelPresentation,
+    presentation: &tessera_shell_compositor::ReelPresentation,
     scheme: tessera_desktop::settings::ColorScheme,
 ) {
     let scrim_alpha = (145.0 * presentation.visibility.clamp(0.0, 1.0)).round() as u8;
@@ -1125,7 +1128,7 @@ pub(super) fn draw_reel_cards(
     server: &tessera_wayland::Server,
     windows: &[tessera_desktop::window::Window],
     scale: f32,
-    presentation: &tessera_shell::component::ReelPresentation,
+    presentation: &tessera_shell_compositor::ReelPresentation,
 ) {
     if windows.is_empty() || presentation.visibility <= 0.001 {
         return;
@@ -1148,7 +1151,7 @@ pub(super) fn draw_reel_cards(
         let shm = server.client_preview_frames_for(&target_set);
         let dmabuf = server.client_preview_dmabuf_frames_for(&target_set);
         let surface_order = server.client_preview_frame_order_for(&target_set);
-        let brightness = tessera_shell::component::preview::content_brightness(
+        let brightness = tessera_shell_compositor::preview::content_brightness(
             presentation.selected,
             card.window,
             presentation.inactive_content_brightness,
@@ -1177,11 +1180,11 @@ fn draw_preview_card_scene(
     shm: &[tessera_primitives::SurfacePixels<'_>],
     dmabuf: &[tessera_primitives::SurfaceDmabuf],
     window: &tessera_desktop::window::Window,
-    card: &tessera_shell::component::PreviewCard,
+    card: &tessera_shell_compositor::PreviewCard,
     opacity: f32,
     brightness: f32,
 ) {
-    let cell = tessera_shell::layout::vista::fit(card.geometry.preview, window.size);
+    let cell = tessera_shell_compositor::layout::vista::fit(card.geometry.preview, window.size);
     let base = window.position;
     let window_size = window.size;
     let target = window.id;

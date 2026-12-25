@@ -28,7 +28,8 @@ native = [
     "window-pacing",
     "dep:tessera-composite",
     "dep:tessera-image",
-    "dep:tessera-shell",
+    "dep:tessera-shell-compositor",
+    "dep:tessera-shell-dial",
     "dep:optics-ui",
     "dep:tessera-dbus",
 ]
@@ -61,9 +62,8 @@ tessera-test-support.workspace = true
 tessera-cast = { workspace = true, optional = true }
 tessera-composite = { workspace = true, optional = true }
 tessera-image = { workspace = true, optional = true }
-tessera-shell = { workspace = true, optional = true, default-features = false, features = [
-    "chrome-tray",
-] }
+tessera-shell-compositor = { workspace = true, optional = true }
+tessera-shell-dial = { workspace = true, optional = true }
 # Direct `optics-ui` edge publishes the local Optics rpaths (including
 # `optics-gfx`) that the test harnesses must re-emit (see `build.rs`).
 optics-ui = { workspace = true, optional = true }

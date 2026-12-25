@@ -238,7 +238,7 @@ impl CompositorRuntime<'_> {
         last_committed_hotspot: (u32, u32),
         last_committed_sprite_size: (u32, u32),
         mirror_cursor_dirty: bool,
-        reel: Option<&tessera_shell::component::ReelPresentation>,
+        reel: Option<&tessera_shell_compositor::ReelPresentation>,
     ) -> Result<PresentationOutcome, Box<dyn std::error::Error>> {
         let mut active_overlays = self.active_overlay_dmabufs();
         if active_overlays.len() != self.bypass.plane_state.aux_count() {
@@ -301,14 +301,9 @@ impl CompositorRuntime<'_> {
             && !self.server.workspace_slide_pending()
             && !self.server.transitions_pending()
             && self.space_use.client_owns_output();
-        let model_active = !wallpaper_occluded
-            && self
-                .wallpaper
-                .as_ref()
-                .is_some_and(wallpaper::Wallpaper::has_model);
         let drew_preview_sources =
             vista_active || reel.is_some() || self.server.workspace_slide_pending();
-        let special_full = drew_preview_sources || model_active;
+        let special_full = drew_preview_sources;
         let shell_composes = self.shell.requires_composition();
         let software_cursor = self.uses_software_cursor();
         let explicit_sync = self.host.explicit_sync();
@@ -383,7 +378,6 @@ impl CompositorRuntime<'_> {
                 vista_progress,
                 vista_layout,
                 wallpaper_occluded,
-                model_active,
                 drew_preview_sources,
                 special_full,
                 shell_composes,

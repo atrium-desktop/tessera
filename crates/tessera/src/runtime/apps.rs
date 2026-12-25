@@ -1,4 +1,4 @@
 //! The compositor's application catalog is the shared
-//! [`tessera_shell::catalog`] (ADR-0297).
+//! [`tessera_shell_catalog`] (ADR-0297, ADR-0349).
 
-pub(super) use tessera_shell::catalog::*;
+pub(super) use tessera_shell_catalog::*;

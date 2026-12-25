@@ -398,7 +398,7 @@ fn apply_wallpaper_edit(
     document: &mut DocumentMut,
     settings: &tessera_desktop::settings::WallpaperSettings,
 ) {
-    use toml_edit::{ArrayOfTables, Item, Table, value};
+    use toml_edit::{Item, Table, value};
 
     let clean = settings.normalized();
     if !document
@@ -413,40 +413,9 @@ fn apply_wallpaper_edit(
     table["mode"] = value(clean.mode.as_str());
     table["pause_on_battery"] = value(clean.pause_on_battery);
 
-    // Clear mode-specific keys so the resulting table always obeys the
-    // strict per-mode schema validator.
     let _ = table.remove("source");
-    let _ = table.remove("background");
-    let _ = table.remove("max_shift");
-    let _ = table.remove("transition_ms");
-    let _ = table.remove("layer");
-
-    match clean.mode {
-        WallpaperMode::Image | WallpaperMode::Video => {
-            if let Some(src) = clean.source {
-                table["source"] = value(src);
-            }
-        }
-        WallpaperMode::ThreeD => {
-            if let Some(src) = clean.source {
-                table["source"] = value(src);
-            }
-            if let Some(bg) = clean.background {
-                table["background"] = value(bg);
-            }
-        }
-        WallpaperMode::Parallax => {
-            table["max_shift"] = value(f64::from(clean.max_shift));
-            table["transition_ms"] = value(i64::from(clean.transition_ms));
-            let mut layers = ArrayOfTables::new();
-            for layer in clean.layers {
-                let mut entry = Table::new();
-                entry["path"] = value(layer.path);
-                entry["depth"] = value(f64::from(layer.depth));
-                layers.push(entry);
-            }
-            table["layer"] = Item::ArrayOfTables(layers);
-        }
+    if let Some(src) = clean.source {
+        table["source"] = value(src);
     }
 }
 

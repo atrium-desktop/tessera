@@ -494,7 +494,7 @@ fn shell_panel_blocks_lower_floating_window_resize_halo_and_cursor() {
     assert_eq!(server.compositor_cursor_shape(), Some(18)); // e-resize
     assert!(server.state.pointer_focus.is_null());
 
-    // Summon chrome (e.g., Dock or Control Center) covering that edge while
+    // Summon chrome (e.g., Dock or Dial) covering that edge while
     // the pointer stays stationary: the shell panel must immediately claim
     // focus and suppress the lower window's resize cursor.
     panel.input_region(&client, &[(0, 0, 640, 480)]);

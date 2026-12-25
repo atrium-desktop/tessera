@@ -10,7 +10,7 @@ chrome components on top of optics-ui.
   the offline gallery and integration examples.
 
 - Map opaque roles from `tessera-theme` to Optics in `colors` and expose
-  `ProductColors`, `ControlCenterColors`, `SceneColors`, and `DockColors` roles.
+  `ProductColors`, `DialColors`, `SceneColors`, and `DockColors` roles.
 - Define radii, stroke widths, the chrome type scale, and role-based
   presentation policies in `tokens`.
 - Own the scheme palettes for chrome surfaces, the compositor scene (clear
@@ -44,7 +44,7 @@ let design = tessera_design::Design::dark();
 let theme = tessera_design::themes::menu(frame.theme(), &design);
 let dock = tessera_design::materials::surface(&design, tessera_design::SurfaceRole::Dock);
 let popover = tessera_design::materials::popover(&design);
-let panel_colors = design.control_center_colors();
+let panel_colors = design.dial_colors();
 let preview_style = design
     .surfaces
     .for_role(tessera_design::SurfaceRole::FloatingPanel);

@@ -1,6 +1,18 @@
 use super::isolated_test_server;
 use crate::Server;
 
+fn permit_anonymous_clipboard_control(server: &mut Server) {
+    use tessera_authority::authority::{Action, GrantLifecycle, PolicySet, Principal, Resource};
+    server.policy_engine_mut().set_policy(
+        &Principal::Anonymous,
+        PolicySet::default().permit(
+            Action::ClipboardControl,
+            Resource::Session,
+            GrantLifecycle::Session,
+        ),
+    );
+}
+
 /// wl-clipboard prefers ext-data-control when the compositor offers it and
 /// then never creates its invisible 1x1 focus-helper toplevel (ADR-0133).
 /// This test runs the real `wl-copy`/`wl-paste` against the real server and
@@ -13,7 +25,6 @@ fn wl_clipboard_roundtrips_without_creating_a_window() {
     use std::io::Read as _;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
-    use tessera_authority::authority::{Action, GrantLifecycle, PolicySet, Principal, Resource};
 
     struct Client(Child);
     impl Drop for Client {
@@ -35,14 +46,7 @@ fn wl_clipboard_roundtrips_without_creating_a_window() {
 
     // Only the two clients on this private test display may use data control.
     // The registry test separately checks default denial on ordinary displays.
-    server.policy_engine_mut().set_policy(
-        &Principal::Anonymous,
-        PolicySet::default().permit(
-            Action::ClipboardControl,
-            Resource::Session,
-            GrantLifecycle::Session,
-        ),
-    );
+    permit_anonymous_clipboard_control(&mut server);
 
     let command = |name: &str| {
         let mut cmd = Command::new(name);
@@ -66,7 +70,7 @@ fn wl_clipboard_roundtrips_without_creating_a_window() {
         if let Some(selection) = server
             .state
             .seat_runtime(crate::HUMAN_SEAT)
-            .and_then(|seat| seat.selection.as_ref())
+            .and_then(|seat| seat.clipboard.selection())
         {
             assert_eq!(
                 selection.source_kind,
@@ -135,6 +139,7 @@ fn wl_paste_reads_a_wl_data_device_selection() {
     let (_build, bin) =
         super::build_client_probe("clipboard_probe.c", &["stable/xdg-shell/xdg-shell.xml"]);
     let (runtime_dir, mut server) = isolated_test_server();
+    permit_anonymous_clipboard_control(&mut server);
 
     let mut probe = std::process::Command::new(bin)
         .env("XDG_RUNTIME_DIR", runtime_dir.path())
@@ -230,6 +235,7 @@ fn focused_client_reads_a_wl_copy_selection() {
     let (_build, bin) =
         super::build_client_probe("clipboard_probe.c", &["stable/xdg-shell/xdg-shell.xml"]);
     let (runtime_dir, mut server) = isolated_test_server();
+    permit_anonymous_clipboard_control(&mut server);
 
     // 1. The GUI client maps, takes focus, and listens on its data device.
     let mut probe = std::process::Command::new(bin)
@@ -332,6 +338,7 @@ fn focused_client_reads_a_wl_copy_selection() {
 #[ignore = "requires wl-clipboard with ext-data-control support"]
 fn primary_selection_clear_does_not_touch_the_regular_clipboard() {
     let (runtime_dir, mut server) = isolated_test_server();
+    permit_anonymous_clipboard_control(&mut server);
 
     let run = |server: &mut Server, args: &[&str]| {
         let mut child = std::process::Command::new("wl-copy")
@@ -387,4 +394,572 @@ fn primary_selection_clear_does_not_touch_the_regular_clipboard() {
         "regular-payload",
         "clearing the primary selection must not clear the regular clipboard"
     );
+}
+
+// ----- Fast in-process Wayland protocol regression tests --------------------
+
+mod protocol_regressions {
+    use super::*;
+    use crate::{HUMAN_SEAT, SeatCapabilities, SeatRuntime};
+    use std::io::Read as _;
+    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use wayland_client::protocol::{
+        wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
+        wl_data_source, wl_keyboard, wl_registry, wl_seat, wl_surface,
+    };
+    use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+    use wayland_protocols::ext::data_control::v1::client::{
+        ext_data_control_device_v1, ext_data_control_manager_v1, ext_data_control_offer_v1,
+        ext_data_control_source_v1,
+    };
+    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+    #[derive(Default)]
+    struct ClipPeer {
+        globals: Vec<(u32, String, u32)>,
+        wl_source_cancelled: usize,
+        dc_source_cancelled: usize,
+        /// `true` for a non-null offer, `false` for `selection(null)`.
+        wl_selections: Vec<bool>,
+        dc_selections: Vec<bool>,
+        last_wl_offer: Option<wl_data_offer::WlDataOffer>,
+        event_order: Vec<&'static str>,
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for ClipPeer {
+        fn event(
+            state: &mut Self,
+            _: &wl_registry::WlRegistry,
+            event: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+            {
+                state.globals.push((name, interface, version));
+            }
+        }
+    }
+
+    impl Dispatch<wl_callback::WlCallback, Arc<AtomicBool>> for ClipPeer {
+        fn event(
+            _: &mut Self,
+            _: &wl_callback::WlCallback,
+            _: wl_callback::Event,
+            done: &Arc<AtomicBool>,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            done.store(true, Ordering::SeqCst);
+        }
+    }
+
+    wayland_client::delegate_noop!(ClipPeer: ignore wl_compositor::WlCompositor);
+    wayland_client::delegate_noop!(ClipPeer: ignore wl_surface::WlSurface);
+    wayland_client::delegate_noop!(ClipPeer: ignore wl_seat::WlSeat);
+    wayland_client::delegate_noop!(ClipPeer: ignore wl_data_device_manager::WlDataDeviceManager);
+    wayland_client::delegate_noop!(ClipPeer: ignore wl_data_offer::WlDataOffer);
+    wayland_client::delegate_noop!(ClipPeer: ignore ext_data_control_manager_v1::ExtDataControlManagerV1);
+    wayland_client::delegate_noop!(ClipPeer: ignore ext_data_control_offer_v1::ExtDataControlOfferV1);
+    wayland_client::delegate_noop!(ClipPeer: ignore xdg_wm_base::XdgWmBase);
+    wayland_client::delegate_noop!(ClipPeer: ignore xdg_surface::XdgSurface);
+    wayland_client::delegate_noop!(ClipPeer: ignore xdg_toplevel::XdgToplevel);
+
+    impl Dispatch<wl_data_source::WlDataSource, ()> for ClipPeer {
+        fn event(
+            state: &mut Self,
+            _: &wl_data_source::WlDataSource,
+            event: wl_data_source::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if matches!(event, wl_data_source::Event::Cancelled) {
+                state.wl_source_cancelled += 1;
+            }
+        }
+    }
+
+    impl Dispatch<wl_data_device::WlDataDevice, ()> for ClipPeer {
+        fn event(
+            state: &mut Self,
+            _: &wl_data_device::WlDataDevice,
+            event: wl_data_device::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wl_data_device::Event::Selection { id } = event {
+                state.wl_selections.push(id.is_some());
+                state.event_order.push("selection");
+                state.last_wl_offer = id;
+            }
+        }
+        wayland_client::event_created_child!(ClipPeer, wl_data_device::WlDataDevice, [
+            wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ()),
+        ]);
+    }
+
+    impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClipPeer {
+        fn event(
+            state: &mut Self,
+            _: &wl_keyboard::WlKeyboard,
+            event: wl_keyboard::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if matches!(event, wl_keyboard::Event::Enter { .. }) {
+                state.event_order.push("keyboard_enter");
+            }
+        }
+    }
+
+    impl Dispatch<ext_data_control_source_v1::ExtDataControlSourceV1, ()> for ClipPeer {
+        fn event(
+            state: &mut Self,
+            _: &ext_data_control_source_v1::ExtDataControlSourceV1,
+            event: ext_data_control_source_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if matches!(event, ext_data_control_source_v1::Event::Cancelled) {
+                state.dc_source_cancelled += 1;
+            }
+        }
+    }
+
+    impl Dispatch<ext_data_control_device_v1::ExtDataControlDeviceV1, ()> for ClipPeer {
+        fn event(
+            state: &mut Self,
+            _: &ext_data_control_device_v1::ExtDataControlDeviceV1,
+            event: ext_data_control_device_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let ext_data_control_device_v1::Event::Selection { id } = event {
+                state.dc_selections.push(id.is_some());
+            }
+        }
+        wayland_client::event_created_child!(
+            ClipPeer,
+            ext_data_control_device_v1::ExtDataControlDeviceV1,
+            [
+                ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (
+                    ext_data_control_offer_v1::ExtDataControlOfferV1,
+                    ()
+                ),
+            ]
+        );
+    }
+
+    struct ClipClient {
+        connection: Connection,
+        queue: EventQueue<ClipPeer>,
+        peer: ClipPeer,
+        registry: wl_registry::WlRegistry,
+    }
+
+    impl ClipClient {
+        fn new(server: &mut Server) -> Self {
+            let stream = server.connect_client().unwrap();
+            let connection = Connection::from_socket(stream).unwrap();
+            let queue = connection.new_event_queue();
+            let registry = connection.display().get_registry(&queue.handle(), ());
+            let mut client = Self {
+                connection,
+                queue,
+                peer: ClipPeer::default(),
+                registry,
+            };
+            assert!(client.roundtrip(server), "initial registry sync");
+            client
+        }
+
+        fn roundtrip(&mut self, server: &mut Server) -> bool {
+            let done = Arc::new(AtomicBool::new(false));
+            self.connection
+                .display()
+                .sync(&self.queue.handle(), Arc::clone(&done));
+            for _ in 0..200 {
+                if self.connection.flush().is_err() {
+                    return false;
+                }
+                server.dispatch();
+                if let Some(guard) = self.connection.prepare_read()
+                    && let Err(error) = guard.read()
+                    && !matches!(
+                        error,
+                        wayland_client::backend::WaylandError::Io(ref io)
+                            if io.kind() == std::io::ErrorKind::WouldBlock
+                    )
+                {
+                    return false;
+                }
+                if self.queue.dispatch_pending(&mut self.peer).is_err() {
+                    return false;
+                }
+                if done.load(Ordering::SeqCst) {
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn bind<I: Proxy + 'static>(&self, interface: &str) -> I
+        where
+            ClipPeer: Dispatch<I, ()>,
+        {
+            let (name, version) = self
+                .peer
+                .globals
+                .iter()
+                .find(|(_, n, _)| n == interface)
+                .map(|(id, _, v)| (*id, *v))
+                .unwrap_or_else(|| panic!("missing global {interface}"));
+            self.registry.bind::<I, (), ClipPeer>(
+                name,
+                version.min(I::interface().version),
+                &self.queue.handle(),
+                (),
+            )
+        }
+    }
+
+    fn test_server() -> Server {
+        Server::create_display(
+            crate::server::SocketSpec::None,
+            true,
+            true,
+            Vec::new(),
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rejected_set_selection_cancels_source_and_preserves_existing_clipboard() {
+        let mut server = test_server();
+        server
+            .set_clipboard_data(
+                HUMAN_SEAT,
+                vec![("text/plain".into(), b"existing".to_vec())],
+            )
+            .unwrap();
+
+        let mut client = ClipClient::new(&mut server);
+        let seat: wl_seat::WlSeat = client.bind("wl_seat");
+        let ddm: wl_data_device_manager::WlDataDeviceManager =
+            client.bind("wl_data_device_manager");
+        let qh = client.queue.handle();
+        let dev = ddm.get_data_device(&seat, &qh, ());
+        let src = ddm.create_data_source(&qh, ());
+        src.offer("text/plain".into());
+        // Client does not hold keyboard focus -> set_selection must be rejected
+        // and must post `cancelled` so the client does not believe it owns the
+        // selection.
+        dev.set_selection(Some(&src), 1);
+        assert!(client.roundtrip(&mut server));
+
+        assert_eq!(client.peer.wl_source_cancelled, 1);
+        let owned = server
+            .state
+            .seat_runtime(HUMAN_SEAT)
+            .unwrap()
+            .clipboard
+            .selection()
+            .unwrap()
+            .owned
+            .as_ref()
+            .unwrap();
+        assert_eq!(&*owned.payload("text/plain").unwrap(), b"existing");
+    }
+
+    #[test]
+    fn focus_leave_and_same_client_switch_do_not_emit_spurious_null_selection() {
+        let mut server = test_server();
+        server
+            .set_clipboard_data(HUMAN_SEAT, vec![("text/plain".into(), b"keep-me".to_vec())])
+            .unwrap();
+
+        let mut client = ClipClient::new(&mut server);
+        let compositor: wl_compositor::WlCompositor = client.bind("wl_compositor");
+        let seat: wl_seat::WlSeat = client.bind("wl_seat");
+        let ddm: wl_data_device_manager::WlDataDeviceManager =
+            client.bind("wl_data_device_manager");
+        let qh = client.queue.handle();
+        let _dev = ddm.get_data_device(&seat, &qh, ());
+        let _s1 = compositor.create_surface(&qh, ());
+        let _s2 = compositor.create_surface(&qh, ());
+        assert!(client.roundtrip(&mut server));
+
+        let surfaces: Vec<*mut crate::ffi::wl_resource> = server
+            .state
+            .surfaces
+            .iter()
+            .copied()
+            .filter(|p| !p.is_null())
+            .map(|p| unsafe { (*p).resource })
+            .collect();
+        assert_eq!(surfaces.len(), 2);
+
+        client.peer.wl_selections.clear();
+        // Focus surface 1 -> advertise selection once.
+        server.state.keyboard_focus = surfaces[0];
+        unsafe {
+            crate::protocol::data_device_focus_changed(
+                server.state.as_mut(),
+                std::ptr::null_mut(),
+                surfaces[0],
+            );
+        }
+        assert!(client.roundtrip(&mut server));
+        assert_eq!(client.peer.wl_selections, vec![true]);
+
+        // Focus moves from surface 1 to surface 2 (same client) -> no churn,
+        // no transient selection(null).
+        server.state.keyboard_focus = surfaces[1];
+        unsafe {
+            crate::protocol::data_device_focus_changed(
+                server.state.as_mut(),
+                surfaces[0],
+                surfaces[1],
+            );
+        }
+        assert!(client.roundtrip(&mut server));
+        assert_eq!(client.peer.wl_selections, vec![true]);
+
+        // Focus leaves client -> no spurious selection(null).
+        server.state.keyboard_focus = std::ptr::null_mut();
+        unsafe {
+            crate::protocol::data_device_focus_changed(
+                server.state.as_mut(),
+                surfaces[1],
+                std::ptr::null_mut(),
+            );
+        }
+        assert!(client.roundtrip(&mut server));
+        assert_eq!(client.peer.wl_selections, vec![true]);
+    }
+
+    #[test]
+    fn destroying_wl_data_source_notifies_ext_data_control_clients() {
+        let mut server = test_server();
+        permit_anonymous_clipboard_control(&mut server);
+
+        let mut gui = ClipClient::new(&mut server);
+        let compositor: wl_compositor::WlCompositor = gui.bind("wl_compositor");
+        let gui_seat: wl_seat::WlSeat = gui.bind("wl_seat");
+        let ddm: wl_data_device_manager::WlDataDeviceManager = gui.bind("wl_data_device_manager");
+        let gui_qh = gui.queue.handle();
+        let gui_dev = ddm.get_data_device(&gui_seat, &gui_qh, ());
+        let _surface = compositor.create_surface(&gui_qh, ());
+        assert!(gui.roundtrip(&mut server));
+
+        let surface_res = unsafe { (*server.state.surfaces[0]).resource };
+        server.state.keyboard_focus = surface_res;
+
+        let mut mgr = ClipClient::new(&mut server);
+        let mgr_seat: wl_seat::WlSeat = mgr.bind("wl_seat");
+        let dcm: ext_data_control_manager_v1::ExtDataControlManagerV1 =
+            mgr.bind("ext_data_control_manager_v1");
+        let mgr_qh = mgr.queue.handle();
+        let _dc_dev = dcm.get_data_device(&mgr_seat, &mgr_qh, ());
+        assert!(mgr.roundtrip(&mut server));
+        mgr.peer.dc_selections.clear();
+
+        // GUI client sets selection -> data-control manager sees Some(offer).
+        let src = ddm.create_data_source(&gui_qh, ());
+        src.offer("text/plain".into());
+        gui_dev.set_selection(Some(&src), 1);
+        assert!(gui.roundtrip(&mut server));
+        assert!(mgr.roundtrip(&mut server));
+        assert_eq!(mgr.peer.dc_selections, vec![true]);
+
+        // GUI client destroys its wl_data_source -> data-control manager must
+        // receive selection(null).
+        src.destroy();
+        assert!(gui.roundtrip(&mut server));
+        assert!(mgr.roundtrip(&mut server));
+        assert_eq!(mgr.peer.dc_selections, vec![true, false]);
+    }
+
+    #[test]
+    fn ext_data_control_set_primary_selection_cancels_source_without_touching_clipboard() {
+        let mut server = test_server();
+        permit_anonymous_clipboard_control(&mut server);
+        server
+            .set_clipboard_data(
+                HUMAN_SEAT,
+                vec![("text/plain".into(), b"keep-regular".to_vec())],
+            )
+            .unwrap();
+
+        let mut mgr = ClipClient::new(&mut server);
+        let seat: wl_seat::WlSeat = mgr.bind("wl_seat");
+        let dcm: ext_data_control_manager_v1::ExtDataControlManagerV1 =
+            mgr.bind("ext_data_control_manager_v1");
+        let qh = mgr.queue.handle();
+        let dc_dev = dcm.get_data_device(&seat, &qh, ());
+        let primary_src = dcm.create_data_source(&qh, ());
+        primary_src.offer("text/plain".into());
+        dc_dev.set_primary_selection(Some(&primary_src));
+        assert!(mgr.roundtrip(&mut server));
+
+        assert_eq!(mgr.peer.dc_source_cancelled, 1);
+        let owned = server
+            .state
+            .seat_runtime(HUMAN_SEAT)
+            .unwrap()
+            .clipboard
+            .selection()
+            .unwrap()
+            .owned
+            .as_ref()
+            .unwrap();
+        assert_eq!(&*owned.payload("text/plain").unwrap(), b"keep-regular");
+    }
+
+    #[test]
+    fn cross_domain_migration_revokes_compositor_owned_offer_snapshots() {
+        let mut server = test_server();
+        let agent = server
+            .state
+            .authority
+            .create_agent_interaction_domain("agent", SeatCapabilities::POINTER_KEYBOARD);
+        server.state.insert_extra_seat(
+            agent.seat,
+            Box::new(SeatRuntime::new(
+                agent.seat,
+                agent.interaction_domain,
+                agent.principal,
+                SeatCapabilities::POINTER_KEYBOARD,
+            )),
+        );
+        server
+            .set_clipboard_data(
+                HUMAN_SEAT,
+                vec![("image/png".into(), b"secret-png".to_vec())],
+            )
+            .unwrap();
+
+        let mut client = ClipClient::new(&mut server);
+        let compositor: wl_compositor::WlCompositor = client.bind("wl_compositor");
+        let seat: wl_seat::WlSeat = client.bind("wl_seat");
+        let ddm: wl_data_device_manager::WlDataDeviceManager =
+            client.bind("wl_data_device_manager");
+        let qh = client.queue.handle();
+        let _dev = ddm.get_data_device(&seat, &qh, ());
+        let _surface = compositor.create_surface(&qh, ());
+        assert!(client.roundtrip(&mut server));
+
+        let surface_res = unsafe { (*server.state.surfaces[0]).resource };
+        let wl_client = unsafe { crate::ffi::wl_resource_get_client(surface_res) };
+        server.state.keyboard_focus = surface_res;
+        unsafe {
+            crate::protocol::data_device_focus_changed(
+                server.state.as_mut(),
+                std::ptr::null_mut(),
+                surface_res,
+            );
+        }
+        assert!(client.roundtrip(&mut server));
+        let offer = client
+            .peer
+            .last_wl_offer
+            .take()
+            .expect("focused client received compositor-owned offer");
+
+        // Migrate client to the agent seat: previously issued offers must have
+        // their compositor-owned snapshots revoked.
+        let client_id = server.state.clients[&(wl_client as usize)];
+        unsafe {
+            server
+                .state
+                .migrate_compatibility_resources(client_id, agent.seat);
+        }
+
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+        let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        offer.receive("image/png".into(), write_fd.as_fd());
+        drop(write_fd);
+        assert!(client.roundtrip(&mut server));
+
+        let mut buf = Vec::new();
+        std::fs::File::from(read_fd).read_to_end(&mut buf).unwrap();
+        assert!(
+            buf.is_empty(),
+            "migrated client must not read revoked compositor-owned clipboard snapshot"
+        );
+    }
+
+    #[test]
+    fn unfocused_client_does_not_receive_selection_null_on_background_clipboard_update() {
+        let mut server = test_server();
+        let mut unfocused = ClipClient::new(&mut server);
+        let seat: wl_seat::WlSeat = unfocused.bind("wl_seat");
+        let ddm: wl_data_device_manager::WlDataDeviceManager =
+            unfocused.bind("wl_data_device_manager");
+        let qh = unfocused.queue.handle();
+        let _dev = ddm.get_data_device(&seat, &qh, ());
+        assert!(unfocused.roundtrip(&mut server));
+        unfocused.peer.wl_selections.clear();
+
+        // Updating the clipboard while `unfocused` has no keyboard focus must
+        // not emit selection(null) to it.
+        server
+            .set_clipboard_data(
+                HUMAN_SEAT,
+                vec![("text/plain".into(), b"background-copy".to_vec())],
+            )
+            .unwrap();
+        assert!(unfocused.roundtrip(&mut server));
+        assert!(
+            unfocused.peer.wl_selections.is_empty(),
+            "unfocused client unexpectedly received selection events: {:?}",
+            unfocused.peer.wl_selections
+        );
+    }
+
+    #[test]
+    fn selection_is_advertised_before_keyboard_enter() {
+        let mut server = test_server();
+        server
+            .set_clipboard_data(HUMAN_SEAT, vec![("text/plain".into(), b"ready".to_vec())])
+            .unwrap();
+
+        let mut client = ClipClient::new(&mut server);
+        let compositor: wl_compositor::WlCompositor = client.bind("wl_compositor");
+        let wm_base: xdg_wm_base::XdgWmBase = client.bind("xdg_wm_base");
+        let seat: wl_seat::WlSeat = client.bind("wl_seat");
+        let ddm: wl_data_device_manager::WlDataDeviceManager =
+            client.bind("wl_data_device_manager");
+        let qh = client.queue.handle();
+        let _kb = seat.get_keyboard(&qh, ());
+        let _dev = ddm.get_data_device(&seat, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        let xdg_surf = wm_base.get_xdg_surface(&surface, &qh, ());
+        let _toplevel = xdg_surf.get_toplevel(&qh, ());
+        surface.commit();
+        assert!(client.roundtrip(&mut server));
+        client.peer.event_order.clear();
+
+        let surface_res = unsafe { (*server.state.surfaces[0]).resource };
+        server.change_keyboard_focus(surface_res);
+        assert!(client.roundtrip(&mut server));
+        assert_eq!(client.peer.event_order, vec!["selection", "keyboard_enter"]);
+    }
 }

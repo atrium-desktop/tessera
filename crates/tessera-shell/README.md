@@ -1,87 +1,47 @@
 # tessera-shell
 
-`tessera-shell` is the chrome library both chrome hosts share: the
-compositor, which hosts trusted and scene-dependent chrome, and the
-supervised `tessera-shell` process (`tessera-shell-client`), which hosts the
-ordinary chrome (ADR-0297). It exposes user interaction as typed intents to
-the hosting loop.
+`tessera-shell` is the pure, zero-feature chrome host shared by both chrome
+hosts in Tessera: the `tessera` compositor (via `tessera-shell-compositor`)
+and the supervised `tessera-shell` process (`tessera-shell-client`, via the
+ordinary chrome crates) ([ADR-0021](../../docs/adr/0021-chrome-component-trait.md),
+[ADR-0297](../../docs/adr/0297-shell-client-panel-role-and-supervision.md),
+[ADR-0349](../../docs/adr/0349-modular-shell-chrome-crates-and-component-previews.md)).
 
 ## Responsibilities
 
-- Own the optics-ui context bound to the hosting process's gfx device.
-- Host pluggable `Chrome` components in a defined render order.
-- Own the shared chrome contract — `Chrome`, `ChromeCommand`, `ChromeUpdate`,
-  `ChromeEvents`, and the `AppCatalog` snapshot — and provide the built-in
-  chrome components (`dock`, `pivot`, `control_center`, and `echo`) under
-  `components/`. Persistent settings are not chrome: they live in the
-  standalone `tessera-settings` application.
-- Provide the shared live-preview card model, hit-testing, optical focus,
-  brightness hierarchy, and foreground materials used by Dock previews and
-  Reel.
-- Provide the shared modal-application layout and material primitive used by
-  compositor-owned application components.
-- Re-export the optional `persona` feature wrapping `tessera-avatar`, which
-  owns `persona::Profile` and the shared static portrait and
-  transactional-reload runtime used by the lock screen and Control Center.
-- Draw Pivot, Echo notification banners and history, Vista, Reel, Aperture
-  screen capture, Ink screen annotation, the Interaction Domain transfer shelf,
-  and trusted Agent operation feedback.
-- Answer each component's input region (`Chrome::input_region`) for a host
-  that routes the pointer by region, and provide the shared application
-  catalog (`catalog`, feature `app-catalog`).
-- Consume window, workspace, Interaction Domain, application, notification, and input
-  snapshots.
-- Report focus, minimize, close, launch, workspace, and notification intents
-  plus optimistic Interaction Domain lifecycle and authority-transfer intents.
+- Own the `optics-ui` context bound to the hosting process's `optics-gfx` device
+  and drive quiescent scene capture, damage assessment, and backdrop body
+  collection.
+- Define the component-agnostic [`Chrome`](src/component/mod.rs) trait (`Chrome: Any`),
+  [`ChromeLayer`](src/component/mod.rs), [`ChromeExclusivity`](src/component/mod.rs),
+  broadcast [`ChromeCommand`](src/component/mod.rs), [`ChromeUpdate`](src/component/mod.rs),
+  and cross-cutting [`ChromeEvents`](src/component/mod.rs).
+- Provide typed component access on `Shell` (`component<T>()`,
+  `component_mut<T>()`, `with_component_mut`, `with_component_events`) so each
+  component owns its own commands, queries, and event drains without leaking
+  into the core host.
+- Provide shared chrome UI primitives: `widgets` (including `widgets::motion`
+  for `INV-ARCH-49`), `sheet`, `callout`, `privacy_slot`, and `scene`.
 
 ## Boundaries
 
-Chrome components do not mutate Wayland state, discover or spawn applications,
-or issue presentation commands. The executable drains their intents into
-`tessera-wayland` and `tessera-launch-services`, while `tessera-platform` and gfx own presentation.
-Product-specific tokens and materials come from `tessera-design`; generic UI
-behavior remains in optics-ui.
-
-Persona fields are display content, never authenticated Actor identity. The
-portrait backend chooses and prepares content; each host owns its
-geometry and fallback style. See the
-[Persona Reference](../../docs/reference/persona.md).
-
-## Runtime Effect
-
-Each shell frame draws overlays above client content, reports edge reservations
-for tiled work areas, and tells the event loop whether chrome captures input or
-has an animation in flight. The launcher and Pivot request backdrop blur; the
-executable captures a live quarter-resolution desktop and applies a fixed-cost
-multi-resolution filter while the shell renders the catalog surfaces above it.
-Modal chrome suppresses covered components; the launcher opts in as modal and
-persistent chrome such as the dock explicitly remains available during that
-presentation.
-Vista supports click-to-focus and drag-to-transfer. A window dropped on a
-Interaction Domain emits one interaction-group transfer intent; the shell never mutates
-Wayland or authority state directly.
-Successfully applied Interaction Domain input is projected through a separate,
-non-interactive Agent crosshair and operation label over read-only human
-mirrors. Positionless or hidden-target activity uses a background pill. The
-layer never changes the physical XDG cursor, never exposes key contents, and is
-outside directed Interaction Domain capture.
-
-## Use
-
-Create one `Shell` from a live gfx device pointer, register the required
-`Chrome` components, and update its snapshots before rendering each frame.
-After rendering, drain the typed intent accessors and apply them through the
-owning crate. The unsafe device pointer passed to `Shell::new` must outlive the
-shell.
+- `tessera-shell` carries **zero Cargo features** and contains **zero concrete
+  chrome components**.
+- Forbidden dependencies (mechanically enforced by `cargo run -p xtask -- check-boundaries`):
+  `tessera-dbus`, `tessera-launch-services`, `tessera-assets`, `tessera-avatar`,
+  `zeroize`, `calendrical_calculations`, `base64`, `percent-encoding`, and any
+  `tessera-shell-*` crate.
+- Component implementations live in dedicated sibling crates:
+  - Ordinary shell-client chrome: `tessera-shell-echo`, `tessera-shell-dial`,
+    `tessera-shell-dock`, `tessera-shell-pivot`, `tessera-shell-skylight`
+  - Compositor-owned chrome: `tessera-shell-compositor`
+  - Shared application catalog & icons: `tessera-shell-catalog`
+  - Native-free AT-SPI bridge: `tessera-shell-a11y`
+  - Dev-only preview harness: `tessera-shell-preview`
 
 ## Related Documentation
 
-- [Architecture](../../docs/explanation/architecture.md)
-- [Dock and Pivot operations](../../docs/how-to/dock-and-launcher.md)
-- [Borderless window operations](../../docs/how-to/window-management.md)
-- [Agent Workspace operations](../../docs/how-to/ai-workspaces.md)
-- [Chrome component decision](../../docs/adr/0021-chrome-component-trait.md)
-- [Status bar system controls (historical; replaced by Skylight)](../../docs/adr/0060-statusbar-system-controls-and-live-system-ipc.md)
-- [Design system decision](../../docs/adr/0046-design-system-crate.md)
-- [Agent operation feedback decision](../../docs/adr/0048-compositor-owned-agent-operation-feedback.md)
-- [Persona module decision](../../docs/adr/0111-persona-as-shell-domain-with-feature-gated-portrait-runtime.md)
+- [ADR-0021: Chrome component trait](../../docs/adr/0021-chrome-component-trait.md)
+- [ADR-0297: Shell client panel role and supervision](../../docs/adr/0297-shell-client-panel-role-and-supervision.md)
+- [ADR-0349: Modular shell chrome crates and component previews](../../docs/adr/0349-modular-shell-chrome-crates-and-component-previews.md)
+- [Previews authoring & usage guide](../../docs/dev/guides/verification/previews.md)

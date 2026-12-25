@@ -1,7 +1,7 @@
 //! Semantic visual tokens for the built-in dark and light appearances.
 
-use crate::colors::opaque;
-use crate::colors::{ControlCenterColors, DockColors, ProductColors, SceneColors};
+use crate::colors::{DialColors, DockColors, ProductColors, SceneColors};
+use crate::colors::{mix_opaque, opaque};
 use optics_ui::Color;
 use tessera_desktop::settings::{ColorScheme, Contrast, DesktopPreferences, Material};
 use tessera_theme::{ColorTheme, Semantic, ThemePalette, Variant};
@@ -65,7 +65,11 @@ impl Design {
         *LIGHT
     }
 
-    fn build(palette: ThemePalette, scheme: ColorScheme, contrast: Contrast) -> Self {
+    pub(crate) fn palette(&self) -> ThemePalette {
+        self.palette
+    }
+
+    pub(crate) fn build(palette: ThemePalette, scheme: ColorScheme, contrast: Contrast) -> Self {
         let light = scheme == ColorScheme::Light;
         let semantic = palette.resolve(
             if light { Variant::Light } else { Variant::Dark },
@@ -126,21 +130,73 @@ impl Design {
                     lift: 7.0,
                 },
             },
-            avatars: AvatarStyles {
-                persona_header: AvatarStyle {
-                    ring: colors.avatars.persona_header.ring,
-                    ring_width: 1.0,
-                    fallback_surface: colors.avatars.persona_header.fallback_surface,
-                    fallback_foreground: colors.avatars.persona_header.fallback_foreground,
-                    initials_scale: 22.0 / 72.0,
-                },
-                lock_hero: AvatarStyle {
-                    ring: colors.avatars.lock_ring,
-                    ring_width: 1.0,
-                    fallback_surface: product.application_accent,
-                    fallback_foreground: product.on_accent,
-                    initials_scale: 0.36,
-                },
+            avatars: {
+                let subtle = opaque(semantic.accent.subtle);
+                let accent_fg = opaque(semantic.accent.foreground);
+                let surface = opaque(semantic.surface);
+                let recessed = opaque(semantic.recessed);
+                let background = opaque(semantic.background);
+                let high = contrast == Contrast::High;
+                // Keep every gradient stop strictly within the contrast-bounded
+                // plane between `accent.subtle` and darker (dark mode) / lighter
+                // (light mode) neutral surfaces so `accent.foreground` preserves
+                // WCAG AA (>= 4.5:1) across every built-in and custom theme.
+                let persona_default = if high {
+                    DefaultPortraitColors {
+                        background_top: subtle,
+                        background_bottom: subtle,
+                        foreground: accent_fg,
+                    }
+                } else if light {
+                    DefaultPortraitColors {
+                        background_top: mix_opaque(subtle, surface, 0.45),
+                        background_bottom: subtle,
+                        foreground: accent_fg,
+                    }
+                } else {
+                    DefaultPortraitColors {
+                        background_top: subtle,
+                        background_bottom: mix_opaque(subtle, recessed, 0.45),
+                        foreground: accent_fg,
+                    }
+                };
+                let lock_default = if high {
+                    DefaultPortraitColors {
+                        background_top: subtle,
+                        background_bottom: subtle,
+                        foreground: accent_fg,
+                    }
+                } else if light {
+                    DefaultPortraitColors {
+                        background_top: mix_opaque(subtle, background, 0.40),
+                        background_bottom: subtle,
+                        foreground: accent_fg,
+                    }
+                } else {
+                    DefaultPortraitColors {
+                        background_top: subtle,
+                        background_bottom: mix_opaque(subtle, background, 0.45),
+                        foreground: accent_fg,
+                    }
+                };
+                AvatarStyles {
+                    persona_header: AvatarStyle {
+                        ring: product.panel_border,
+                        ring_width: 1.0,
+                        fallback_surface: subtle,
+                        fallback_foreground: accent_fg,
+                        default_portrait: persona_default,
+                        initials_scale: 22.0 / 72.0,
+                    },
+                    lock_hero: AvatarStyle {
+                        ring: colors.avatars.lock_ring,
+                        ring_width: 1.0,
+                        fallback_surface: product.application_accent,
+                        fallback_foreground: product.on_accent,
+                        default_portrait: lock_default,
+                        initials_scale: 0.36,
+                    },
+                }
             },
             floating_foreground: FloatingForeground {
                 primary: colors.floating_foreground.primary,
@@ -257,7 +313,7 @@ impl Design {
     /// borderless — solid surfaces separate through analytic shadow and tonal
     /// lift, and `LiquidGlass` draws its own optical rim in shader. High
     /// contrast restores explicit, strong hairlines across every chrome edge
-    /// and Control Center tile.
+    /// and Dial tile.
     #[must_use]
     pub fn with_contrast(self, contrast: Contrast) -> Self {
         if self.contrast == contrast {
@@ -266,17 +322,17 @@ impl Design {
         Self::build(self.palette, self.scheme, contrast).with_material(self.material)
     }
 
-    /// The Control Center's colors in this snapshot's material and contrast.
+    /// Dial's colors in this snapshot's material and contrast.
     ///
-    /// The Control Center keeps its own solid-surface hierarchy (ADR-0176),
+    /// Dial keeps its own solid-surface hierarchy (ADR-0176),
     /// but its card bodies are chrome bodies like any other (ADR-0252): they
     /// take the floating panel's alpha, so the sheet is translucent or glass
     /// exactly when the Dock is. Nested tiles inside a card take the same
     /// alpha, so they keep a tonal step from the card instead of punching an
     /// opaque hole in it. Ink, accents and controls are untouched.
     #[must_use]
-    pub fn control_center_colors(&self) -> ControlCenterColors {
-        let mut colors = ControlCenterColors::for_design(self);
+    pub fn dial_colors(&self) -> DialColors {
+        let mut colors = DialColors::for_design(self);
         let alpha = self.colors.panel_surface.components().3;
         colors.surface = colors.surface.with_alpha(alpha);
         colors.surface_recessed = colors.surface_recessed.with_alpha(alpha);
@@ -711,10 +767,35 @@ pub enum AvatarRole {
     LockHero,
 }
 
+/// Semantic sRGB color stops for the built-in default portrait silhouette.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct DefaultPortraitColors {
+    pub background_top: Color,
+    pub background_bottom: Color,
+    pub foreground: Color,
+}
+
+impl DefaultPortraitColors {
+    /// Extract raw `[r, g, b]` triples for theme-agnostic portrait rasterizers.
+    #[must_use]
+    pub fn to_rgb_triples(self) -> ([u8; 3], [u8; 3], [u8; 3]) {
+        let rgb = |c: Color| {
+            let (r, g, b, _) = c.components();
+            [r, g, b]
+        };
+        (
+            rgb(self.background_top),
+            rgb(self.background_bottom),
+            rgb(self.foreground),
+        )
+    }
+}
+
 /// Host-rendered frame and fallback policy for a persona portrait.
 ///
 /// Portrait content, source precedence, and animation do not belong here;
-/// they remain owned by `tessera-shell::persona`.
+/// they remain owned by `tessera-avatar::persona`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct AvatarStyle {
@@ -722,6 +803,7 @@ pub struct AvatarStyle {
     pub ring_width: f32,
     pub fallback_surface: Color,
     pub fallback_foreground: Color,
+    pub default_portrait: DefaultPortraitColors,
     /// Initials font size as a fraction of the host-provided portrait size.
     pub initials_scale: f32,
 }
@@ -1022,16 +1104,16 @@ mod tests {
     }
 
     #[test]
-    fn control_center_tiles_are_borderless_in_normal_contrast_and_bordered_in_high_contrast() {
+    fn dial_tiles_are_borderless_in_normal_contrast_and_bordered_in_high_contrast() {
         for scheme in [ColorScheme::Dark, ColorScheme::Light] {
-            let normal = Design::for_scheme(scheme).control_center_colors();
+            let normal = Design::for_scheme(scheme).dial_colors();
             assert_eq!(normal.tile_border_width, 0.0);
             assert_eq!(normal.tile_border(false), (Color::TRANSPARENT, 0.0));
             assert_eq!(normal.tile_border(true), (Color::TRANSPARENT, 0.0));
 
             let hc = Design::for_scheme(scheme)
                 .with_contrast(Contrast::High)
-                .control_center_colors();
+                .dial_colors();
             assert_eq!(hc.tile_border_width, 1.0);
             assert_eq!(hc.border.components().3, 255);
             assert_eq!(hc.tile_border(false), (hc.border, 1.0));
@@ -1112,14 +1194,14 @@ mod tests {
     }
 
     #[test]
-    fn the_control_center_body_follows_the_material() {
+    fn the_dial_body_follows_the_material() {
         for material in Material::ALL {
             for design in every_appearance(material) {
-                let cc = design.control_center_colors();
+                let cc = design.dial_colors();
                 let panel = design.colors.panel_surface.components().3;
                 assert_eq!(cc.surface.components().3, panel, "{material:?}");
                 assert_eq!(cc.surface_recessed.components().3, panel, "{material:?}");
-                let palette = ControlCenterColors::for_scheme(design.scheme);
+                let palette = DialColors::for_scheme(design.scheme);
                 assert_eq!(cc.text, palette.text, "ink is not a material");
                 assert_eq!(cc.accent, palette.accent);
                 if material == Material::Opaque {
@@ -1201,15 +1283,88 @@ mod tests {
     }
 
     #[test]
-    fn avatar_roles_keep_content_out_of_the_design_contract() {
-        let avatars = Design::dark().avatars;
-        let colors = crate::colors::dark_appearance().avatars;
-        let header = avatars.for_role(AvatarRole::PersonaHeader);
-        let lock = avatars.for_role(AvatarRole::LockHero);
-        assert_eq!(header.ring, colors.persona_header.ring);
-        assert_eq!(lock.ring, colors.lock_ring);
-        assert!(header.initials_scale > 0.0);
-        assert!(lock.initials_scale > 0.0);
+    fn avatar_roles_adapt_to_scheme_and_contrast() {
+        let dark = Design::dark();
+        let light = Design::light();
+        let high = dark.with_contrast(Contrast::High);
+        let dark_header = dark.avatars.for_role(AvatarRole::PersonaHeader);
+        let light_header = light.avatars.for_role(AvatarRole::PersonaHeader);
+        let dark_lock = dark.avatars.for_role(AvatarRole::LockHero);
+        let high_header = high.avatars.for_role(AvatarRole::PersonaHeader);
+
+        assert_eq!(dark_header.ring, dark.colors.panel_border);
+        assert_eq!(
+            dark_lock.ring,
+            crate::colors::dark_appearance().avatars.lock_ring
+        );
+        assert_ne!(dark_header.default_portrait, light_header.default_portrait);
+        assert_ne!(
+            dark_header.default_portrait.background_top,
+            dark_header.default_portrait.background_bottom
+        );
+        // High contrast flattens the disc gradient to the contrast-bounded subtle plane.
+        assert_eq!(
+            high_header.default_portrait.background_top,
+            high_header.default_portrait.background_bottom
+        );
+        assert!(dark_header.initials_scale > 0.0);
+        assert!(dark_lock.initials_scale > 0.0);
+
+        // On photographic lock wallpapers, Light desktop scheme still uses a dark
+        // overlay portrait so it does not clash with white lock-screen ink.
+        let luma = |c: Color| {
+            let (r, g, b, _) = c.components();
+            0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
+        };
+        let light_photo_lock = light.lock_colors(false).default_portrait;
+        let light_solid_lock = light.lock_colors(true).default_portrait;
+        assert_ne!(light_photo_lock, light_solid_lock);
+        assert!(luma(light_photo_lock.background_top) < luma(light_photo_lock.foreground));
+        assert!(luma(light_solid_lock.background_top) > luma(light_solid_lock.foreground));
+    }
+
+    #[test]
+    fn default_portrait_contrast_holds_across_all_builtin_themes() {
+        let contrast_ratio = |a: Color, b: Color| {
+            let rgb = |c: Color| {
+                let (red, green, blue, _) = c.components();
+                tessera_theme::Rgb { red, green, blue }
+            };
+            rgb(a).contrast_ratio(rgb(b))
+        };
+        let themes = std::iter::once(None).chain(crate::themes::PRESETS.iter().map(|p| Some(p.0)));
+        for theme in themes {
+            for scheme in [ColorScheme::Dark, ColorScheme::Light] {
+                for contrast in [Contrast::Normal, Contrast::High] {
+                    let prefs = DesktopPreferences {
+                        color_scheme: scheme,
+                        theme: theme.map(str::to_owned),
+                        contrast,
+                        ..Default::default()
+                    };
+                    let design = Design::for_preferences(&prefs);
+                    let min_ratio = if contrast == Contrast::High { 7.0 } else { 4.5 };
+                    let candidates = [
+                        (
+                            "persona_header",
+                            design.avatars.persona_header.default_portrait,
+                        ),
+                        ("lock_hero", design.avatars.lock_hero.default_portrait),
+                        ("lock_photo", design.lock_colors(false).default_portrait),
+                        ("lock_solid", design.lock_colors(true).default_portrait),
+                    ];
+                    for (label, p) in candidates {
+                        let top = contrast_ratio(p.foreground, p.background_top);
+                        let bottom = contrast_ratio(p.foreground, p.background_bottom);
+                        assert!(
+                            top >= min_ratio && bottom >= min_ratio,
+                            "theme={theme:?} scheme={scheme:?} contrast={contrast:?} {label}: \
+                             contrast top={top:.2} bottom={bottom:.2} < {min_ratio}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

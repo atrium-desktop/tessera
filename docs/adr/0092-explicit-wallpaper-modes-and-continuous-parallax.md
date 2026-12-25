@@ -1,14 +1,14 @@
 ---
 id: ADR-0092
 title: "Explicit wallpaper modes and continuous pointer parallax"
-status: accepted
+status: superseded
 date: 2026-08-01
-superseded_by: null
+superseded_by: ADR-0348
 ---
 
 # ADR-0092: Explicit wallpaper modes and continuous pointer parallax
 
-- Status: Accepted
+- Status: Superseded by [ADR-0348](0348-image-and-video-only-wallpaper.md)
 - Date: 2026-08-01
 
 ## Context

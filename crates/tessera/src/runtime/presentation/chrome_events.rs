@@ -171,7 +171,7 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
     // Confirmation delivery (portal consent dialogs and ADR-0088 runtime grants).
     let answer = parts.shell.take_confirm_pick_answered().or_else(|| {
         (!parts.shell.confirm_pick_active())
-            .then_some(tessera_shell::component::ConfirmAnswer::Cancelled)
+            .then_some(tessera_shell_compositor::ConfirmAnswer::Cancelled)
     });
     if let Some(answer) = answer
         && let Some(pick) = parts.pending_confirm_pick.take()
@@ -200,7 +200,7 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
     {
         let _ = pick
             .reply
-            .send(Ok(tessera_shell::component::CapabilityPickResult {
+            .send(Ok(tessera_shell_compositor::CapabilityPickResult {
                 approved: None,
             }));
     }
@@ -373,11 +373,11 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
                 parts.status_refresh_tx.request_full();
             }
             HotZoneTarget::Vista => shell_client::toggle_vista(parts.shell, parts.server),
-            HotZoneTarget::ControlCenter => {
+            HotZoneTarget::Dial => {
                 shell_client::present_shell_surface(
                     parts.shell,
                     parts.server,
-                    tessera_wayland::ShellSurface::ControlCenter,
+                    tessera_wayland::ShellSurface::Dial,
                     tessera_wayland::ShellPresentMode::Open,
                 );
                 parts.status_refresh_tx.request_full();

@@ -5,15 +5,15 @@ fn focused_preview_content_keeps_one_full_brightness_target() {
     let focused = tessera_desktop::window::WindowId(7);
     let sibling = tessera_desktop::window::WindowId(8);
     assert_eq!(
-        tessera_shell::component::preview::content_brightness(Some(focused), focused, 0.74),
+        tessera_shell_compositor::preview::content_brightness(Some(focused), focused, 0.74),
         1.0
     );
     assert_eq!(
-        tessera_shell::component::preview::content_brightness(Some(focused), sibling, 0.74),
+        tessera_shell_compositor::preview::content_brightness(Some(focused), sibling, 0.74),
         0.74
     );
     assert_eq!(
-        tessera_shell::component::preview::content_brightness(None, sibling, 0.74),
+        tessera_shell_compositor::preview::content_brightness(None, sibling, 0.74),
         1.0
     );
 }

@@ -52,6 +52,17 @@ impl Server {
             self.set_activated_for_surface(old, false);
         }
         if !new_focus.is_null() {
+            // Per the Wayland wl_data_device specification, advertise the
+            // current selection immediately *before* wl_keyboard.enter so
+            // clients inspecting clipboard state inside their enter handler
+            // observe the active offer.
+            unsafe {
+                data_device_focus_changed(
+                    self.state.as_ref() as *const State as *mut State,
+                    old,
+                    new_focus,
+                );
+            }
             let new_client = unsafe { ffi::wl_resource_get_client(new_focus) };
             let pressed_keys = self
                 .state

@@ -360,7 +360,7 @@ mod tests {
         let zh = Localizer::new("zh-CN");
         assert_eq!(en.text(Message::SearchApplications), "Search applications");
         assert_eq!(zh.text(Message::SearchApplications), "搜索应用");
-        // The control center's detail pages were shipping a hardcoded English
+        // Dial's detail pages were shipping a hardcoded English
         // "Back" in five places while every other string on the same row was
         // translated. Pinned here so the key cannot be dropped again.
         assert_eq!(en.text(Message::Back), "Back");

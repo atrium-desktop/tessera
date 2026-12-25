@@ -23,6 +23,7 @@ superseded_by: null
 - Amended by: [ADR-0213](0213-flat-chrome-and-removal-of-the-status-hud.md) — the `Chrome` contract loses its material declarations
 - Amended by: [ADR-0217](0217-idle-chrome-does-not-keep-the-frame-clock-and-hover-damage-is-bounded-by-the-component-that-owns-it.md) — the `Chrome` contract gains a hover-damage query
 - Amended by: [ADR-0226](0226-single-pass-chrome-composition-preview-layering-and-modal-dock-inhibition.md) — *Single-Pass Chrome Composition, Live-Preview Thumbnail Layering, and Modal Dock Inhibition*
+- Amended by: [ADR-0349](0349-modular-shell-chrome-crates-and-component-previews.md) — *Modular shell chrome crates and standalone per-component previews*: purifies `tessera-shell` into a zero-feature `Chrome: Any` host and extracts concrete chrome components into dedicated crates
 
 ## Context
 

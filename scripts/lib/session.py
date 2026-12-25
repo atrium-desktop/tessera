@@ -124,7 +124,7 @@ def environment(backend, binaries, dirs):
         for variable in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
             env.pop(variable, None)
     else:
-        env.setdefault("TESSERA_PREVIEW", "control-center")
+        env.setdefault("TESSERA_PREVIEW", "dial")
     if not env.get("TESSERA_PREVIEW"):
         env.pop("TESSERA_PREVIEW", None)
     print(f"Session config={config} ipc={socket}", file=sys.stderr)

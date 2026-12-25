@@ -742,3 +742,95 @@ fn unavailable_card_routes_are_hidden_from_both_pickers() {
     assert_eq!(plugged.outputs.len(), 3);
     assert_eq!(plugged.inputs.len(), 2);
 }
+
+#[test]
+fn audio_device_profiles_parse_resolve_and_filter_unavailable() {
+    let objects = vec![json!({
+        "id": 91,
+        "type": "PipeWire:Interface:Device",
+        "info": {
+            "props": {
+                "media.class": "Audio/Device",
+                "device.name": "bluez_card.C8_24_78_B8_93_EC",
+                "device.description": "EDIFIER W830NB",
+                "device.api": "bluez5",
+                "device.bus": "bluetooth"
+            },
+            "params": {
+                "Profile": [{
+                    "index": 131073,
+                    "name": "a2dp-sink",
+                    "description": "High Fidelity Playback (A2DP Sink, codec SBC)",
+                    "priority": 132,
+                    "available": "yes"
+                }],
+                "EnumProfile": [
+                    {"index": 0, "name": "off", "description": "Off", "priority": 0, "available": "yes"},
+                    {"index": 131073, "name": "a2dp-sink", "description": "High Fidelity Playback (A2DP Sink, codec SBC)", "priority": 132, "available": "yes"},
+                    {"index": 131074, "name": "a2dp-sink-sbc_xq", "description": "High Fidelity Playback (A2DP Sink, codec SBC-XQ)", "priority": 131, "available": "yes"},
+                    {"index": 196865, "name": "headset-head-unit", "description": "Headset Head Unit (HSP/HFP, codec MSBC)", "priority": 5, "available": "yes"},
+                    {"index": 999999, "name": "a2dp-sink-ldac", "description": "LDAC", "priority": 200, "available": "no"}
+                ]
+            }
+        }
+    })];
+
+    let snapshot = LiveGraph::of(&objects).snapshot();
+    assert_eq!(snapshot.devices.len(), 1);
+    let device = &snapshot.devices[0];
+    assert_eq!(device.name, "bluez_card.C8_24_78_B8_93_EC");
+    assert_eq!(device.description, "EDIFIER W830NB");
+    assert_eq!(device.kind, AudioOutputKind::Bluetooth);
+    let names: Vec<&str> = device.profiles.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["a2dp-sink", "a2dp-sink-sbc_xq", "headset-head-unit", "off"]
+    );
+    assert!(device.profiles[0].is_active);
+    assert!(device.profiles[1..].iter().all(|p| !p.is_active));
+
+    assert_eq!(
+        resolve_device_profile(
+            &objects,
+            "bluez_card.C8_24_78_B8_93_EC",
+            "headset-head-unit"
+        ),
+        Ok((91, 196865))
+    );
+    assert!(
+        resolve_device_profile(&objects, "bluez_card.C8_24_78_B8_93_EC", "a2dp-sink-ldac").is_err()
+    );
+    assert!(resolve_device_profile(&objects, "bluez_card.missing", "off").is_err());
+}
+
+#[test]
+fn mock_audio_profile_switch_moves_the_active_marker_and_refuses_unknown() {
+    let mut state = MockAudioState::default();
+    state.devices.push(AudioDevice {
+        name: "bluez_card.mock".into(),
+        description: "Mock Headset".into(),
+        kind: AudioOutputKind::Bluetooth,
+        profiles: vec![
+            AudioProfile {
+                name: "a2dp-sink".into(),
+                description: "High Fidelity Playback".into(),
+                is_active: true,
+            },
+            AudioProfile {
+                name: "headset-head-unit".into(),
+                description: "Headset Head Unit".into(),
+                is_active: false,
+            },
+        ],
+    });
+    let mock = MockAudioBackend::with_state(state);
+    assert!(
+        mock.set_profile("bluez_card.mock", "headset-head-unit")
+            .is_ok()
+    );
+    let profiles = &mock.snapshot().devices[0].profiles;
+    assert!(!profiles[0].is_active);
+    assert!(profiles[1].is_active);
+    assert!(mock.set_profile("bluez_card.mock", "nonexistent").is_err());
+    assert!(mock.set_profile("bluez_card.unknown", "a2dp-sink").is_err());
+}

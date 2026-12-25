@@ -33,11 +33,11 @@ untouched.
 | `[display]` | table | `topology = "mirror"` | Default extend-or-mirror policy for connectors without an explicit role. See [Displays](#displays). |
 | `[layout]` | table | gaps `8`, master_ratio `0.5` | Tiling policy parameters. See [Layout](#layout). |
 | `[dock]` | table | automatic pins | Applications pinned to the dock. See [Dock](#dock). |
-| `[hot_zones]` | table | Dock, Skylight, Overview, Control Center and Notifications zones, 48 px proximity; 140 ms dwell | Screen-edge and corner triggers that summon chrome surfaces. See [Hot Zones](#hot-zones). |
+| `[hot_zones]` | table | Dock, Skylight, Overview, Dial and Notifications zones, 48 px proximity; 140 ms dwell | Screen-edge and corner triggers that summon chrome surfaces. See [Hot Zones](#hot-zones). |
 | `[ui]` | table | `hicolor` icons, `default` 24 px cursor, borderless windows, full motion | Desktop-wide UI and window-presentation policy. See [UI](#ui). |
 | `[input.keyboard]`, `[input.mouse]`, `[input.touchpad]`, `[[input.mapping]]` | tables | repeat 25/250 ms, neutral mouse, natural touchpad, no bindings | Keyboard repeat, mouse/touchpad motion, and absolute-device output bindings. See [Input](#input). |
 | `[input_method]` | table | `enabled = true`, `command = []` | Supervised Wayland input-method daemon (`zwp_input_method_manager_v2` / `zwp_virtual_keyboard_manager_v1`; [ADR-0307](../adr/0307-supervised-wayland-input-method-capability-handoff.md)). See [Input Method](#input-method). |
-| `[wallpaper]` | table | built-in image | Image, video, 3D, or multi-plane parallax wallpaper. See [Wallpaper](#wallpaper). |
+| `[wallpaper]` | table | built-in image | Still/animated image or short video wallpaper. See [Wallpaper](#wallpaper). |
 | `[lock_screen]` | table | cinematic layout, built-in lock artwork | Lock-screen composition and independently selected background. See [Lock Screen](#lock-screen). |
 | `[idle]` | table | recommended, no idle suspend | Ordered inactivity, session-lock, display-power, and suspend policy. See [Idle and Locking](#idle-and-locking). |
 | `[sounds]` | table | 50% gain | [System sounds](#system-sounds) |
@@ -67,71 +67,36 @@ not written back to TOML.
 | `TESSERA_ICON_THEME` | `[ui] icon_theme`, then `hicolor` | Highest-precedence icon theme override used by the Dock, launcher, and exported toolkit preference. No GNOME or KDE settings database is consulted. |
 | `XCURSOR_THEME` | `[ui] cursor_theme`, then `default` | Highest-precedence cursor-theme override used by compositor rendering and exported toolkit preferences. |
 | `XCURSOR_SIZE` | `[ui] cursor_size`, then `24` | Highest-precedence cursor size override. Values outside 8–128 are ignored. |
-| `TESSERA_WALLPAPER` | `[wallpaper]`, then bundled image | Process-start source override. Accepts an image, animated image, short video, or model-only `.glb` and disables the configured source mode for that process. |
-| `TESSERA_WALLPAPER_MODEL` | configured model, then unset | Process-start 3D-model override. Set to `builtin` for the procedural knot or to a `.glb` path. Ignored when `TESSERA_WALLPAPER` is a `.glb` or the configured mode is parallax. |
+| `TESSERA_WALLPAPER` | `[wallpaper]`, then bundled image | Process-start source override. Accepts a still/animated image or short video and disables the configured source mode for that process. |
 | `TESSERA_BACKEND` | `auto` | Presentation backend target: `auto`, `drm`, `nested`, or `headless`. When `auto`, automatically selects `nested` if `$WAYLAND_DISPLAY` is present, or `drm` on bare-metal virtual terminals. `headless` runs an offscreen virtual output (`VIRTUAL-headless`) with full Vulkan rendering and IPC capture for automated testing and CI. |
 | `TESSERA_HEADLESS_OUTPUT` | `1280x720@60@1.0` | Virtual output geometry, refresh rate, and scale (`WxH[@Hz[@scale]]`) when `TESSERA_BACKEND=headless`. |
 | `TESSERA_IPC_SOCKET` | `$XDG_RUNTIME_DIR/tessera.sock` | Session IPC socket path. The compositor binds it, and `tessera-shell`, `tessera-idle`, the `tessera` CLI, `tessera-settings`, `tessera-mcp`, and `tessera-nora` connect to it when no `--socket` flag is given. It must be an absolute path: the compositor refuses to start on an empty or relative value, and clients refuse to connect. It selects only the endpoint: scope executable checks and lock-screen refusal still apply. The compositor passes it on to the applications it launches. See [IPC](ipc.md). |
-| `TESSERA_PREVIEW` | unset | Direct component preview routing: `pivot`, `control-center` (or `control_center`), `skylight`, `vista`, or `reel` (also accepts `switcher`). Opens directly into the requested surface on startup and isolates state in a temporary disposable sandbox directory. |
+| `TESSERA_PREVIEW` | unset | Direct component preview routing: `pivot`, `dial` (legacy aliases `control-center`, `control_center`), `echo`, `skylight`, `vista`, or `reel` (also accepts `switcher`). Opens directly into the requested surface on startup and isolates state in a temporary disposable sandbox directory. |
 | `TESSERA_PRESENTATION_MODE` | `auto` | Unified hardware presentation bypass policy (ADR-0291): `auto` (default, enables Direct Scanout -> Overlay -> Underlay with atomic `TEST_ONLY` proof and fail-closed GPU composition) or `composite` (forces GPU composition on Primary for diagnostics). Replaces the legacy `TESSERA_OVERLAY_OFFLOAD` and `TESSERA_UNDERLAY_OFFLOAD` gates. |
 | `TESSERA_COLOR_SCHEME` | `[appearance] color_scheme`, then `system` | Process-start appearance scheme override: `dark`, `light`, or `system`. Overrides persistent configuration for the session and exports to toolkit portals without mutating configuration. Also accepts `TESSERA_THEME` as an alias. |
-
-The launcher captures image/video, 3D, and client layers into one quarter-scale
-RGBA8 offscreen scene and updates a fixed-cost Dual-Kawase backdrop every
-frame. Animation is capped at 60 frames per second. Allocation or
-unsupported-format failures fall back to the launcher's translucent overlay
-for that session.
 
 ## Wallpaper
 
 The `[wallpaper]` table selects one explicit rendering mode. It hot-reloads
 with the rest of the file. Relative asset paths resolve from the directory
-containing `config.toml`; a load failure keeps the previous live scene.
+containing `config.toml`; a load failure keeps the previous live wallpaper.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `mode` | string | `"image"` | `"image"`, `"video"`, `"3d"`, or `"parallax"`. |
-| `source` | string | built-in image | Image path in image mode; required video path in video mode; required `builtin` or `.glb` path in 3D mode; invalid in parallax mode. |
-| `background` | string | none | Optional image or video behind a 3D model. Invalid in other modes. |
-| `max_shift` | float | `32.0` | Maximum logical-pixel displacement for a parallax layer at depth `1.0`; `1.0`–`256.0`. |
-| `transition_ms` | integer | `240` | Approximate 95% parallax settle time after a target change; `80`–`2000` ms. |
-| `pause_on_battery` | boolean | `true` | Automatically suspend animated wallpapers (video, 3D, animated GIF/WebP, parallax) while on battery power. Power Saver, fullscreen occlusion, and lock screen always suspend playback. |
-| `[[wallpaper.layer]]` | array of tables | none | Two to eight image planes for parallax mode, ordered back-to-front by ascending `depth`. |
-
-Each parallax layer has these fields:
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `path` | string | Image path. The first plane is normally opaque; later planes normally carry alpha. |
-| `depth` | float | Relative distance from `0.0` (fixed/farthest) to `1.0` (nearest/full displacement). |
+| `mode` | string | `"image"` | `"image"` or `"video"`. |
+| `source` | string | built-in image | Optional still or animated image path in image mode (omitting it uses the built-in image); required video path in video mode. |
+| `pause_on_battery` | boolean | `true` | Automatically suspend animated wallpapers (video and animated GIF/WebP) while on battery power. Power Saver, fullscreen occlusion, and lock screen always suspend playback. |
 
 ```toml
 [wallpaper]
-mode = "parallax"
-max_shift = 36.0
-transition_ms = 260
-
-[[wallpaper.layer]]
-path = "wallpapers/sky.png"
-depth = 0.0
-
-[[wallpaper.layer]]
-path = "wallpapers/ridge.png"
-depth = 0.45
-
-[[wallpaper.layer]]
-path = "wallpapers/foreground.png"
-depth = 1.0
+mode = "image"
+source = "wallpapers/ambient.webp"
+pause_on_battery = true
 ```
 
-Every plane uses cover scaling with enough overscan for its maximum movement.
-Pointer targets update only on exposed wallpaper; the scene interpolates
-between samples separated by windows or shell chrome. Setting
-`reduced_motion = true` under `[ui]` centers the scene and disables pointer
-parallax.
 See
-[How to Configure the Wallpaper](../how-to/configure-wallpaper.md) for all
-four mode examples.
+[How to Configure the Wallpaper](../how-to/configure-wallpaper.md) for image
+and video examples.
 
 ## Lock Screen
 
@@ -394,7 +359,7 @@ The old absolute blanking timeout becomes the difference from the lock
 timeout. Saving power settings writes the new schema. Omit `[idle]` for
 factory defaults.
 
-Control Center and `tessera system power-profile <name>` select a profile
+Dial and `tessera system power-profile <name>` select a profile
 until the next login or a change to the profile collection. A change in the
 effective policy starts fresh timers. Application idle inhibitors pause
 unlocked inactivity timers. Releasing the last inhibitor starts a fresh
@@ -439,7 +404,7 @@ and clipboard-only transfers stay silent.
 
 `volume` scales the authored sound from 0 to 100 percent independently
 of the system output level. Set `enabled = false` or `volume = 0` for
-silence. Adjustments include Control Center and ordinary CLI volume
+silence. Adjustments include Dial and ordinary CLI volume
 changes and unmuting. Authenticated agent volume commands stay silent.
 Battery cues follow the thresholds below.
 
@@ -749,7 +714,7 @@ preference-related `[ui]` fields as one validated transaction.
 | `theme` | string | unset | Select a [color theme](#color-themes) by name. |
 | `accent_color` | string | unset | sRGB `#RRGGBB` override for both schemes. When unset, chrome uses the theme accent and the portal omits `accent-color`. |
 | `contrast` | string | `"normal"` | `normal` advertises no special contrast preference; `high` requests high contrast. |
-| `material` | string | `"opaque"` | The material every chrome surface is drawn in: the Dock, Control Center, notifications, alerts, prompts and menus switch together. `opaque` is a solid neutral body; `translucent` is a uniformly see-through body with no blur; `frosted` and `liquid-glass` sample and filter the content beneath. This is a preference. The compositor draws the cheapest of it and every ceiling in force: high contrast (`contrast = "high"` or `[accessibility.visual] high_contrast`) always draws `opaque`. `frosted` and `liquid-glass` capture and blur the desktop beneath each body, which costs GPU time on every frame that repaints near chrome; if the capture fails, the session falls back to `translucent`. The log names the ceiling or fallback when one applies. See [ADR-0252](../adr/0252-chrome-materials-are-one-swappable-shell-wide-choice.md) and [ADR-0253](../adr/0253-a-backdrop-capture-beneath-chrome-draws-the-glass-materials.md). |
+| `material` | string | `"opaque"` | The material every chrome surface is drawn in: the Dock, Dial, notifications, alerts, prompts and menus switch together. `opaque` is a solid neutral body; `translucent` is a uniformly see-through body with no blur; `frosted` and `liquid-glass` sample and filter the content beneath. This is a preference. The compositor draws the cheapest of it and every ceiling in force: high contrast (`contrast = "high"` or `[accessibility.visual] high_contrast`) always draws `opaque`. `frosted` and `liquid-glass` capture and blur the desktop beneath each body, which costs GPU time on every frame that repaints near chrome; if the capture fails, the session falls back to `translucent`. The log names the ceiling or fallback when one applies. See [ADR-0252](../adr/0252-chrome-materials-are-one-swappable-shell-wide-choice.md) and [ADR-0253](../adr/0253-a-backdrop-capture-beneath-chrome-draws-the-glass-materials.md). |
 | `material_power` | table | see below | Automatic power ceilings on `material`. See [Material power rules](#material-power-rules). |
 | `font_name` | string | `"Sans 10"` | Proportional interface font description exported to compatible GTK applications. |
 | `monospace_font_name` | string | `"Monospace 10"` | Monospace interface font description exported to compatible GTK applications. |
@@ -1026,7 +991,7 @@ Each `[[hot_zones.binding]]` entry specifies **either** `edge` (with optional
 | `dock` | edges only | `hover` | Reveals the Dock on the zone's edge. |
 | `skylight` | any | `click` | Mounts Skylight: its moments appear at the mount, and a click opens or closes its card (time, workspace, battery). |
 | `vista` | any | `click` | Toggles the Vista (window and workspace view). |
-| `control-center` | any | `click` | Opens Control Center. |
+| `dial` | any | `click` | Opens Dial. |
 | `notifications` | any | `click` | Opens Echo (notification history). |
 | `show-desktop` | any | `click` | Shows the desktop. |
 | `pivot` | any | `click` | Toggles Pivot. |
@@ -1035,7 +1000,7 @@ Without explicit bindings, the defaults follow `[dock] position`. The Dock
 takes its own edge at `0.5`, and Skylight takes `top` at `0.5` (or `bottom`
 when the dock is on top). Vista takes `top-left` and Show Desktop takes
 `bottom-right`. The top edge at `at = 0.85` hosts the shared mapping:
-left-click opens Control Center and right-click opens Notifications. Resting
+left-click opens Dial and right-click opens Notifications. Resting
 the pointer on the trigger for 450 ms reveals a hint.
 
 Each sheet follows its first primary binding, then its first secondary
@@ -1062,12 +1027,12 @@ target = "dock"
 [[hot_zones.binding]]
 edge = "top"
 at = 0.85
-target = "control-center"
+target = "dial"
 secondary = "notifications"
 
 [[hot_zones.binding]]
 corner = "top-right"
-target = "control-center"
+target = "dial"
 secondary = "notifications"
 ```
 
@@ -1076,7 +1041,7 @@ secondary = "notifications"
 The display-only status HUD was removed (ADR-0213): the top of the screen
 belongs to windows. Its readings now live in **Skylight** ([ADR-0312](../adr/0312-glance-hud-moments-and-a-clicked-card.md),
 [ADR-0327](../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md))
-and the Control Center:
+and Dial:
 
 - **Skylight** mounts at its configured Hot Zone (top-center by default). It
   shows brief, non-interactive moments when volume, brightness, workspace,
@@ -1088,7 +1053,7 @@ and the Control Center:
   sits centered on Skylight's mount as its non-collapsed resting state whenever
   screen capture, casting, microphone capture, or desktop control is live.
 - **Notification history** opens with `Super+N`. The tray and quick settings
-  live in Control Center (`Super+S` or a four-finger touchpad swipe down).
+  live in Dial (`Super+S` or a four-finger touchpad swipe down).
   See [Key Bindings](#key-bindings) and [System Shortcuts](keyboard-shortcuts.md).
 
 `[hud]` is no longer a recognized table. A configuration that still carries it is
@@ -1315,7 +1280,7 @@ Letters (`a`–`z`, lowercased), digits (`0`–`9`), and the common controls:
 | `pivot` | `togglepivot`, `prism`, `toggleprism`, `spotlight`, `launcher`, `togglelauncher`, `apps` | Open or close the Pivot system intent surface (ADR-0151) |
 | `skylight` | `toggleskylight`, `show_skylight` | Show or toggle Skylight |
 | `vista` | `togglevista` | Open or close the Vista (window and workspace view) |
-| `control_center` | `controlcenter` | Open or close the Control Center (quick controls, detail pages, tray) |
+| `dial` | `toggle_dial`, `toggledial`, `control_center`, `controlcenter` | Open or close Dial (quick controls, detail pages, tray) |
 | `echo` | `toggleecho`, `toggle_echo`, `notifications` | Open or close Echo (notification history) |
 | `close` | `closefocused` | Close the focused toplevel |
 | `cycle` | `next` | Move focus to the next toplevel; while `Super` remains held, show the live preview strip |
@@ -1345,7 +1310,7 @@ configured:
 | `Super+Shift+Tab` | `prev` |
 | `Super+Space` | `pivot` |
 | `Super+O` | `vista` |
-| `Super+S` | `control_center` |
+| `Super+S` | `dial` |
 | `Super+N` | `echo` |
 | `Super+Q` | `close` |
 | `Super+Right` | `workspace_next` |
@@ -1421,7 +1386,7 @@ swipe's dominant direction selects the direction inside the action.
 |------|---------|--------|
 | `workspace_switch` | `workspaces`, `workspace` | Horizontal: swipe left switches to the next workspace, right to the previous one |
 | `window_cycle` | `cycle_windows`, `windows`, `reel`, `switcher` | Vertical: swipe up or down to preview the next or previous window in Reel. End the gesture to focus it |
-| `control_center` | `controlcenter` | Vertical: swipe down opens the Control Center, up closes it; fires once per gesture |
+| `dial` | `control_center`, `controlcenter` | Vertical: swipe down opens Dial, up closes it; fires once per gesture |
 | `vista` | `window_vista`, `picker` | Vertical swipes move Vista with your fingers. Swipe up to open or down to close. Reversing before halfway or cancelling restores the initial state. |
 | `none` | `unbind`, `disabled` | Consume the swipe without acting; shadows the built-in default on this axis |
 
@@ -1434,10 +1399,10 @@ configured:
 |---------|------|--------|
 | 3 | horizontal | `workspace_switch` |
 | 3 | vertical | `window_cycle` |
-| 4 | vertical | `control_center` |
+| 4 | vertical | `dial` |
 
 The four-finger vertical swipe opened Vista between ADR-0116 and
-ADR-0119. Re-add that binding (shadowing the Control Center default) with:
+ADR-0119. Re-add that binding (shadowing Dial default) with:
 
 ```toml
 [[gesture]]

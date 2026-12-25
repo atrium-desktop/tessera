@@ -892,7 +892,8 @@ pub fn system_action_capability(action: &SystemAction) -> ActorCapability {
         SystemAction::ToggleMute
         | SystemAction::StepVolume { .. }
         | SystemAction::SetVolume { .. }
-        | SystemAction::SetAudioOutput { .. } => ActorCapability::ControlAudioOutput,
+        | SystemAction::SetAudioOutput { .. }
+        | SystemAction::SetAudioProfile { .. } => ActorCapability::ControlAudioOutput,
         SystemAction::SetAudioInput { .. }
         | SystemAction::SetMicrophoneVolume { .. }
         | SystemAction::ToggleMicrophoneMute => ActorCapability::ControlAudioInput,

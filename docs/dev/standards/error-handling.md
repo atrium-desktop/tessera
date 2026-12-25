@@ -62,7 +62,7 @@ invariant tag.
 ## 4. Scope and Exclusions
 
 `allow-unwrap-in-tests = true` and `allow-expect-in-tests = true` in
-`clippy.toml` (mirrored in `crates/tessera-shell/clippy.toml`) keep unit tests
+`clippy.toml` (mirrored in `crates/tessera-shell*/clippy.toml`) keep unit tests
 unrestricted — `unwrap` in a test is a failure signal, not a defect. Build
 scripts (`build.rs`), development examples, and integration test helpers opt
 out explicitly at the file root.

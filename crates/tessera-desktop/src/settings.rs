@@ -559,37 +559,17 @@ pub enum WallpaperMode {
     #[default]
     Image,
     Video,
-    #[serde(rename = "3d")]
-    ThreeD,
-    Parallax,
 }
 
 impl WallpaperMode {
-    pub const ALL: [Self; 4] = [Self::Image, Self::Video, Self::ThreeD, Self::Parallax];
+    pub const ALL: [Self; 2] = [Self::Image, Self::Video];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Image => "image",
             Self::Video => "video",
-            Self::ThreeD => "3d",
-            Self::Parallax => "parallax",
         }
     }
-}
-
-/// One back-to-front image layer in a parallax wallpaper.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
-pub struct WallpaperLayer {
-    pub path: String,
-    pub depth: f32,
-}
-
-const fn default_wallpaper_max_shift() -> f32 {
-    32.0
-}
-
-const fn default_wallpaper_transition_ms() -> u32 {
-    240
 }
 
 const fn default_wallpaper_pause_on_battery() -> bool {
@@ -597,23 +577,13 @@ const fn default_wallpaper_pause_on_battery() -> bool {
 }
 
 /// User-facing desktop wallpaper configuration.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
 pub struct WallpaperSettings {
-    #[serde(default)]
     pub mode: WallpaperMode,
-    #[serde(default)]
     pub source: Option<String>,
-    #[serde(default)]
-    pub background: Option<String>,
-    #[serde(default = "default_wallpaper_max_shift")]
-    pub max_shift: f32,
-    #[serde(default = "default_wallpaper_transition_ms")]
-    pub transition_ms: u32,
-    #[serde(default)]
-    pub layers: Vec<WallpaperLayer>,
-    /// Pause animated wallpapers (video, 3D, animated GIF/WebP, parallax)
+    /// Pause animated wallpapers (video and animated GIF/WebP)
     /// while on battery power to conserve CPU/GPU energy.
-    #[serde(default = "default_wallpaper_pause_on_battery")]
     pub pause_on_battery: bool,
 }
 
@@ -622,55 +592,25 @@ impl Default for WallpaperSettings {
         Self {
             mode: WallpaperMode::Image,
             source: None,
-            background: None,
-            max_shift: default_wallpaper_max_shift(),
-            transition_ms: default_wallpaper_transition_ms(),
-            layers: Vec::new(),
             pause_on_battery: default_wallpaper_pause_on_battery(),
         }
     }
 }
 
 impl WallpaperSettings {
-    /// Return a clean copy with trimmed paths and only the fields relevant to `mode`.
+    /// Return a clean copy with trimmed paths.
     pub fn normalized(&self) -> Self {
-        let trim_opt = |opt: &Option<String>| {
-            opt.as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-        let mut out = Self {
+        let source = self
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Self {
             mode: self.mode,
-            source: None,
-            background: None,
-            max_shift: default_wallpaper_max_shift(),
-            transition_ms: default_wallpaper_transition_ms(),
-            layers: Vec::new(),
+            source,
             pause_on_battery: self.pause_on_battery,
-        };
-        match self.mode {
-            WallpaperMode::Image | WallpaperMode::Video => {
-                out.source = trim_opt(&self.source);
-            }
-            WallpaperMode::ThreeD => {
-                out.source = trim_opt(&self.source);
-                out.background = trim_opt(&self.background);
-            }
-            WallpaperMode::Parallax => {
-                out.max_shift = self.max_shift;
-                out.transition_ms = self.transition_ms;
-                out.layers = self
-                    .layers
-                    .iter()
-                    .map(|l| WallpaperLayer {
-                        path: l.path.trim().to_owned(),
-                        depth: l.depth,
-                    })
-                    .collect();
-            }
         }
-        out
     }
 
     /// Validate wallpaper settings against the compositor's mode invariants.
@@ -682,37 +622,6 @@ impl WallpaperSettings {
             WallpaperMode::Video => {
                 if !has_nonempty(&self.source) {
                     return Err("video wallpaper requires a source path");
-                }
-                Ok(())
-            }
-            WallpaperMode::ThreeD => {
-                if !has_nonempty(&self.source) {
-                    return Err("3d wallpaper requires a model source path or 'builtin'");
-                }
-                Ok(())
-            }
-            WallpaperMode::Parallax => {
-                if !(2..=8).contains(&self.layers.len()) {
-                    return Err("parallax wallpaper requires between 2 and 8 layers");
-                }
-                if !self.max_shift.is_finite() || !(1.0..=256.0).contains(&self.max_shift) {
-                    return Err("parallax max_shift must be between 1 and 256 logical pixels");
-                }
-                if !(80..=2_000).contains(&self.transition_ms) {
-                    return Err("parallax transition_ms must be between 80 and 2000 milliseconds");
-                }
-                let mut prev_depth = f32::NEG_INFINITY;
-                for layer in &self.layers {
-                    if layer.path.trim().is_empty() {
-                        return Err("each parallax layer requires an image path");
-                    }
-                    if !layer.depth.is_finite() || !(0.0..=1.0).contains(&layer.depth) {
-                        return Err("parallax layer depth must be between 0.0 and 1.0");
-                    }
-                    if layer.depth < prev_depth {
-                        return Err("parallax layers must be ordered from farthest to nearest");
-                    }
-                    prev_depth = layer.depth;
                 }
                 Ok(())
             }
@@ -886,9 +795,7 @@ impl SettingsAction {
             } => crate::hot_zone::HotZonePolicy::validate_bindings(bindings)
                 .map_err(|_| "invalid hot zone bindings"),
             Self::SetWallpaper { settings } => {
-                if !["image", "video", "3d", "parallax"].contains(&settings.mode.as_str()) {
-                    return Err("wallpaper mode must be 'image', 'video', '3d', or 'parallax'");
-                }
+                settings.validate()?;
                 if let Some(source) = &settings.source
                     && (source.trim().is_empty() || source.len() > 1024)
                 {

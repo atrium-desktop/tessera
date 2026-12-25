@@ -24,6 +24,9 @@ impl App {
         for mime in clipboard::TEXT_MIME_TYPES {
             source.offer(mime.to_string());
         }
+        if let Some(previous) = self._copy_source.take() {
+            previous.destroy();
+        }
         device.set_selection(Some(&source), self.input_serial);
         self._copy_source = Some(source);
         self.copy_text = Some(text);
@@ -88,7 +91,19 @@ impl Dispatch<WlDataDevice, ()> for App {
                 app.offers.insert(id.id(), (id, mimes));
             }
             wl_data_device::Event::Selection { id } => {
-                app.selection_offer = id.map(|o| o.id());
+                let keep = id.map(|o| o.id());
+                let stale: Vec<_> = app
+                    .offers
+                    .keys()
+                    .filter(|key| keep.as_ref() != Some(*key))
+                    .cloned()
+                    .collect();
+                for key in stale {
+                    if let Some((offer, _)) = app.offers.remove(&key) {
+                        offer.destroy();
+                    }
+                }
+                app.selection_offer = keep;
             }
             _ => {}
         }
@@ -134,29 +149,29 @@ impl Dispatch<WlDataSource, ()> for App {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_data_source::Event::Send { fd, .. } => {
+            wl_data_source::Event::Send { mime_type, fd } => {
                 if !app
                     ._copy_source
                     .as_ref()
                     .is_some_and(|current| current == source)
+                    || !clipboard::is_supported_text_mime(&mime_type)
                 {
                     return;
                 }
                 if let Some(text) = &app.copy_text {
-                    let mut file = File::from(fd);
-                    if let Err(error) = file.write_all(text.as_bytes()) {
-                        log::warn!("settings: clipboard write failed: {error}");
-                    }
+                    clipboard::spawn_write(fd, text.clone());
                 }
             }
-            wl_data_source::Event::Cancelled
+            wl_data_source::Event::Cancelled => {
                 if app
                     ._copy_source
                     .as_ref()
-                    .is_some_and(|current| current == source) =>
-            {
-                app._copy_source = None;
-                app.copy_text = None;
+                    .is_some_and(|current| current == source)
+                {
+                    app._copy_source = None;
+                    app.copy_text = None;
+                }
+                source.destroy();
             }
             _ => {}
         }

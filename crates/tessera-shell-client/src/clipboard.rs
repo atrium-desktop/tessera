@@ -1,7 +1,8 @@
 //! Publish small, user-requested text selections. Each source owns its own
 //! payload until cancellation. The panel never reads another client's offer.
-use std::io::Write;
-use std::os::fd::AsRawFd;
+use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::time::{Duration, Instant};
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     globals::GlobalList,
@@ -17,6 +18,37 @@ use wayland_client::{
 use crate::app::App;
 
 const MIME: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONCURRENT_WRITES: usize = 8;
+
+static ACTIVE_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct WriteSlot;
+
+impl WriteSlot {
+    fn try_acquire() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        let mut current = ACTIVE_WRITES.load(Ordering::Relaxed);
+        while current < MAX_CONCURRENT_WRITES {
+            match ACTIVE_WRITES.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(observed) => current = observed,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for WriteSlot {
+    fn drop(&mut self) {
+        ACTIVE_WRITES.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
 
 pub(crate) struct Clipboard {
     manager: WlDataDeviceManager,
@@ -71,22 +103,106 @@ impl Dispatch<WlDataSource, String> for App {
     ) {
         match event {
             wl_data_source::Event::Cancelled => source.destroy(),
-            wl_data_source::Event::Send { mime_type, fd } if MIME.contains(&mime_type.as_str()) => {
-                // Calculation results fit in PIPE_BUF. Never let a stalled
-                // recipient block the panel event loop.
-                let raw = fd.as_raw_fd();
-                // SAFETY: fd owns raw throughout both fcntl calls.
-                unsafe {
-                    let flags = libc::fcntl(raw, libc::F_GETFL);
-                    if flags < 0 || libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-                        return;
-                    }
-                }
-                if let Err(error) = std::fs::File::from(fd).write_all(text.as_bytes()) {
-                    log::debug!("shell clipboard transfer failed: {error}");
-                }
+            wl_data_source::Event::Send { mime_type, fd }
+                if MIME.iter().any(|m| mime_type.eq_ignore_ascii_case(m)) =>
+            {
+                send_nonblocking_or_spawn(fd, text);
             }
             _ => {}
+        }
+    }
+}
+
+/// Write immediately without blocking the panel event loop. If the payload
+/// exceeds the kernel pipe buffer and returns `WouldBlock`, finish the
+/// remaining bytes on a detached worker thread with a hard timeout so the
+/// transfer neither blocks the panel nor silently truncates.
+fn send_nonblocking_or_spawn(fd: OwnedFd, text: &str) {
+    let raw = fd.as_raw_fd();
+    // SAFETY: `fd` owns `raw` throughout both fcntl calls.
+    let nonblocking_ok = unsafe {
+        let flags = libc::fcntl(raw, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    };
+    if !nonblocking_ok {
+        return;
+    }
+    let bytes = text.as_bytes();
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let remaining = &bytes[offset..];
+        // SAFETY: `raw` is a valid open descriptor and `remaining` is valid for its length.
+        let written = unsafe { libc::write(raw, remaining.as_ptr().cast(), remaining.len()) };
+        if written > 0 {
+            offset += written as usize;
+            continue;
+        }
+        if written == 0 {
+            return;
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => {
+                let Some(slot) = WriteSlot::try_acquire() else {
+                    log::debug!("shell: dropping clipboard write; too many concurrent transfers");
+                    return;
+                };
+                let rest = bytes[offset..].to_vec();
+                let _ = std::thread::Builder::new()
+                    .name("shell-clipboard-write".into())
+                    .spawn(move || {
+                        let _slot = slot;
+                        finish_write_bounded(fd, &rest, WRITE_TIMEOUT);
+                    });
+                return;
+            }
+            _ => {
+                log::debug!("shell clipboard transfer failed: {error}");
+                return;
+            }
+        }
+    }
+}
+
+fn finish_write_bounded(fd: OwnedFd, bytes: &[u8], timeout: Duration) {
+    let raw = fd.as_raw_fd();
+    let deadline = Instant::now() + timeout;
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
+            log::debug!("shell clipboard transfer timed out");
+            return;
+        };
+        let mut pfd = libc::pollfd {
+            fd: raw,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let timeout_ms = wait.as_millis().min(i32::MAX as u128) as i32;
+        // SAFETY: one valid pollfd is supplied.
+        let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if ready < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+        if ready == 0 || (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0) {
+            return;
+        }
+        let remaining = &bytes[offset..];
+        // SAFETY: `raw` is a valid open descriptor and `remaining` is valid for its length.
+        let written = unsafe { libc::write(raw, remaining.as_ptr().cast(), remaining.len()) };
+        if written > 0 {
+            offset += written as usize;
+        } else if written < 0 {
+            match io::Error::last_os_error().kind() {
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => continue,
+                _ => return,
+            }
+        } else {
+            return;
         }
     }
 }

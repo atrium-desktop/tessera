@@ -48,8 +48,9 @@ static DATA_CONTROL_DEVICE_IMPL: ffi::ext_data_control_device_v1_interface_impl 
         // `primary_selection`. Accepting `set_primary_selection` as an alias
         // would corrupt the regular clipboard: a manager clearing the
         // primary selection (e.g. `wl-copy -p --clear`) would clear the
-        // user's Ctrl+C clipboard too. Refuse the request with the protocol
-        // error reserved for it, so clients fall back to "unsupported".
+        // user's Ctrl+C clipboard too. Reject non-null sources with
+        // `cancelled` so clients terminate cleanly without touching the
+        // regular clipboard.
         set_primary_selection: dcdev_set_primary_selection_unsupported,
     };
 static DATA_CONTROL_SOURCE_IMPL: ffi::ext_data_control_source_v1_interface_impl =
@@ -122,7 +123,7 @@ pub(crate) struct DataControlOfferRec {
     /// selection a manager reads may have been set by either protocol
     /// family; `receive` must marshal `send` for the right one.
     pub(crate) source_kind: SelectionSourceKind,
-    owned: Option<OwnedSelection>,
+    pub(crate) owned: Option<OwnedSelection>,
 }
 
 unsafe extern "C" fn dcm_create_data_source(
@@ -199,41 +200,7 @@ unsafe extern "C" fn dc_source_resource_destroy(resource: *mut ffi::wl_resource)
             if let Some(seat) = (*state).seat_for_resource(resource)
                 && let Some(_guard) = ActiveSeatGuard::enter_existing(&mut *state, seat)
             {
-                // A destroyed source relinquishes the selection it owns.
-                if (*state)
-                    .selection
-                    .as_ref()
-                    .is_some_and(|selection| selection.source == resource)
-                {
-                    replace_clipboard_selection(state, None);
-                }
-                // Offers are client-owned and can outlive their source. Both
-                // families may have built offers from this source; null their
-                // back-pointers so a late receive fails closed instead of
-                // addressing freed memory.
-                for offer in (*state)
-                    .data_control_offers
-                    .iter()
-                    .copied()
-                    .filter(|p| !p.is_null())
-                {
-                    let offer_rec =
-                        ffi::wl_resource_get_user_data(offer) as *mut DataControlOfferRec;
-                    if !offer_rec.is_null() && (*offer_rec).source == resource {
-                        (*offer_rec).source = std::ptr::null_mut();
-                    }
-                }
-                for offer in (*state)
-                    .data_offers
-                    .iter()
-                    .copied()
-                    .filter(|p| !p.is_null())
-                {
-                    let offer_rec = ffi::wl_resource_get_user_data(offer) as *mut DataOfferRec;
-                    if !offer_rec.is_null() && (*offer_rec).source == resource {
-                        (*offer_rec).source = std::ptr::null_mut();
-                    }
-                }
+                handle_selection_source_destroyed(state, resource);
                 (*state).untrack_seat_resource(resource);
             }
         }
@@ -281,7 +248,7 @@ unsafe extern "C" fn dcm_get_data_device(
         );
         (*state).track_routed_seat_resource(dev, advertised_seat, routed);
         if let Some(runtime) = (*state).seat_runtime_mut(routed) {
-            runtime.data_control_devices.push(dev);
+            runtime.clipboard.data_control_devices.push(dev);
         }
         // Advertise the current selection immediately: a manager connects to
         // *read* the clipboard, focus or not.
@@ -295,7 +262,10 @@ unsafe extern "C" fn dcm_get_data_device(
 /// everywhere rather than addressing one runtime.
 unsafe fn scrub_data_control_device(state: &mut State, resource: *mut ffi::wl_resource) {
     for (_, runtime) in state.iter_seats_mut() {
-        runtime.data_control_devices.retain(|p| *p != resource);
+        runtime
+            .clipboard
+            .data_control_devices
+            .retain(|p| *p != resource);
     }
     state.untrack_seat_resource(resource);
 }
@@ -330,17 +300,30 @@ unsafe extern "C" fn dc_device_resource_destroy(resource: *mut ffi::wl_resource)
 
 /// `set_primary_selection`: tessera models exactly one selection per seat (no
 /// independent primary clipboard), so per the protocol it never sends
-/// `primary_selection`. The request is ignored rather than aliased onto the
-/// regular selection: accepting it would corrupt the user's clipboard (a
-/// manager clearing the primary selection, e.g. `wl-copy -p --clear`, would
-/// clear the Ctrl+C clipboard too). Clients observe "primary unsupported"
-/// from the absence of the initial `primary_selection` event.
+/// `primary_selection`. The request never touches the regular selection (so
+/// `wl-copy -p --clear` is a no-op on Ctrl+C). Any non-null source receives
+/// `cancelled` immediately so clients like `wl-copy -p foo` do not hang
+/// forever waiting for ownership events.
 unsafe extern "C" fn dcdev_set_primary_selection_unsupported(
-    _client: *mut ffi::wl_client,
-    device: *mut ffi::wl_resource,
-    _source: *mut ffi::wl_resource,
+    client: *mut ffi::wl_client,
+    _device: *mut ffi::wl_resource,
+    source: *mut ffi::wl_resource,
 ) {
-    let _ = device;
+    unsafe {
+        if !source.is_null() && ffi::wl_resource_get_client(source) == client {
+            ffi::wl_resource_post_event(source, ffi::EXT_DATA_CONTROL_SOURCE_V1_CANCELLED);
+        }
+    }
+}
+
+/// Update the seat stored inside a migrated/restored `ext_data_control_device_v1`.
+pub(crate) unsafe fn reseat_data_control_device(resource: *mut ffi::wl_resource, seat: SeatId) {
+    unsafe {
+        let rec = ffi::wl_resource_get_user_data(resource) as *mut DataControlDeviceRec;
+        if !rec.is_null() && (*rec).seat.is_some() {
+            (*rec).seat = Some(seat);
+        }
+    }
 }
 
 unsafe extern "C" fn dcdev_set_selection(
@@ -380,12 +363,11 @@ unsafe extern "C" fn dcdev_set_selection(
             return;
         }
         (*source_rec).used = true;
-        let sel = Selection {
+        let sel = Selection::client_owned(
             source,
-            source_kind: SelectionSourceKind::DataControl,
-            mime_types: (*source_rec).mime_types.clone(),
-            owned: None,
-        };
+            SelectionSourceKind::DataControl,
+            (*source_rec).mime_types.clone(),
+        );
         (*state).track_seat_resource(source, seat);
         replace_clipboard_selection(state, Some(sel));
     }
@@ -405,38 +387,13 @@ unsafe extern "C" fn dc_offer_receive(
             }
             return;
         }
-        if let Some(owned) = &(*rec).owned {
-            let mime = if mime_type.is_null() {
-                None
-            } else {
-                CStr::from_ptr(mime_type).to_str().ok()
-            };
-            if let Some(bytes) = mime.and_then(|mime| owned.payload(mime)) {
-                crate::server::queue_owned_clipboard_write(fd, bytes);
-            } else if fd >= 0 {
-                libc_close(fd);
-            }
-            return;
-        }
-        let source = (*rec).source;
-        if source.is_null() {
-            if fd >= 0 {
-                libc_close(fd);
-            }
-            return;
-        }
-        // Marshal `send` for the interface the source actually is: a GUI
-        // app's wl_data_source (Ctrl+C) has different opcodes than a
-        // data-control source, and posting the wrong one desynchronises the
-        // client's protocol stream.
-        let opcode = match (*rec).source_kind {
-            SelectionSourceKind::WlDataSource => ffi::WL_DATA_SOURCE_SEND,
-            SelectionSourceKind::DataControl => ffi::EXT_DATA_CONTROL_SOURCE_V1_SEND,
-        };
-        ffi::wl_resource_post_event(source, opcode, mime_type, fd);
-        if fd >= 0 {
-            libc_close(fd);
-        }
+        dispatch_offer_receive(
+            (*rec).owned.as_ref(),
+            (*rec).source,
+            (*rec).source_kind,
+            mime_type,
+            fd,
+        );
     }
 }
 
@@ -449,7 +406,7 @@ unsafe fn advertise_current_selection(state: *mut State, dev: *mut ffi::wl_resou
         // duplicated casually); project the fields an offer needs.
         let selection = (*state)
             .seat_runtime(seat)
-            .and_then(|r| r.selection.as_ref())
+            .and_then(|r| r.clipboard.selection())
             .map(|sel| {
                 (
                     sel.source,
@@ -482,7 +439,7 @@ unsafe fn advertise_current_selection(state: *mut State, dev: *mut ffi::wl_resou
                     Some(dc_offer_resource_destroy),
                 );
                 if let Some(runtime) = (*state).seat_runtime_mut(seat) {
-                    runtime.data_control_offers.push(offer);
+                    runtime.clipboard.data_control_offers.push(offer);
                 }
                 // Track the offer like any seat-routed resource so its
                 // destroy handler can find (and remove it from) the owning
@@ -518,7 +475,10 @@ unsafe extern "C" fn dc_offer_resource_destroy(resource: *mut ffi::wl_resource) 
         // dangling pointer on the next list walk.
         if !state.is_null() {
             for (_, runtime) in (*state).iter_seats_mut() {
-                runtime.data_control_offers.retain(|p| *p != resource);
+                runtime
+                    .clipboard
+                    .data_control_offers
+                    .retain(|p| *p != resource);
             }
             (*state).untrack_seat_resource(resource);
         }
@@ -530,7 +490,7 @@ unsafe extern "C" fn dc_offer_resource_destroy(resource: *mut ffi::wl_resource) 
 pub(crate) unsafe fn notify_data_control_selection(state: *mut State, seat: SeatId) {
     unsafe {
         let devices: Vec<*mut ffi::wl_resource> = match (*state).seat_runtime(seat) {
-            Some(runtime) => runtime.data_control_devices.clone(),
+            Some(runtime) => runtime.clipboard.data_control_devices.clone(),
             None => Vec::new(),
         };
         for dev in devices {
@@ -547,7 +507,7 @@ pub(crate) unsafe fn notify_data_control_selection(state: *mut State, seat: Seat
 pub(crate) unsafe fn finish_data_control_devices(state: *mut State, seat: SeatId) {
     unsafe {
         let devices: Vec<*mut ffi::wl_resource> = match (*state).seat_runtime(seat) {
-            Some(runtime) => runtime.data_control_devices.clone(),
+            Some(runtime) => runtime.clipboard.data_control_devices.clone(),
             None => Vec::new(),
         };
         for dev in devices {

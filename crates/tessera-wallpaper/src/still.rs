@@ -58,22 +58,6 @@ struct Frame {
 }
 
 impl StillSource {
-    pub(super) fn transparent_pixel() -> Self {
-        StillSource {
-            frames: vec![Frame {
-                pixels: vec![0, 0, 0, 0],
-                duration: FOREVER,
-            }],
-            source_path: None,
-            width: 1,
-            height: 1,
-            current: 0,
-            last_advance: Instant::now(),
-            r#gen: 0,
-            paused: false,
-        }
-    }
-
     pub(super) fn load(path: &Path) -> Result<Self, Error> {
         let bytes = std::fs::read(path).map_err(|e| Error::Open(path.to_path_buf(), e))?;
         let mut source = match tessera_image::detect_format(&bytes) {

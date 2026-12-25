@@ -1,0 +1,31 @@
+[package]
+name = "tessera-shell-dock"
+description = "Four-edge adaptive application Dock, hover previews, and application context menu"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+optics-ui.workspace = true
+tessera-design.workspace = true
+tessera-desktop.workspace = true
+tessera-primitives.workspace = true
+tessera-shell.workspace = true
+
+[dev-dependencies]
+tessera-shell-preview.workspace = true
+
+[build-dependencies]
+optics-build.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "dock-preview"
+path = "examples/dock-preview.rs"
+test = true

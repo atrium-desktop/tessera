@@ -2,7 +2,7 @@
 //!
 //! The first instance binds `$XDG_RUNTIME_DIR/tessera-settings.sock`. A later
 //! invocation connects instead, hands over its deep-link target as one line,
-//! and exits, so every entry point (the Control Center, the launcher, the CLI)
+//! and exits, so every entry point (Dial, the launcher, the CLI)
 //! lands in the same window on the requested page.
 
 use std::io::{self, BufRead, BufReader, Write};

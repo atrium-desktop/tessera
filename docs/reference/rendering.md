@@ -41,7 +41,7 @@ Capture, screenshot freeze, active streams, session lock, and an overlay-active
 fallback use one dedicated union composition as their source. That image is
 uploaded into every output target and presented through the target's own KMS
 slot; it is not scanned as a union swapchain. Overview, Reel, live
-previews, soft shadows, 3D wallpaper, and workspace slides render per output.
+previews, soft shadows, and workspace slides render per output.
 The union path is also the fallback when a target cannot be built. Every composite image carries a lease
 ([Optics ADR-0168](https://github.com/ming2k/optics/blob/v0.0.88/docs/adr/0168-exported-dmabuf-image-leases.md): exported dma-buf image leases);
 gfx refuses to reuse a ring slot while a target still samples or scans it.
@@ -107,7 +107,7 @@ support the property.
 
 When one opaque surface covers the whole presentation domain, work that cannot
 reach an output pixel is elided:
-- the desktop wallpaper (both the 2D background and a 3D model pass); its clock
+- the desktop wallpaper; its clock
   keeps advancing so unfullscreening resumes in step, and
 - compositor window shadows, including their offscreen mask pass and Gaussian
   blur dispatches, for windows the surface fully covers.
@@ -166,11 +166,14 @@ Ordinary desktop states with no candidate never log above debug. To watch the
 decision live, run `journalctl --user -f -g 'direct scanout'`.
 
 Every `Chrome` component must implement `requires_composition` explicitly;
-the trait has no default. The `tessera-shell` tests
-`idle_default_chrome_never_blocks_direct_scanout` and
-`fullscreen_client_leaves_no_shell_composition_requirement` register the
-runtime's chrome set and assert that it stands down. Add a new component to
-that fixture when you register it in the runtime.
+the trait has no default. The compositor-chrome tests in
+`tessera-shell-compositor` (`idle_compositor_chrome_never_blocks_direct_scanout`,
+`fullscreen_client_leaves_no_compositor_chrome_requirement`) and the ordinary
+shell-chrome tests in `tessera-shell-client`
+(`idle_shell_client_chrome_never_blocks_direct_scanout`,
+`fullscreen_client_leaves_no_shell_client_composition_requirement`) register each
+process's chrome stack and assert that it stands down. Add a new component to
+the matching fixture when you register it in either host.
 
 ## Client Buffer Release
 
@@ -299,8 +302,14 @@ if the runtime regresses.
 
 All three bypass paths compare RGB primaries and transfer with the target
 output. Explicit sRGB on an SDR output can qualify. ICC and mismatches
-require composition. YUV buffers also require composition until the backend
-can program and validate both the matrix and the range. Debug logging
+require composition. For YUV video buffers (NV12 / P010), the DRM backend
+programs and validates `COLOR_ENCODING` (BT.601 / BT.709 / BT.2020 matrix) and
+`COLOR_RANGE` (limited / full) against plane capabilities so proven video
+children can bypass above Primary (`Overlay`) or below Primary (`Underlay`)
+when explicit compatible YUV metadata and plane geometry hold; untagged or
+unsupported YUV combinations fall back to GPU composition
+([ADR-0343](../adr/0343-video-plane-assignment.md),
+[ADR-0346](../adr/0346-video-plane-visibility-and-commit.md)). Debug logging
 reports policy decisions under the selected presentation mode.
 
 Under the default `TESSERA_PRESENTATION_MODE=auto` policy (ADR-0291), an
@@ -385,9 +394,9 @@ topmost single-surface window. Both are **enabled by default** under
 disables all hardware plane bypasses.
 
 For color-compatible RGB, `wp_content_type_v1` "video" signals immediate
-activity. An untagged RGB subsurface engages only after
-sustained in-place updates (about 15 fps for half a second), leaving Primary
-opaque `XRGB` for static content. Any glass/blur backdrop region that overlaps
+activity, and YUV fourccs engage immediately without waiting for hysteresis. An
+untagged RGB subsurface engages only after sustained in-place updates (about
+15 fps for half a second), leaving Primary opaque `XRGB` for static content. Any glass/blur backdrop region that overlaps
 the candidate vetoes the underlay, because a blur sampling a transparent hole
 would show black instead of video. The hole is proven with the complete plane
 set under `TEST_ONLY` (Primary alpha twin fourcc, premultiplied blending, and a
@@ -407,7 +416,7 @@ target under the same matrix.
 While any output is transformed the pointer is composited, absolute input
 rotates through the same mapping, direct scanout accepts only buffers whose
 `buffer_transform` equals the output transform, and overlay offload is
-refused. A transformed output shows the 2D wallpaper in place of a 3D model.
+refused.
 
 ## Primary-Plane State
 

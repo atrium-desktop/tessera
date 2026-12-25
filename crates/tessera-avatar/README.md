@@ -3,7 +3,7 @@
 `persona::Profile` resolves local account display names and initials.
 Authentication belongs to the lock host and the security domain.
 
-The `persona` feature supplies static portraits to Settings, Control Center
+The `persona` feature supplies static portraits to Settings, Dial
 and the centered lock screen. They share the same photo selection, circular
 crop and built-in silhouette. Settings prepares pixels on a worker thread.
 The shell and lock host upload a texture on initial load and on file changes.

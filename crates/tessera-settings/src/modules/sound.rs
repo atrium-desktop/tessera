@@ -1,4 +1,4 @@
-//! Persistent desktop feedback. Device routing stays in Control Center.
+//! Persistent desktop feedback. Device routing stays in Dial.
 use crate::kit::{ControlState, SliderSpec};
 use crate::module::{
     ApplyPolicy, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,

@@ -447,7 +447,6 @@ fn disjoint_damage_updates_both_regions_and_preserves_untouched_gap() {
         optics_gfx::rgba(0, 0, 0, 255),
         scope,
         false,
-        false,
     )
     .unwrap();
     // Draw a full-output semi-transparent fill across the whole surface,

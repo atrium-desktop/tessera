@@ -10,7 +10,7 @@ across `tessera-shell` and `tessera` (see
 [ADR-0181](../../../adr/0181-canonical-chrome-prepass-seam-occlusion-elision-and-deferred-scanout-ownership.md),
 and [ADR-0217](../../../adr/0217-idle-chrome-does-not-keep-the-frame-clock-and-hover-damage-is-bounded-by-the-component-that-owns-it.md)).
 
-> **Scope note.** Ordinary chrome (`Dock`, `ControlCenter`, `Skylight`, `Pivot`)
+> **Scope note.** Ordinary chrome (`Dock`, `Dial`, `Skylight`, `Pivot`)
 > now runs out-of-process in `tessera-shell-client` (ADR-0297), and frosted /
 > liquid-glass backdrop materials are provided by `tessera-material` (ADR-0252,
 > ADR-0262). The pre-pass and frame-clock rules below still apply to every
@@ -112,7 +112,7 @@ vacated footprint in `hover_damage_rect` for `HOVER_DRAIN_FRAMES` frames.
   whenever the Dock animates (`闪烁`).
 
 ### Rule 5: Single-Trip `collapse_pending` & Expansion Corridor Continuity (`[INV-ARCH-62]`)
-In the Dock state machine (`crates/tessera-shell/src/components/dock/`):
+In the Dock state machine (`crates/tessera-shell-dock/src/`):
 
 1. `collapse_pending` exists solely to ensure **one uninterrupted collapse to
    `reveal = 0.0`** when a window first obscures the Dock or maximizes. Once
@@ -160,7 +160,7 @@ let desktop_occluded = shell_requires_composition
 
 - `Chrome::occludes_desktop` is asserted only by an opaque full-output
   compositor-owned occluder; it is never inferred from aggregate chrome alpha
-  (translucent or out-of-process chrome such as `ControlCenter` returns
+  (translucent or out-of-process chrome such as `Dial` returns
   `false`).
 - Any surface that samples the desktop beneath it (live previews, frosted /
   liquid-glass backdrop materials, overview thumbnails, screenshot scrims) must
@@ -219,15 +219,15 @@ advance.
 
 | Observed Symptom | Primary Suspect | Where to Inspect |
 |------------------|-----------------|------------------|
-| Severe frame drops during Control Center open/close or a chrome fade | Per-node `save_layer` pass explosion in `optics`, or a damage envelope that misses a fading body's painted halo | `../optics/libs/ui/src/render/replay.c` (`lensi_compile_node_body`), `crates/tessera-shell/src/chrome/system_osd.rs` (`damage_regions`) |
-| A chrome surface looks shifted or doubled against its own body (`重影`) | A damage region localized from Frame T-1 geometry, or a halo whose reach is not proportional to the body that casts it | `crates/tessera-shell/src/components/dock/rendering.rs` (`step_autohide_motion`, `resolve_strip_geometry`), `crates/tessera-design/src/materials.rs` (`elevation_halo_for_body`) |
-| Old magnified Dock tiles, tooltips, or preview cards flicker every 2–3 frames on cursor movement (`闪烁`) | Missing final strip damage, missed image history or early retirement of `hover_damage_rect` | `crates/tessera-shell/src/components/dock/rendering.rs` (`anim_pending`, `damage_regions`, `record_hover_surface_damage`) |
-| GPU stays busy and frames keep presenting while chrome is visibly still | An animation predicate that cannot become false: eased state stored in an integral rect, a latched `anim_active`, or a drain counter in the clock | `crates/tessera-shell/src/chrome/reel.rs` (`AnimCard`, `is_moving`), `crates/tessera-shell/src/components/dock/motion.rs` (`anim_pending`) |
-| A pointer crossing chrome repaints the whole output | A component that captures the pointer without answering `pointer_damage_regions`, so the host falls back to full output | `crates/tessera/src/runtime/damage.rs` (`input_damage`), `crates/tessera-shell/src/lib.rs` (`Shell::pointer_damage_regions`) |
-| Region screenshot selection cannot be dragged; Enter/Space closes the picker with no capture (`截图不可用`) | `Chrome::prepare_frame` default consumed the call, so `update_pointer` never ran and `confirmed` stayed `None` | `crates/tessera-shell/src/component/mod.rs` (`Chrome::prepare_frame`), `crates/tessera-shell/src/chrome/aperture.rs` (`prepare_frame`, `update_pointer`) |
+| Severe frame drops during Dial open/close or a chrome fade | Per-node `save_layer` pass explosion in `optics`, or a damage envelope that misses a fading body's painted halo | `../optics/libs/ui/src/render/replay.c` (`lensi_compile_node_body`), `crates/tessera-shell-skylight/src/skylight.rs` (`damage_regions`) |
+| A chrome surface looks shifted or doubled against its own body (`重影`) | A damage region localized from Frame T-1 geometry, or a halo whose reach is not proportional to the body that casts it | `crates/tessera-shell-dock/src/rendering.rs` (`step_autohide_motion`, `resolve_strip_geometry`), `crates/tessera-design/src/materials.rs` (`elevation_halo_for_body`) |
+| Old magnified Dock tiles, tooltips, or preview cards flicker every 2–3 frames on cursor movement (`闪烁`) | Missing final strip damage, missed image history or early retirement of `hover_damage_rect` | `crates/tessera-shell-dock/src/rendering.rs` (`anim_pending`, `damage_regions`, `record_hover_surface_damage`) |
+| GPU stays busy and frames keep presenting while chrome is visibly still | An animation predicate that cannot become false: eased state stored in an integral rect, a latched `anim_active`, or a drain counter in the clock | `crates/tessera-shell-compositor/src/reel.rs` (`AnimCard`, `is_moving`), `crates/tessera-shell-dock/src/motion.rs` (`anim_pending`) |
+| A pointer crossing chrome repaints the whole output | A component that captures the pointer without answering `pointer_damage_regions`, so the host falls back to full output | `crates/tessera/src/runtime/damage.rs` (`input_damage`), `crates/tessera-shell/src/shell_queries.rs` (`Shell::pointer_damage_regions`) |
+| Region screenshot selection cannot be dragged; Enter/Space closes the picker with no capture (`截图不可用`) | `Chrome::prepare_frame` default consumed the call, so `update_pointer` never ran and `confirmed` stayed `None` | `crates/tessera-shell/src/component/mod.rs` (`Chrome::prepare_frame`), `crates/tessera-shell-compositor/src/aperture.rs` (`prepare_frame`, `update_pointer`) |
 | Frame freezes for a screenshot but captures a stale/blank desktop | `assess_frame_damage` `base_full` missing `aperture_freeze.needs_capture()` | `crates/tessera/src/runtime/damage.rs` (`base_full`) |
 | Full-output tear/flicker while moving the cursor over a modal panel | `cursor_plane_piggyback` committing the cursor out-of-band *and* in the render transaction, forcing the primary flip into `EBUSY` retries | `crates/tessera/src/runtime/event_loop.rs` (`present_pointer_cursor` gate), `crates/tessera/src/runtime/input.rs` (`FrameState`) |
 | Tear on the frame after an `EBUSY` atomic-flip retry | `frame.present()` called before `commit_scanout`, rotating the offscreen ring into the buffer under scanout | `crates/tessera-platform/src/drm/device.rs` (`DrmBackend::present`), `../optics/libs/gfx/src/core/frame.c` (`optics_gfx_frame_abandon`) |
-| Wallpaper and client windows composited beneath an open Control Center | `desktop_occluded` predicate missing `occludes_desktop` or a live scene consumer | `crates/tessera/src/runtime/presentation.rs` (`desktop_occluded`), `crates/tessera-shell/src/lib.rs` (`Shell::occludes_desktop`) |
-| Dock collapses when a window maximizes or overlaps it, and can never be expanded again | `collapse_pending` not cleared when `is_settled && target_reveal == 0.0`, or `hidden_trigger_armed` not re-armed when pointer leaves handle | `crates/tessera-shell/src/components/dock/rendering.rs` (`step_autohide_motion`) |
-| Dock starts expanding after 180 ms dwell, then immediately collapses halfway up when moving the cursor toward the icons | `expanding` state not including `expanded_trigger_contains(rest_bounds)` in `over_dock_trigger`, causing the 0.15 s `AUTOHIDE_QUICK_DISMISS_TIMEOUT` to fire during the 0.25 s spring flight | `crates/tessera-shell/src/components/dock/rendering.rs` (`step_autohide_motion`) |
+| Wallpaper and client windows composited beneath an open Dial | `desktop_occluded` predicate missing `occludes_desktop` or a live scene consumer | `crates/tessera/src/runtime/presentation.rs` (`desktop_occluded`), `crates/tessera-shell/src/lib.rs` (`Shell::occludes_desktop`) |
+| Dock collapses when a window maximizes or overlaps it, and can never be expanded again | `collapse_pending` not cleared when `is_settled && target_reveal == 0.0`, or `hidden_trigger_armed` not re-armed when pointer leaves handle | `crates/tessera-shell-dock/src/rendering.rs` (`step_autohide_motion`) |
+| Dock starts expanding after 180 ms dwell, then immediately collapses halfway up when moving the cursor toward the icons | `expanding` state not including `expanded_trigger_contains(rest_bounds)` in `over_dock_trigger`, causing the 0.15 s `AUTOHIDE_QUICK_DISMISS_TIMEOUT` to fire during the 0.25 s spring flight | `crates/tessera-shell-dock/src/rendering.rs` (`step_autohide_motion`) |

@@ -13,7 +13,7 @@ and avatar configuration.
 
 ## Configure Automatic Actions
 
-Run `tessera-settings power`, or open Settings from the Control Center's ⚙
+Run `tessera-settings power`, or open Settings from Dial's ⚙
 button and select **Power Management**.
 
 1. Choose a profile or duplicate one and give the copy a unique name.
@@ -28,7 +28,7 @@ button and select **Power Management**.
 
 ## Choose a Session Power Profile
 
-Open Control Center (`Super+S`) and choose **Power profile**. Select a
+Open Dial (`Super+S`) and choose **Power profile**. Select a
 profile for this login. The check mark follows the desktop confirmation.
 The CLI equivalent is `tessera system power-profile energy-saver`.
 Use `tessera system --json` to inspect `power_profile` and

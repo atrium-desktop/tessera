@@ -1,0 +1,16 @@
+[package]
+name = "tessera-shell-a11y"
+description = "Decoupled native Linux AT-SPI accessibility tree, peer authentication, and D-Bus service"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tessera-dbus.workspace = true
+tessera-primitives.workspace = true
+
+[lints]
+workspace = true

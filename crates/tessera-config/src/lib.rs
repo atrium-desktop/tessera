@@ -1328,47 +1328,20 @@ pub type InputConfig = tessera_primitives::input::InputConfig;
 /// The wallpaper rendering strategy selected by [`WallpaperConfig`].
 pub use tessera_desktop::settings::WallpaperMode;
 
-/// One image in a parallax wallpaper, ordered from farthest to nearest.
-/// `depth` is normalized: `0.0` remains fixed and `1.0` receives the full
-/// configured pointer displacement.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WallpaperLayerConfig {
-    pub path: String,
-    pub depth: f32,
-}
-
 /// The `[wallpaper]` section.
 ///
-/// Image and video modes use `source`; 3D uses `source` for `builtin` or a
-/// `.glb` and may place it over `background`; parallax uses two to eight
-/// `[[wallpaper.layer]]` images. Relative paths are resolved beside the
-/// configuration file by the compositor.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+/// Image mode renders a still or animated image (or the built-in image when
+/// `source` is omitted); video mode plays a short video at `source`. Relative
+/// paths are resolved beside the configuration file by the compositor.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallpaperConfig {
     #[serde(default)]
     pub mode: WallpaperMode,
     #[serde(default)]
     pub source: Option<String>,
-    #[serde(default)]
-    pub background: Option<String>,
-    #[serde(default = "default_wallpaper_max_shift")]
-    pub max_shift: f32,
-    #[serde(default = "default_wallpaper_transition_ms")]
-    pub transition_ms: u32,
-    #[serde(default, rename = "layer")]
-    pub layers: Vec<WallpaperLayerConfig>,
     #[serde(default = "default_wallpaper_pause_on_battery")]
     pub pause_on_battery: bool,
-}
-
-const fn default_wallpaper_max_shift() -> f32 {
-    32.0
-}
-
-const fn default_wallpaper_transition_ms() -> u32 {
-    240
 }
 
 const fn default_wallpaper_pause_on_battery() -> bool {
@@ -1380,10 +1353,6 @@ impl Default for WallpaperConfig {
         Self {
             mode: WallpaperMode::Image,
             source: None,
-            background: None,
-            max_shift: default_wallpaper_max_shift(),
-            transition_ms: default_wallpaper_transition_ms(),
-            layers: Vec::new(),
             pause_on_battery: default_wallpaper_pause_on_battery(),
         }
     }
@@ -1394,17 +1363,6 @@ impl From<&WallpaperConfig> for tessera_desktop::settings::WallpaperSettings {
         Self {
             mode: config.mode,
             source: config.source.clone(),
-            background: config.background.clone(),
-            max_shift: config.max_shift,
-            transition_ms: config.transition_ms,
-            layers: config
-                .layers
-                .iter()
-                .map(|layer| tessera_desktop::settings::WallpaperLayer {
-                    path: layer.path.clone(),
-                    depth: layer.depth,
-                })
-                .collect(),
             pause_on_battery: config.pause_on_battery,
         }
     }
@@ -1590,8 +1548,8 @@ pub struct GestureEntry {
     pub fingers: u8,
     /// Swipe axis: `horizontal` or `vertical`.
     pub axis: String,
-    /// Action name: `workspace_switch`, `window_cycle`, `control_center`, or
-    /// `none` to shadow the built-in default on this axis.
+    /// Action name: `workspace_switch`, `window_cycle`, `dial` (legacy alias
+    /// `control_center`), or `none` to shadow the built-in default on this axis.
     pub action: String,
 }
 

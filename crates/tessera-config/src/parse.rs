@@ -596,14 +596,6 @@ fn validate_wallpaper(config: &WallpaperConfig, diagnostics: &mut Vec<Diagnostic
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty())
     };
-    let reject_layers = |diagnostics: &mut Vec<Diagnostic>| {
-        if !config.layers.is_empty() {
-            diagnostics.push(Diagnostic::new(
-                Some("wallpaper.layer".into()),
-                "is only valid when wallpaper.mode is 'parallax'",
-            ));
-        }
-    };
 
     match config.mode {
         WallpaperMode::Image => {
@@ -617,13 +609,6 @@ fn validate_wallpaper(config: &WallpaperConfig, diagnostics: &mut Vec<Diagnostic
                     "must not be empty",
                 ));
             }
-            if config.background.is_some() {
-                diagnostics.push(Diagnostic::new(
-                    Some("wallpaper.background".into()),
-                    "is only valid when wallpaper.mode is '3d'",
-                ));
-            }
-            reject_layers(diagnostics);
         }
         WallpaperMode::Video => {
             if !nonempty(&config.source) {
@@ -631,86 +616,6 @@ fn validate_wallpaper(config: &WallpaperConfig, diagnostics: &mut Vec<Diagnostic
                     Some("wallpaper.source".into()),
                     "is required when wallpaper.mode is 'video'",
                 ));
-            }
-            if config.background.is_some() {
-                diagnostics.push(Diagnostic::new(
-                    Some("wallpaper.background".into()),
-                    "is only valid when wallpaper.mode is '3d'",
-                ));
-            }
-            reject_layers(diagnostics);
-        }
-        WallpaperMode::ThreeD => {
-            if !nonempty(&config.source) {
-                diagnostics.push(Diagnostic::new(
-                    Some("wallpaper.source".into()),
-                    "is required when wallpaper.mode is '3d'",
-                ));
-            }
-            if config
-                .background
-                .as_ref()
-                .is_some_and(|path| path.trim().is_empty())
-            {
-                diagnostics.push(Diagnostic::new(
-                    Some("wallpaper.background".into()),
-                    "must not be empty",
-                ));
-            }
-            reject_layers(diagnostics);
-        }
-        WallpaperMode::Parallax => {
-            if config.source.is_some() {
-                diagnostics.push(Diagnostic::new(
-                    Some("wallpaper.source".into()),
-                    "is not used when wallpaper.mode is 'parallax'; use [[wallpaper.layer]]",
-                ));
-            }
-            if config.background.is_some() {
-                diagnostics.push(Diagnostic::new(
-                    Some("wallpaper.background".into()),
-                    "is not used when wallpaper.mode is 'parallax'; use [[wallpaper.layer]]",
-                ));
-            }
-            if !(2..=8).contains(&config.layers.len()) {
-                diagnostics.push(Diagnostic::new(
-                    Some("wallpaper.layer".into()),
-                    "parallax requires between 2 and 8 layers",
-                ));
-            }
-            if !config.max_shift.is_finite() || !(1.0..=256.0).contains(&config.max_shift) {
-                diagnostics.push(Diagnostic::new(
-                    Some("wallpaper.max_shift".into()),
-                    "must be between 1 and 256 logical pixels",
-                ));
-            }
-            if !(80..=2_000).contains(&config.transition_ms) {
-                diagnostics.push(Diagnostic::new(
-                    Some("wallpaper.transition_ms".into()),
-                    "must be between 80 and 2000 milliseconds",
-                ));
-            }
-            let mut previous_depth = f32::NEG_INFINITY;
-            for (index, layer) in config.layers.iter().enumerate() {
-                let prefix = format!("wallpaper.layer.{index}");
-                if layer.path.trim().is_empty() {
-                    diagnostics.push(Diagnostic::new(
-                        Some(format!("{prefix}.path")),
-                        "must not be empty",
-                    ));
-                }
-                if !layer.depth.is_finite() || !(0.0..=1.0).contains(&layer.depth) {
-                    diagnostics.push(Diagnostic::new(
-                        Some(format!("{prefix}.depth")),
-                        "must be between 0.0 (fixed/far) and 1.0 (nearest)",
-                    ));
-                } else if layer.depth < previous_depth {
-                    diagnostics.push(Diagnostic::new(
-                        Some(format!("{prefix}.depth")),
-                        "layers must be ordered from farthest to nearest (ascending depth)",
-                    ));
-                }
-                previous_depth = previous_depth.max(layer.depth);
             }
         }
     }

@@ -6,7 +6,7 @@ pub(super) struct GroupPassCtx<'a> {
     pub(super) client_cursor_on_hw_plane: bool,
     pub(super) mirror_cursor_dirty: bool,
     pub(super) changed_overlay_surfaces: &'a [usize],
-    pub(super) reel: Option<&'a tessera_shell::component::ReelPresentation>,
+    pub(super) reel: Option<&'a tessera_shell_compositor::ReelPresentation>,
     pub(super) acquire_timeout_ns: u64,
     pub(super) groups: &'a [tessera_desktop::output::PresentationGroup],
     pub(super) primary: Option<&'a str>,
@@ -15,9 +15,9 @@ pub(super) struct GroupPassCtx<'a> {
     pub(super) shadow_style: tessera_desktop::window::WindowShadowStyle,
     pub(super) vista_active: bool,
     pub(super) vista_progress: f32,
-    pub(super) vista_layout: Option<std::sync::Arc<tessera_shell::layout::vista::VistaLayout>>,
+    pub(super) vista_layout:
+        Option<std::sync::Arc<tessera_shell_compositor::layout::vista::VistaLayout>>,
     pub(super) wallpaper_occluded: bool,
-    pub(super) model_active: bool,
     pub(super) drew_preview_sources: bool,
     pub(super) special_full: bool,
     pub(super) shell_composes: bool,
@@ -1187,8 +1187,8 @@ struct SourceBackdropArgs<'a> {
     shadow_style: tessera_desktop::window::WindowShadowStyle,
     vista_active: bool,
     vista_progress: f32,
-    vista_layout: Option<&'a tessera_shell::layout::vista::VistaLayout>,
-    reel: Option<&'a tessera_shell::component::ReelPresentation>,
+    vista_layout: Option<&'a tessera_shell_compositor::layout::vista::VistaLayout>,
+    reel: Option<&'a tessera_shell_compositor::ReelPresentation>,
     scale: f32,
     wallpaper_occluded: bool,
     gpu: bool,
@@ -1390,7 +1390,6 @@ fn draw_and_submit_source_target<'t>(
         vista_progress,
         ref vista_layout,
         wallpaper_occluded,
-        model_active,
         drew_preview_sources,
         software_cursor,
         cursor,
@@ -1545,7 +1544,6 @@ fn draw_and_submit_source_target<'t>(
             scale,
             clear,
             canvas_damage,
-            model_active,
             wallpaper_occluded,
         )
         .map_err(|error| error.to_string())?;
@@ -1566,7 +1564,7 @@ fn draw_and_submit_source_target<'t>(
         .submitted(gpu_sample, *submit_elapsed_us);
     cpu.report(gpu_sample, damage.client_damage.assessment_sequence());
     if let Some(frame_id) = gpu_sample {
-        log::trace!(target: "tessera::cpu_frame", "frame={frame_id} assessment={} output={connector} input_damage={} target_damage={} repaint={} needs_present={} preview={drew_preview_sources} model={model_active} upright_reset={upright_reset} backdrop={}",
+        log::trace!(target: "tessera::cpu_frame", "frame={frame_id} assessment={} output={connector} input_damage={} target_damage={} repaint={} needs_present={} preview={drew_preview_sources} upright_reset={upright_reset} backdrop={}",
                 damage.client_damage.assessment_sequence(), gpu_timing::damage_kind(target_primary_damage),
                 gpu_timing::damage_kind(target_delta), gpu_timing::damage_kind(repaint),
                 meta_entry.needs_present, backdrop_plan.is_some());

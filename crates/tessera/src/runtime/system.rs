@@ -168,6 +168,7 @@ pub(super) fn action_uses_host_service(action: &SystemAction) -> bool {
             | SystemAction::StepVolume { .. }
             | SystemAction::SetVolume { .. }
             | SystemAction::SetAudioOutput { .. }
+            | SystemAction::SetAudioProfile { .. }
             | SystemAction::SetAudioInput { .. }
             | SystemAction::SetMicrophoneVolume { .. }
             | SystemAction::ToggleMicrophoneMute
@@ -219,6 +220,23 @@ fn perform_host_action(
                 ));
             }
             host.set_audio_output(&name)?;
+            HostUpdate::None
+        }
+        SystemAction::SetAudioProfile { device, profile } => {
+            if status.audio_devices.is_empty() {
+                return Err("no audio devices with selectable profiles".into());
+            }
+            let Some(card) = status.audio_devices.iter().find(|d| d.name == device) else {
+                return Err(format!(
+                    "no audio device named {device}; it may have just appeared, retry after the next status probe"
+                ));
+            };
+            if !card.profiles.iter().any(|p| p.name == profile) {
+                return Err(format!(
+                    "no audio profile named {profile} on device {device}"
+                ));
+            }
+            host.set_audio_profile(&device, &profile)?;
             HostUpdate::None
         }
         SystemAction::SetAudioInput { name } => {
@@ -640,7 +658,9 @@ pub(super) fn osd_for_action(
         // reading is raised by the probe-driven transition instead
         // (`CompositorRuntime::apply_detected_status`), which speaks only after
         // observing the machine (ADR-0215).
-        SystemAction::SetAudioOutput { .. } | SystemAction::SetAudioInput { .. } => None,
+        SystemAction::SetAudioOutput { .. }
+        | SystemAction::SetAudioProfile { .. }
+        | SystemAction::SetAudioInput { .. } => None,
         // The microphone fader and its mute sit inside the panel too, and their
         // acknowledgement is the fader itself: the level the user dragged, and
         // the glyph they pressed. A transient corner reading for a control still
@@ -980,5 +1000,84 @@ mod tests {
             audio_output_default_change(&before, &snapshot(vec![speaker(false), tv(false)])),
             None
         );
+    }
+
+    #[test]
+    fn set_audio_profile_validates_observed_device_and_profile() {
+        let host = crate::host_system::MockHostSystem::new();
+        let empty = tessera_desktop::system::SystemStatus::default();
+        assert!(
+            perform_host_action(
+                &host,
+                &empty,
+                SystemAction::SetAudioProfile {
+                    device: "bluez_card.mock".into(),
+                    profile: "a2dp-sink".into(),
+                },
+            )
+            .is_err()
+        );
+
+        let device = tessera_desktop::system::AudioDevice {
+            name: "bluez_card.mock".into(),
+            description: "Mock Headset".into(),
+            kind: tessera_desktop::system::AudioOutputKind::Bluetooth,
+            profiles: vec![
+                tessera_desktop::system::AudioProfile {
+                    name: "a2dp-sink".into(),
+                    description: "A2DP".into(),
+                    is_active: true,
+                },
+                tessera_desktop::system::AudioProfile {
+                    name: "headset-head-unit".into(),
+                    description: "HFP".into(),
+                    is_active: false,
+                },
+            ],
+        };
+        host.audio()
+            .state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .devices
+            .push(device.clone());
+        let status = tessera_desktop::system::SystemStatus {
+            audio_devices: vec![device],
+            ..tessera_desktop::system::SystemStatus::default()
+        };
+
+        assert!(
+            perform_host_action(
+                &host,
+                &status,
+                SystemAction::SetAudioProfile {
+                    device: "bluez_card.other".into(),
+                    profile: "a2dp-sink".into(),
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            perform_host_action(
+                &host,
+                &status,
+                SystemAction::SetAudioProfile {
+                    device: "bluez_card.mock".into(),
+                    profile: "bogus".into(),
+                },
+            )
+            .is_err()
+        );
+        let action = SystemAction::SetAudioProfile {
+            device: "bluez_card.mock".into(),
+            profile: "headset-head-unit".into(),
+        };
+        assert!(osd_for_action(&action, &status, tessera_shell::Localizer::default()).is_none());
+        assert!(matches!(
+            perform_host_action(&host, &status, action),
+            Ok(HostUpdate::None)
+        ));
+        let updated = host.detect_status().audio_devices;
+        assert!(updated[0].profiles[1].is_active);
     }
 }

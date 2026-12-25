@@ -22,7 +22,7 @@ use tessera_design::{Design, SurfaceRole};
 use crate::component::PopupSide;
 
 /// Continuous curvature blend for G2 superellipse corners (`p = 4` squircle).
-pub(crate) const G2_CURVATURE: f32 = 1.0;
+pub const G2_CURVATURE: f32 = 1.0;
 
 /// L4 superellipse diagonal coordinate `2^(-1/4)` (matches `optics_gfx_path_add_rrect`).
 const L4_MID: f32 = 0.840_896_4;
@@ -39,7 +39,7 @@ const BEAK_SHOULDER_SCALE: f32 = 1.65;
 /// between the two G2 corners so vector path, outer bounds, and GPU backdrop
 /// shaders always evaluate the exact same beak height.
 #[must_use]
-pub(crate) fn effective_beak_height(edge_span: f32, corner_radius: f32, beak_height: f32) -> f32 {
+pub fn effective_beak_height(edge_span: f32, corner_radius: f32, beak_height: f32) -> f32 {
     if beak_height <= 0.0 || edge_span <= 0.0 {
         return 0.0;
     }
@@ -51,18 +51,18 @@ pub(crate) fn effective_beak_height(edge_span: f32, corner_radius: f32, beak_hei
 
 /// Complete layout geometry of a callout surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct CalloutLayout {
+pub struct CalloutLayout {
     /// The main content body rectangle (excluding the protruding beak).
-    pub(crate) body: Rect,
+    pub body: Rect,
     /// Visual bounding box containing both `body` and the protruding beak.
-    pub(crate) outer: Rect,
+    pub outer: Rect,
     /// Optional beak anchored to the edge facing the owning tile.
-    pub(crate) beak: Option<CalloutBeak>,
+    pub beak: Option<CalloutBeak>,
 }
 
 /// Map a popup opening side to the edge of the popup that carries the beak.
 #[must_use]
-pub(crate) const fn beak_side_for_popup(side: PopupSide) -> CalloutBeakSide {
+pub const fn beak_side_for_popup(side: PopupSide) -> CalloutBeakSide {
     match side {
         PopupSide::Above => CalloutBeakSide::Bottom,
         PopupSide::Below => CalloutBeakSide::Top,
@@ -74,7 +74,7 @@ pub(crate) const fn beak_side_for_popup(side: PopupSide) -> CalloutBeakSide {
 /// Resolve a callout's `body`, `outer` bounds (body + beak), and corner-clamped
 /// beak offset aligned to `owner`'s centre along the facing edge.
 #[must_use]
-pub(crate) fn layout_callout(
+pub fn layout_callout(
     body: Rect,
     owner: Rect,
     side: PopupSide,
@@ -161,7 +161,7 @@ pub(crate) fn layout_callout(
 
 /// Union of a callout's outer silhouette and its analytic elevation shadow halo.
 #[must_use]
-pub(crate) fn callout_damage_bounds(
+pub fn callout_damage_bounds(
     design: &Design,
     role: SurfaceRole,
     layout: CalloutLayout,
@@ -184,7 +184,7 @@ pub(crate) fn callout_damage_bounds(
 /// beak) with unified fill, continuous border, analytic shadow, and matching
 /// Frosted / LiquidGlass backdrop registration, then build `content` inside
 /// `layout.body`.
-pub(crate) fn place_callout(
+pub fn place_callout(
     frame: &mut Frame,
     id: &str,
     role: SurfaceRole,

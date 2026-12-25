@@ -1,0 +1,61 @@
+[package]
+name = "tessera-shell-compositor"
+description = "Compositor-owned trusted and scene-dependent chrome surfaces (Vista, Reel, Ink, Aperture, Agent feedback, prompts)"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+optics-gfx.workspace = true
+optics-ui.workspace = true
+tessera-assets.workspace = true
+tessera-authority.workspace = true
+tessera-design.workspace = true
+tessera-desktop.workspace = true
+tessera-i18n.workspace = true
+tessera-primitives.workspace = true
+tessera-shell.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tessera-shell-preview.workspace = true
+
+[build-dependencies]
+optics-build.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "prompts-preview"
+path = "examples/prompts-preview.rs"
+test = true
+
+[[example]]
+name = "vista-preview"
+path = "examples/vista-preview.rs"
+test = true
+
+[[example]]
+name = "reel-preview"
+path = "examples/reel-preview.rs"
+test = true
+
+[[example]]
+name = "ink-preview"
+path = "examples/ink-preview.rs"
+test = true
+
+[[example]]
+name = "aperture-preview"
+path = "examples/aperture-preview.rs"
+test = true
+
+[[example]]
+name = "overlays-preview"
+path = "examples/overlays-preview.rs"
+test = true

@@ -36,10 +36,7 @@ pub fn drain(shell: &mut Shell) -> Vec<Intent> {
     for action in shell.take_window_actions() {
         command(window_command(action));
     }
-    if let Some(id) = shell.take_switch_workspace() {
-        command(Command::SwitchWorkspaceTo { id });
-    }
-    if shell.take_toggle_vista() {
+    if crate::chrome::take_toggle_vista(shell) {
         command(Command::ToggleVista);
     }
     let builtin = shell.take_open_builtin().map(|app| match app {
@@ -68,7 +65,7 @@ pub fn drain(shell: &mut Shell) -> Vec<Intent> {
             action,
         )));
     }
-    for (id, params_json) in shell.take_entry_invocations() {
+    for (id, params_json) in crate::chrome::take_entry_invocations(shell) {
         match serde_json::from_str::<serde_json::Value>(&params_json)
             .map_err(|e| e.to_string())
             .and_then(|params| tessera_protocol::decode_entry(&id, params))
@@ -87,11 +84,11 @@ pub fn drain(shell: &mut Shell) -> Vec<Intent> {
     intents.extend(session.into_iter().map(Intent::Session));
     intents.extend(builtin.map(Intent::OpenBuiltin));
     // Presentation-only intents never leave the process.
-    if shell.take_toggle_pivot() {
-        shell.toggle_pivot();
+    if crate::chrome::take_toggle_pivot(shell) {
+        crate::chrome::toggle_pivot(shell);
     }
-    if shell.take_open_control_center() {
-        shell.open_control_center();
+    if crate::chrome::take_open_dial(shell) {
+        crate::chrome::open_dial(shell);
     }
     if let Some(text) = shell.take_clipboard_copy() {
         intents.push(Intent::Copy(text));

@@ -44,10 +44,10 @@ pub(super) struct PendingPick {
 /// selector's interaction mode.
 pub(super) fn screenshot_picker_mode(
     kind: tessera_protocol::PickKind,
-) -> Option<tessera_shell::component::PickerMode> {
+) -> Option<tessera_shell_compositor::PickerMode> {
     match kind {
-        tessera_protocol::PickKind::Region => Some(tessera_shell::component::PickerMode::Region),
-        tessera_protocol::PickKind::Pixel => Some(tessera_shell::component::PickerMode::Pixel),
+        tessera_protocol::PickKind::Region => Some(tessera_shell_compositor::PickerMode::Region),
+        tessera_protocol::PickKind::Pixel => Some(tessera_shell_compositor::PickerMode::Pixel),
         tessera_protocol::PickKind::Window
         | tessera_protocol::PickKind::Output
         | tessera_protocol::PickKind::Workspace => None,
@@ -58,12 +58,12 @@ pub(super) fn screenshot_picker_mode(
 /// onto Vista's live three-tier picking mode (no screen freeze).
 pub(super) fn vista_pick_mode(
     kind: tessera_protocol::PickKind,
-) -> Option<tessera_shell::component::VistaPickMode> {
+) -> Option<tessera_shell_compositor::VistaPickMode> {
     match kind {
-        tessera_protocol::PickKind::Window => Some(tessera_shell::component::VistaPickMode::Window),
-        tessera_protocol::PickKind::Output => Some(tessera_shell::component::VistaPickMode::Output),
+        tessera_protocol::PickKind::Window => Some(tessera_shell_compositor::VistaPickMode::Window),
+        tessera_protocol::PickKind::Output => Some(tessera_shell_compositor::VistaPickMode::Output),
         tessera_protocol::PickKind::Workspace => {
-            Some(tessera_shell::component::VistaPickMode::Workspace)
+            Some(tessera_shell_compositor::VistaPickMode::Workspace)
         }
         tessera_protocol::PickKind::Region | tessera_protocol::PickKind::Pixel => None,
     }
@@ -151,23 +151,23 @@ mod tests {
     fn pick_kinds_route_to_screenshot_or_vista() {
         assert_eq!(
             screenshot_picker_mode(tessera_protocol::PickKind::Region),
-            Some(tessera_shell::component::PickerMode::Region)
+            Some(tessera_shell_compositor::PickerMode::Region)
         );
         assert_eq!(
             screenshot_picker_mode(tessera_protocol::PickKind::Pixel),
-            Some(tessera_shell::component::PickerMode::Pixel)
+            Some(tessera_shell_compositor::PickerMode::Pixel)
         );
         assert_eq!(
             vista_pick_mode(tessera_protocol::PickKind::Window),
-            Some(tessera_shell::component::VistaPickMode::Window)
+            Some(tessera_shell_compositor::VistaPickMode::Window)
         );
         assert_eq!(
             vista_pick_mode(tessera_protocol::PickKind::Output),
-            Some(tessera_shell::component::VistaPickMode::Output)
+            Some(tessera_shell_compositor::VistaPickMode::Output)
         );
         assert_eq!(
             vista_pick_mode(tessera_protocol::PickKind::Workspace),
-            Some(tessera_shell::component::VistaPickMode::Workspace)
+            Some(tessera_shell_compositor::VistaPickMode::Workspace)
         );
     }
 }

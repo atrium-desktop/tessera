@@ -218,7 +218,7 @@ impl RenderSurface {
         device: &optics_gfx::Device,
         host: &mut SettingsHost,
     ) -> bool {
-        self.panels.receive_wallpaper(device, &self.surface, host)
+        self.panels.receive_wallpaper(device, host)
     }
 
     pub fn render(

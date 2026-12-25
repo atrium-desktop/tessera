@@ -88,9 +88,9 @@ pub fn application_base(design: &Design) -> Theme {
         .with_accent(design.colors.application_accent)
 }
 
-/// The scheme-correct widget theme inside the control center's solid surfaces.
+/// The scheme-correct widget theme inside Dial's solid surfaces.
 #[must_use]
-pub fn hud(colors: &crate::ControlCenterColors) -> Theme {
+pub fn hud(colors: &crate::DialColors) -> Theme {
     let base = if colors.is_light() {
         Theme::light()
     } else {
@@ -118,14 +118,14 @@ pub fn hud(colors: &crate::ControlCenterColors) -> Theme {
         .with_scrollbar_thumb_active_color(colors.accent.with_alpha(170))
 }
 
-/// Default feedback for list rows inside the Control Center. Kept
+/// Default feedback for list rows inside Dial. Kept
 /// whisper-quiet in dark mode because linear-space alpha blending amplifies
 /// low alpha over dark recessed surfaces. Button-like controls (quick-toggle
 /// tiles, detail switches, action pills, and session buttons) suppress
 /// `bg_hover` entirely to stay still on hover; inline icon actions override
 /// both washes to stay plateless while retaining the keyboard focus ring.
 #[must_use]
-pub fn control_center_feedback(colors: &crate::ControlCenterColors) -> optics_ui::Style {
+pub fn dial_feedback(colors: &crate::DialColors) -> optics_ui::Style {
     let hover_alpha = if colors.is_light() { 10 } else { 6 };
     optics_ui::Style::new()
         .with_bg_hover(colors.text.with_alpha(hover_alpha))
@@ -134,7 +134,7 @@ pub fn control_center_feedback(colors: &crate::ControlCenterColors) -> optics_ui
 
 /// Derive the subdued HUD caption theme without changing other tokens.
 #[must_use]
-pub fn hud_muted(theme: Theme, colors: &crate::ControlCenterColors) -> Theme {
+pub fn hud_muted(theme: Theme, colors: &crate::DialColors) -> Theme {
     theme.with_fg(colors.text_muted)
 }
 
@@ -175,11 +175,8 @@ mod tests {
     }
 
     #[test]
-    fn hud_theme_follows_the_control_center_scheme() {
-        for colors in [
-            crate::ControlCenterColors::dark(),
-            crate::ControlCenterColors::light(),
-        ] {
+    fn hud_theme_follows_the_dial_scheme() {
+        for colors in [crate::DialColors::dark(), crate::DialColors::light()] {
             let theme = hud(&colors);
             assert_eq!(theme.fg(), colors.text);
             assert_eq!(theme.bg(), colors.surface);
@@ -201,10 +198,7 @@ mod tests {
             assert_eq!(theme.surface_sunken().a(), 255);
             assert_eq!(theme.bg().a(), 255);
         }
-        for colors in [
-            crate::ControlCenterColors::dark(),
-            crate::ControlCenterColors::light(),
-        ] {
+        for colors in [crate::DialColors::dark(), crate::DialColors::light()] {
             let theme = hud(&colors);
             assert_ne!(theme.surface_sunken(), Color::TRANSPARENT);
             assert_eq!(theme.surface_sunken().a(), 255);

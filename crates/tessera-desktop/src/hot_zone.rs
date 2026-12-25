@@ -295,8 +295,13 @@ pub enum HotZoneTarget {
     Skylight,
     /// Window and workspace Vista.
     Vista,
-    /// Quick settings sheet.
-    ControlCenter,
+    /// Dial quick-controls sheet.
+    #[serde(
+        alias = "control-center",
+        alias = "control_center",
+        alias = "ControlCenter"
+    )]
+    Dial,
     /// Retained notification history.
     Notifications,
     /// Pivot application launcher / intent surface.
@@ -325,7 +330,7 @@ impl HotZoneCapability {
 
 impl HotZoneTarget {
     pub const ALL: [Self; 7] = [
-        Self::ControlCenter,
+        Self::Dial,
         Self::Notifications,
         Self::Skylight,
         Self::Vista,
@@ -342,7 +347,7 @@ impl HotZoneTarget {
             HotZoneTarget::Dock => "dock",
             HotZoneTarget::Skylight => "skylight",
             HotZoneTarget::Vista => "vista",
-            HotZoneTarget::ControlCenter => "control-center",
+            HotZoneTarget::Dial => "dial",
             HotZoneTarget::Notifications => "notifications",
             HotZoneTarget::Pivot => "pivot",
             HotZoneTarget::ShowDesktop => "show-desktop",
@@ -360,7 +365,7 @@ impl HotZoneTarget {
             },
             HotZoneTarget::Skylight
             | HotZoneTarget::Vista
-            | HotZoneTarget::ControlCenter
+            | HotZoneTarget::Dial
             | HotZoneTarget::Notifications
             | HotZoneTarget::Pivot
             | HotZoneTarget::ShowDesktop => HotZoneCapability {
@@ -371,7 +376,7 @@ impl HotZoneTarget {
     }
 }
 
-/// Edge and normalized coordinate where a sheet (Control Center or
+/// Edge and normalized coordinate where a sheet (Dial or
 /// Notifications) anchors and slides from.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SheetAnchor {
@@ -494,7 +499,7 @@ impl HotZonePolicy {
             secondary: Some(Notifications),
             ..HotZoneBinding::new(
                 HotZonePlace::edge(DockPosition::Top, EdgeOffset::DEFAULT_TOP_CONTROLS),
-                ControlCenter,
+                Dial,
             )
         };
         Self {
@@ -523,7 +528,7 @@ impl HotZonePolicy {
                 .unwrap_or_default()
         };
         SheetAnchors {
-            controls: find(HotZoneTarget::ControlCenter),
+            controls: find(HotZoneTarget::Dial),
             notifications: find(HotZoneTarget::Notifications),
         }
     }
@@ -871,7 +876,7 @@ mod tests {
             ),
             HotZoneBinding::new(
                 HotZonePlace::edge(DockPosition::Top, EdgeOffset::clamped(550)),
-                HotZoneTarget::ControlCenter,
+                HotZoneTarget::Dial,
             ),
         ];
         // On a 1000px edge, 10% travel is ~79.6px -> tabs shrink below 128px
@@ -909,7 +914,7 @@ mod tests {
         settings.hot_zones.bindings = Some(vec![
             HotZoneBinding::new(
                 HotZonePlace::edge(DockPosition::Left, EdgeOffset::THREE_QUARTERS),
-                HotZoneTarget::ControlCenter,
+                HotZoneTarget::Dial,
             ),
             HotZoneBinding::new(
                 HotZonePlace::corner(Corner::BottomLeft),

@@ -57,7 +57,6 @@ extend-exclude = [
     "crates/tessera-assets/assets/cursors/**",
     "crates/tessera-shell/assets/icons/**",
     "crates/tessera-wallpaper/assets/**",
-    "docs/examples/parallax-wallpaper/layers/**",
     "tests/fixtures/wallpapers/**",
     ".git/**",
 ]

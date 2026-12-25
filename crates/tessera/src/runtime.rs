@@ -11,6 +11,7 @@ mod bootstrap;
 mod capability_pick;
 mod capture;
 mod child_spawner;
+mod chrome;
 mod commands;
 mod config;
 mod config_worker;
@@ -55,6 +56,7 @@ use app_pick::*;
 use apps::*;
 use capability_pick::*;
 use capture::*;
+use chrome::CompositorChrome;
 use commands::*;
 use config::*;
 use config_worker::*;
@@ -110,7 +112,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Notification queue (M9, over the IPC): shared between the IPC handler
     // (reads), the toast chrome component (renders), and this loop (pushes
     // on `Notify`, expires each frame). The TTL is the retention horizon for
-    // the Control Center's notifications card and IPC history —
+    // Dial's notifications card and IPC history —
     // the toast strip applies its own 3-second presentation window on top.
     // Declared early so the toast component registration below can clone it.
     let notif_queue: std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>> =

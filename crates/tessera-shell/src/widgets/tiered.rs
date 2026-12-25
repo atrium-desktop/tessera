@@ -29,7 +29,7 @@
 //!   a spring by hand.
 
 use optics_ui::{Align, Color, Frame, LayoutOpts};
-use tessera_design::{ControlCenterColors, themes};
+use tessera_design::{DialColors, themes};
 
 use crate::widgets::motion::Spring;
 use tessera_design::motion::SEGMENT;
@@ -153,7 +153,7 @@ pub fn tiered_control(
     tiers: &[Tier],
     active: usize,
     indicator: &TieredIndicator,
-    hud: ControlCenterColors,
+    hud: DialColors,
     label_size: f32,
     size: (f32, f32),
 ) -> TieredOutcome {
@@ -162,14 +162,13 @@ pub fn tiered_control(
 
 /// A compact hardware ladder. The row supplies the current step label and
 /// each segment keeps its own accessible name and full-height hit area.
-#[cfg(feature = "chrome-control-center")]
-pub(crate) fn tiered_level(
+pub fn tiered_level(
     f: &mut Frame,
     id: &str,
     tiers: &[Tier],
     active: usize,
     indicator: &TieredIndicator,
-    hud: ControlCenterColors,
+    hud: DialColors,
     size: (f32, f32),
 ) -> TieredOutcome {
     tiered(f, id, tiers, active, indicator, hud, None, size)
@@ -186,7 +185,7 @@ const LEVEL_PRESS_LIFT: f32 = 0.28;
 /// Compute the fill color of one compact level mark from its spring proximity
 /// (`selected` in `0.0..=1.0`) and Optics' smooth pointer/focus feedback.
 fn level_mark_color(
-    hud: ControlCenterColors,
+    hud: DialColors,
     selected: f32,
     enabled: bool,
     hover_t: f32,
@@ -207,7 +206,7 @@ fn tiered(
     tiers: &[Tier],
     active: usize,
     indicator: &TieredIndicator,
-    hud: ControlCenterColors,
+    hud: DialColors,
     label_size: Option<f32>,
     size: (f32, f32),
 ) -> TieredOutcome {
@@ -418,7 +417,7 @@ mod tests {
                 &tiers(),
                 active,
                 indicator,
-                ControlCenterColors::dark(),
+                DialColors::dark(),
                 12.0,
                 (200.0, 24.0),
             );
@@ -465,7 +464,7 @@ mod tests {
                 &[],
                 0,
                 &indicator,
-                ControlCenterColors::dark(),
+                DialColors::dark(),
                 12.0,
                 (200.0, 24.0),
             );
@@ -475,7 +474,7 @@ mod tests {
 
     #[test]
     fn level_mark_color_interpolates_smoothly_for_hover_press_and_disabled() {
-        for hud in [ControlCenterColors::dark(), ControlCenterColors::light()] {
+        for hud in [DialColors::dark(), DialColors::light()] {
             let rest = level_mark_color(hud, 0.0, true, 0.0, 0.0);
             let mid_hover = level_mark_color(hud, 0.0, true, 0.5, 0.0);
             let full_hover = level_mark_color(hud, 0.0, true, 1.0, 0.0);
@@ -504,12 +503,11 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "chrome-control-center")]
     #[test]
     fn tiered_level_restores_parent_theme_and_reports_hover_and_click() {
         let mut ui = Ui::headless().unwrap();
         let indicator = TieredIndicator::at(0);
-        let hud = ControlCenterColors::dark();
+        let hud = DialColors::dark();
         let mut run = |input: &Input| {
             let mut outcome = TieredOutcome::default();
             ui.frame(input, |f| {

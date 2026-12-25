@@ -4,7 +4,7 @@ use crate::ShellError;
 use optics_ui::{Ui, sys};
 use std::{ffi::c_void, ptr::NonNull};
 
-pub(crate) struct Scene(NonNull<sys::optics_ui_scene_snapshot>);
+pub struct Scene(NonNull<sys::optics_ui_scene_snapshot>);
 
 fn checked(result: sys::optics_gfx_result) -> Result<(), ShellError> {
     if result == sys::optics_gfx_result::OPTICS_GFX_OK {
@@ -18,7 +18,7 @@ fn checked(result: sys::optics_gfx_result) -> Result<(), ShellError> {
 }
 
 impl Scene {
-    pub(crate) fn capture(ui: &mut Ui) -> Result<Self, ShellError> {
+    pub fn capture(ui: &mut Ui) -> Result<Self, ShellError> {
         let mut raw = std::ptr::null_mut();
         // SAFETY: the UI has finished its frame. Success returns an owned snapshot.
         checked(unsafe { sys::optics_ui_snapshot_create(ui.as_raw(), &mut raw) })?;
@@ -27,19 +27,21 @@ impl Scene {
             .ok_or_else(|| ShellError::Scene("empty UI snapshot".into()))
     }
 
-    pub(crate) fn activate(&self, ui: &mut Ui) -> Result<(), ShellError> {
+    pub fn activate(&self, ui: &mut Ui) -> Result<(), ShellError> {
         // SAFETY: both handles are live; Optics checks the owning UI and generation.
         checked(unsafe { sys::optics_ui_snapshot_activate(ui.as_raw(), self.0.as_ptr()) })
     }
 
-    /// The caller owns a live, open canvas pass. The UI display list encodes
-    /// its own device scale. A parent list translates its *physical* pixels
-    /// while leaving logical layout and hit testing in the output's coordinates.
-    pub(crate) unsafe fn draw(
-        &self,
-        canvas: *mut c_void,
-        offset: (f32, f32),
-    ) -> Result<(), ShellError> {
+    /// Submit this captured scene onto an open Optics canvas pass.
+    ///
+    /// The UI display list encodes its own device scale. A parent list
+    /// translates its *physical* pixels while leaving logical layout and hit
+    /// testing in the output's coordinates.
+    ///
+    /// # Safety
+    /// `canvas` must be a valid, live, non-null `optics_gfx_canvas` pass handle
+    /// belonging to the same graphics device that owns the UI context.
+    pub unsafe fn draw(&self, canvas: *mut c_void, offset: (f32, f32)) -> Result<(), ShellError> {
         if offset == (0.0, 0.0) {
             return checked(unsafe {
                 sys::optics_ui_snapshot_submit(self.0.as_ptr(), canvas.cast())

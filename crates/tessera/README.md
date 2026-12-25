@@ -25,7 +25,7 @@ automated E2E verification.
 
 ## Shell Process
 
-Ordinary desktop chrome (the Dock, Pivot, the Control Center, notification
+Ordinary desktop chrome (the Dock, Pivot, Dial, notification
 toasts, system readings and the battery barrier) runs in the supervised
 `tessera-shell` process, which this executable starts beside itself
 ([ADR-0297](../../docs/adr/0297-shell-client-panel-role-and-supervision.md)).
@@ -112,7 +112,7 @@ daemon round-trip, and mock devices. The live scan above is opt-in.
 | Compositor client snapshot/notice handling and disconnected command discard | `crates/tessera/src/bluetooth.rs` |
 | Power notice after confirmation | `runtime/system.rs` and daemon tests |
 | Device address validation and older status payloads | Desktop and protocol tests |
-| Scan on entry and device row actions | Control Center tests |
+| Scan on entry and device row actions | Dial tests |
 
 For manual acceptance use a spare peripheral in a regular session. Compare
 `tessera system status --json` with the panel before and after each action.

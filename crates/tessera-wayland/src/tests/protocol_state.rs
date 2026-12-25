@@ -2285,8 +2285,8 @@ fn destroying_a_finished_data_control_device_is_scrubbed_from_the_runtime() {
     let stale_offer = 0x8765_4321usize as *mut ffi::wl_resource;
     {
         let runtime = state.seat_runtime_mut(HUMAN_SEAT).expect("human seat");
-        runtime.data_control_devices.push(stale_device);
-        runtime.data_control_offers.push(stale_offer);
+        runtime.clipboard.data_control_devices.push(stale_device);
+        runtime.clipboard.data_control_offers.push(stale_offer);
     }
     // Simulate the destroy-path scrub the handler performs: entries must be
     // removable without the original seat (the rec's seat is None here).
@@ -2295,11 +2295,14 @@ fn destroying_a_finished_data_control_device_is_scrubbed_from_the_runtime() {
     }
     let runtime = state.seat_runtime(HUMAN_SEAT).expect("human seat");
     assert!(
-        !runtime.data_control_devices.contains(&stale_device),
+        !runtime
+            .clipboard
+            .data_control_devices
+            .contains(&stale_device),
         "a finished device must not linger in the runtime list"
     );
     assert!(
-        runtime.data_control_offers.contains(&stale_offer),
+        runtime.clipboard.data_control_offers.contains(&stale_offer),
         "the offer is untouched by the device scrub"
     );
 }

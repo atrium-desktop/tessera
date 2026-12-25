@@ -21,7 +21,7 @@ Verified only when its procedure has passed on a recorded environment.
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Lock screen preview | Unrecorded | — | — | [Surface: lock preview](surface-verification.md#run-the-lock-preview) | |
 | Settings preview | Unrecorded | — | — | [Surface: Settings preview](surface-verification.md#run-the-settings-preview) | |
-| Control Center sheet preview | Unrecorded | — | — | [Surface: Control Center](surface-verification.md#control-center-preview-in-a-nested-session) | |
+| Dial sheet preview | Unrecorded | — | — | [Surface: Dial](surface-verification.md#dial-preview-in-a-nested-session) | |
 
 ## 2. Nested Integration (Layer 3)
 

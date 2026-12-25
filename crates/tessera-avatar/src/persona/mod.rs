@@ -10,5 +10,8 @@ pub mod portrait;
 mod profile;
 
 #[cfg(feature = "persona")]
-pub use portrait::{Error, Portrait, PortraitConfig, PortraitWatcher, WatchError};
+pub use portrait::{
+    DefaultPortraitPalette, Error, Portrait, PortraitConfig, PortraitWatcher, WatchError,
+    default_portrait_pixels,
+};
 pub use profile::Profile;

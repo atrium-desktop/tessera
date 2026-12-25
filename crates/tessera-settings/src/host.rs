@@ -69,7 +69,7 @@ pub struct SettingsHost {
     pub(crate) panel: Option<(u64, kit::Panel)>,
     pub(crate) zone_event: Option<kit::ZoneEvent>,
     pub(crate) portrait_status: Option<Message>,
-    pub(crate) wallpaper_picked: Option<(kit::WallpaperPickTarget, String)>,
+    pub(crate) wallpaper_picked: Option<String>,
     pub(crate) wallpaper_status: Option<kit::WallpaperPreviewStatus>,
     pub(crate) preview_only: bool,
     connection: Connection,

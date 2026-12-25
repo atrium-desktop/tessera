@@ -24,8 +24,8 @@ pub enum Action {
     TogglePivot,
     /// Open or close the window/workspace vista (M9).
     ToggleVista,
-    /// Open or close the modal control center (ADR-0080).
-    ToggleControlCenter,
+    /// Open or close Dial, the quick-controls sheet (ADR-0080, ADR-0347).
+    ToggleDial,
     /// Open or close Echo (notification history).
     ToggleEcho,
     /// Close the currently focused toplevel.
@@ -74,14 +74,14 @@ impl Action {
     ///
     /// Modal chrome still receives ordinary navigation and text input, and
     /// actions that mutate obscured desktop state stay suppressed. The
-    /// Pivot intent surface, control-center toggles, Aperture, and
+    /// Pivot intent surface, Dial toggles, Aperture, and
     /// the emergency quit path are compositor-level controls that must
     /// remain reachable.
     const fn allowed_during_keyboard_capture(self) -> bool {
         matches!(
             self,
             Action::TogglePivot
-                | Action::ToggleControlCenter
+                | Action::ToggleDial
                 | Action::ToggleEcho
                 | Action::ToggleSkylight
                 | Action::Aperture
@@ -121,7 +121,7 @@ impl Keymap {
                 ),
                 kb(Mods::SUPER, b' ' as u32, Action::TogglePivot),
                 kb(Mods::SUPER, 0x6f, Action::ToggleVista), /* 'o' */
-                kb(Mods::SUPER, 0x73, Action::ToggleControlCenter), /* 's' */
+                kb(Mods::SUPER, 0x73, Action::ToggleDial),  /* 's' */
                 kb(Mods::SUPER, b'n' as u32, Action::ToggleEcho),
                 kb(Mods::SUPER, 0x71, Action::CloseFocused), /* 'q' */
                 kb(Mods::SUPER, 0xff53, Action::WorkspaceNext), /* Right */
@@ -228,7 +228,9 @@ pub fn action_from_name(s: &str) -> Option<Action> {
         "pivot" | "togglepivot" | "prism" | "toggleprism" | "spotlight" | "launcher"
         | "togglelauncher" | "apps" => Action::TogglePivot,
         "vista" | "togglevista" => Action::ToggleVista,
-        "control_center" | "controlcenter" => Action::ToggleControlCenter,
+        "dial" | "toggledial" | "toggle_dial" | "control_center" | "controlcenter" => {
+            Action::ToggleDial
+        }
         "echo" | "toggleecho" | "toggle_echo" | "notifications" => Action::ToggleEcho,
         "close" | "closefocused" => Action::CloseFocused,
         "cycle" | "next" => Action::CycleFocus,
@@ -392,10 +394,10 @@ mod tests {
             Some(Action::TogglePivot)
         );
         assert_eq!(km.match_key(Mods::SUPER, b'a' as u32), None);
-        // Super+S → control center.
+        // Super+S → Dial.
         assert_eq!(
             km.match_key(Mods::SUPER, b's' as u32),
-            Some(Action::ToggleControlCenter)
+            Some(Action::ToggleDial)
         );
         // The old Super+Return default is gone.
         assert_eq!(km.match_key(Mods::SUPER, XKB_KEY_Return), None);
@@ -449,7 +451,7 @@ mod tests {
         );
         assert_eq!(
             km.match_key_during_keyboard_capture(Mods::SUPER, b's' as u32),
-            Some(Action::ToggleControlCenter)
+            Some(Action::ToggleDial)
         );
         assert_eq!(
             km.match_key_during_keyboard_capture(Mods::SUPER | Mods::CTRL, b'Q' as u32),
@@ -577,15 +579,11 @@ mod tests {
     }
 
     #[test]
-    fn control_center_action_accepts_documented_names() {
-        assert_eq!(
-            action_from_name("control_center"),
-            Some(Action::ToggleControlCenter)
-        );
-        assert_eq!(
-            action_from_name("controlcenter"),
-            Some(Action::ToggleControlCenter)
-        );
+    fn dial_action_accepts_canonical_and_legacy_names() {
+        assert_eq!(action_from_name("dial"), Some(Action::ToggleDial));
+        assert_eq!(action_from_name("toggle_dial"), Some(Action::ToggleDial));
+        assert_eq!(action_from_name("control_center"), Some(Action::ToggleDial));
+        assert_eq!(action_from_name("controlcenter"), Some(Action::ToggleDial));
     }
 
     #[test]

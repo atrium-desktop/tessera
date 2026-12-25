@@ -22,7 +22,7 @@ Follow the four-layer testing ladder in [Verification Standards](../../standards
 | Surface kind | Layer 2 mechanism | Reason |
 | :--- | :--- | :--- |
 | **Standalone first-party app** (`tessera-lock`, `tessera-settings`, future apps) | **`<name>-preview` Cargo example** | Keeps mock/fault-injection code out of every shipping artifact and lets the surface run directly on the host Wayland desktop. |
-| **Shell chrome & compositor overlays** (Control Center, Echo, Dock, Skylight, Pivot in supervised `tessera-shell`; Vista, Reel, Aperture, Ink in `tessera`) | **Presentation toggle** (`TESSERA_PREVIEW=...`) inside nested `tessera` | Ordinary chrome runs in the supervised `tessera-shell` companion process ([ADR-0297](../../../adr/0297-shell-client-panel-role-and-supervision.md)), while interactive overlays remain compositor-owned; both honor `TESSERA_PREVIEW`. |
+| **Shell chrome components** (`tessera-shell-{dial,dock,echo,pivot,skylight,compositor}`) | **Per-crate `<name>-preview` Cargo example** via `tessera-shell-preview` ([ADR-0349](../../../adr/0349-modular-shell-chrome-crates-and-component-previews.md)) | Sub-second incremental rebuilds, unobstructed standalone Wayland window, and deterministic headless `--png` Dark+Light captures. Use `TESSERA_PREVIEW=...` inside nested `tessera` when verifying compositor-level blur, scanout, or live window thumbnails. |
 | **Pure logic / state / codecs** | **Layer 1 unit tests** (`cargo nextest`) | Sub-second, zero GPU or Wayland dependency. |
 | **Hardware / PAM / KMS scanout** | **Layer 3 Nested / Layer 4 VT-DRM** | A preview validates presentation and client-side state, never physical scanout or real PAM policy. |
 
@@ -93,7 +93,46 @@ Key options:
 - `--background PATH`: process-local wallpaper override
 - `--size WIDTHxHEIGHT` and `--ready-fd FD`
 
-### 2.3 Agent & Automated Pixel Capture
+### 2.3 Shell Chrome Component Previews (`tessera-shell-*`)
+
+Every shell chrome crate ships its own standalone `<name>-preview` example powered
+by the dev-only `tessera-shell-preview` harness ([ADR-0349](../../../adr/0349-modular-shell-chrome-crates-and-component-previews.md)).
+In interactive Wayland sessions, each preview opens **one Vulkan GPU window**
+(`dev.tessera.<Name>Preview`) with the unobstructed production component stage
+and a seamlessly attached, collapsible Tessera Inspector drawer (automatically
+docked on the right at `320px` or as a 2-column bottom tray on wide-short
+components and narrow portrait tiles) exposing live switches, quiet segmented
+controls, sliders, steppers, and reopen/export actions (toggle anytime with
+`F12` or the header `Hide` button, or pass `--no-inspector`; `--ready-fd`
+automated captures start with the drawer collapsed unless `--inspector` is
+explicitly passed). Clicking an empty retracted preview stage or pressing
+`Space` also immediately reopens the component. Each preview also supports
+headless offline Dark+Light HiDPI PNG export (`--png PATH`, stage-only without
+the drawer), plus `--theme dark|light`, `--high-contrast`, `--reduced-motion`,
+`--size WIDTHxHEIGHT`, `--scale`, and `--ready-fd FD`:
+
+```bash
+# Ordinary shell-client chrome components
+cargo run --locked -p tessera-shell-dial --example dial-preview -- --tab dial
+cargo run --locked -p tessera-shell-dock --example dock-preview -- --edge bottom
+cargo run --locked -p tessera-shell-echo --example echo-preview -- --count 2
+cargo run --locked -p tessera-shell-pivot --example pivot-preview
+cargo run --locked -p tessera-shell-skylight --example skylight-preview -- --mode card
+cargo run --locked -p tessera-shell-skylight --example battery-alert-preview -- --percent 4 --critical
+
+# Compositor-owned chrome surfaces
+cargo run --locked -p tessera-shell-compositor --example prompts-preview -- --kind capability
+cargo run --locked -p tessera-shell-compositor --example vista-preview -- --pick window
+cargo run --locked -p tessera-shell-compositor --example reel-preview -- --windows 5
+cargo run --locked -p tessera-shell-compositor --example ink-preview
+cargo run --locked -p tessera-shell-compositor --example aperture-preview -- --mode region
+cargo run --locked -p tessera-shell-compositor --example overlays-preview
+
+# Headless offline Dark+Light comparison PNG export (no Wayland display needed)
+cargo run --locked -p tessera-shell-dial --example dial-preview -- --png /tmp/dial.png
+```
+
+### 2.4 Agent & Automated Pixel Capture
 
 Every preview exposes a stable `dev.tessera.<Name>Preview` Wayland `app_id`,
 `--size`, and `--ready-fd` so automation and AI agents can capture
@@ -218,7 +257,7 @@ its state machine and client protocol cleanly. Before shipping a change that
 affects compositor behavior or hardware, still escalate up the ladder:
 
 - **Compositor visual/behavioral effect** (dock animations, backdrop materials,
-  wallpaper, theme propagation, Control Center ↔ Settings sync) →
+  wallpaper, theme propagation, Dial ↔ Settings sync) →
   [Layer 3: Nested Integration](manual-verification.md#4-scenario-2-nested-compositor-inside-an-existing-desktop)
   via `./scripts/run-nested-session.sh`.
 - **Cursor theme/size, physical outputs, libinput devices, KMS scanout, PAM** →

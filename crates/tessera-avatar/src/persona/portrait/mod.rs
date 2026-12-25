@@ -1,10 +1,11 @@
-//! Static portraits shared by Settings, Control Center and the lock screen.
+//! Static portraits shared by Settings, Dial and the lock screen.
 mod mask;
 mod source;
 mod still;
 mod watch;
 
 pub use source::PortraitConfig;
+pub use still::{DefaultPortraitPalette, default_portrait_pixels};
 pub use watch::{PortraitWatcher, WatchError};
 
 use optics_gfx::{Device, Format, Image};
@@ -34,21 +35,44 @@ impl std::error::Error for Error {
     }
 }
 
-pub struct Portrait(Image);
+pub struct Portrait {
+    texture: Image,
+    is_default: bool,
+}
 
 impl Portrait {
-    /// First load always has a static fallback, even for invalid user files.
-    pub fn load(device: &Device, config: &PortraitConfig) -> Result<Self, Error> {
-        Self::upload(device, &config.pixels())
+    /// First load always succeeds with a styled default silhouette when no
+    /// valid user photo is available.
+    pub fn load(
+        device: &Device,
+        config: &PortraitConfig,
+        palette: DefaultPortraitPalette,
+    ) -> Result<Self, Error> {
+        match config.try_user_pixels() {
+            Ok(Some(pixels)) => Self::upload(device, &pixels, false),
+            Ok(None) | Err(_) => Self::default_styled(device, palette),
+        }
     }
 
     /// On reload keep the previous texture during a partial write. Deleting
-    /// all photos intentionally restores the built-in portrait.
-    pub fn load_transactional(device: &Device, config: &PortraitConfig) -> Result<Self, Error> {
-        Self::upload(device, &config.try_pixels()?)
+    /// all photos intentionally restores the styled default portrait.
+    pub fn load_transactional(
+        device: &Device,
+        config: &PortraitConfig,
+        palette: DefaultPortraitPalette,
+    ) -> Result<Self, Error> {
+        match config.try_user_pixels()? {
+            Some(pixels) => Self::upload(device, &pixels, false),
+            None => Self::default_styled(device, palette),
+        }
     }
 
-    fn upload(device: &Device, pixels: &RgbaImage) -> Result<Self, Error> {
+    /// Upload the built-in default silhouette using the given semantic palette.
+    pub fn default_styled(device: &Device, palette: DefaultPortraitPalette) -> Result<Self, Error> {
+        Self::upload(device, &default_portrait_pixels(palette), true)
+    }
+
+    fn upload(device: &Device, pixels: &RgbaImage, is_default: bool) -> Result<Self, Error> {
         Image::from_bytes(
             device,
             pixels.width(),
@@ -56,12 +80,23 @@ impl Portrait {
             Format::Rgba8Unorm,
             pixels.as_raw(),
         )
-        .map(Self)
+        .map(|texture| Self {
+            texture,
+            is_default,
+        })
         .map_err(Error::Gfx)
+    }
+
+    /// Whether this portrait is the procedural default silhouette rather than a
+    /// user-supplied photo. Callers use this to re-tint on theme changes
+    /// without touching user photos.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self.is_default
     }
 
     #[must_use]
     pub fn texture(&self) -> &Image {
-        &self.0
+        &self.texture
     }
 }

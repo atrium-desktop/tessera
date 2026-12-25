@@ -147,7 +147,7 @@ gdbus call --session \
 ```
 
 The default returns `uint32 0`; a configured dark preference returns
-`uint32 1`. Change the color scheme with the Control Center's Dark Mode tile
+`uint32 1`. Change the color scheme with Dial's Dark Mode tile
 (`Super+S`) or the Settings Appearance page, and repeat the call to
 verify the frontend, backend, and compositor IPC chain together.
 

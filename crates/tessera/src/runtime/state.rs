@@ -12,9 +12,9 @@ pub(super) struct SwipeState {
     pub(super) axis: Option<tessera_desktop::gesture::GestureAxis>,
     /// Whether this swipe opened Reel (`WindowCycle`).
     pub(super) reel: bool,
-    /// Whether the Control Center binding already fired (`ControlCenter`);
+    /// Whether Dial binding already fired (`Dial`);
     /// latches until SwipeEnd so a long swipe cannot oscillate the sheet.
-    pub(super) control_center_fired: bool,
+    pub(super) dial_fired: bool,
     /// Original modal state, retained across reversals and cancellation.
     pub(super) vista_origin: Option<bool>,
 }
@@ -371,7 +371,7 @@ pub(super) struct AppCatalogState {
     pub(super) pending_catalog: Option<PendingCatalog>,
     pub(super) icon_snapshot: IconSnapshot,
     pub(super) next_app_scan: std::time::Instant,
-    pub(super) app_scanner: tessera_shell::catalog::Scanner,
+    pub(super) app_scanner: tessera_shell_catalog::Scanner,
 }
 
 /// Owns the mutable composition state used by the compositor event loop.

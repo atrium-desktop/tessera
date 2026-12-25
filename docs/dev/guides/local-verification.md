@@ -67,7 +67,7 @@ when locating a session from another terminal.
 ./scripts/run-nested-session.sh --print-bin-dir
 ```
 
-Nested sessions open the Control Center by default. Set `TESSERA_PREVIEW=`
+Nested sessions open Dial by default. Set `TESSERA_PREVIEW=`
 to disable it, or to `skylight`, `pivot`, `vista` or `reel` to open that
 surface instead. DRM uses a private D-Bus session when `dbus-run-session`
 is available. Set `TESSERA_DEV_DBUS_RUN_SESSION=0` to keep the host bus.
@@ -162,7 +162,7 @@ switch back (`Ctrl+Alt+F1`) to sign in with the system binary.
 
 1. Pick a session from the table above. For a quick check of desktop and client
    behavior, run `./scripts/run-nested-session.sh` from the repository root and
-   confirm that the compositor window appears. The wrapper opens Control Center
+   confirm that the compositor window appears. The wrapper opens Dial
    by default. Set `TESSERA_PREVIEW=` for a plain desktop.
 2. Identify the starting state, the action to take, and the expected result.
    For example, resize the outer nested window and check that the nested
@@ -308,7 +308,7 @@ private socket directory, so a live session's daemons keep their default paths:
 ```bash
 mkdir -p "$XDG_RUNTIME_DIR/tessera-dev/sockets"
 
-# In-memory backend: exercises the protocol and Control Center projection
+# In-memory backend: exercises the protocol and Dial projection
 # without touching Kestrel or NetworkManager.
 cargo run --locked -p tessera-network-system --bin tessera-networkd -- \
   --backend mock --socket "$XDG_RUNTIME_DIR/tessera-dev/sockets/tessera-networkd.sock"
@@ -423,20 +423,20 @@ The host compositor keeps global `Super` shortcuts, so they never reach a
 nested Tessera window. Open a surface at startup instead:
 
 ```bash
-TESSERA_PREVIEW=control-center \
+TESSERA_PREVIEW=dial \
 XDG_DATA_HOME=/tmp/tessera-dev/data \
   cargo run --locked --profile release-fast -p tessera
 ```
 
-`TESSERA_PREVIEW` accepts `control-center` (or `control_center`), `skylight`,
-`vista`, `pivot`, and `reel`. For repeated overlay work, add a non-`Super` binding to the
+`TESSERA_PREVIEW` accepts `dial` (legacy `control-center`, `control_center`), `echo`, `skylight`,
+`vista`, `pivot`, and `reel` (`switcher`). For repeated overlay work, add a non-`Super` binding to the
 development `config.toml`:
 
 ```toml
 [[keybind]]
 mods = ["ctrl", "alt"]
 key = "s"
-action = "control_center"
+action = "dial"
 ```
 
 ---
@@ -446,9 +446,9 @@ action = "control_center"
 | Artifact | Behavior |
 | :--- | :--- |
 | `$XDG_CONFIG_HOME/tessera/config.toml` | Re-read while the session runs, including `[ipc.scope_executables]` and `[wallpaper]`. A valid edit applies without a restart; an invalid one keeps the previous configuration and logs a diagnostic |
-| Wallpaper environment overrides (`TESSERA_WALLPAPER_MODEL`) | Read at process start only |
+| Wallpaper environment override (`TESSERA_WALLPAPER`) | Read at process start only |
 | Theme vector assets and icons | Decoded once into premultiplied BGRA at startup (ADR-0233) |
-| Avatar image | The centered lock and Control Center reload changed photos and restore the built-in portrait on deletion. |
+| Avatar image | The centered lock and Dial reload changed photos and restore the built-in portrait on deletion. |
 | Rust source | **Not** hot-reloaded: the code lives in the running executable |
 
 The configuration reload contract is normative in the
@@ -469,7 +469,7 @@ script the launch line rather than retyping it.
 
 ## 7. Shader Rebuilds
 
-Editing a `.slang` source under `tessera-material` or `tessera-scene` needs no
+Editing a `.slang` source under `tessera-material` needs no
 separate generation step: `build.rs` invokes `slangc` and `spirv-val` directly
 into `OUT_DIR` on every build that sees a source change, and the C sources
 embed the resulting `.spv` files via C23 `#embed` against Optics' published

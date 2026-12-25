@@ -42,7 +42,7 @@ max-threads = 1
 # Prioritize heavy/long-running compositor and renderer test suites first
 # to maximize multi-core worker pool utilization and minimize the tail latency.
 [[profile.default.overrides]]
-filter = 'package(tessera-wayland) or package(tessera-composite) or package(tessera-shell) or package(tessera-tests)'
+filter = 'package(tessera-wayland) or package(tessera-composite) or package(tessera-shell) or package(tessera-shell-dial) or package(tessera-shell-compositor) or package(tessera-shell-dock) or package(tessera-tests)'
 priority = 100
 
 [[profile.default.overrides]]

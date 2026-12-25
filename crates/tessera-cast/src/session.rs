@@ -669,7 +669,7 @@ pub fn run_with_radio(
 
 /// Resolve P2P peers for session setup.
 ///
-/// When a specific `--peer` is requested (for example after Control Center
+/// When a specific `--peer` is requested (for example after Dial
 /// discovery already found it), check the radio's cached peer table first so
 /// we skip a redundant `P2P.Find` + `settle` sleep (typically 4 s). If the peer
 /// is not cached yet, fall back to a full discovery pass.

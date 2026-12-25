@@ -267,7 +267,7 @@ impl CompositorRuntime<'_> {
         if self.advance_icon_upload() && self.shell.compositor_catalog_visible() {
             self.damage.mark_chrome_dirty();
         }
-        while let Some(tessera_shell::catalog::ScanResult {
+        while let Some(tessera_shell_catalog::ScanResult {
             icon_theme: refreshed_theme,
             scale: refreshed_scale,
             apps: refreshed,

@@ -18,7 +18,7 @@ pub(super) struct ConfirmPickControlRequest {
 }
 
 type ConfirmReply =
-    std::sync::mpsc::Sender<Result<(tessera_shell::component::ConfirmAnswer, u64), String>>;
+    std::sync::mpsc::Sender<Result<(tessera_shell_compositor::ConfirmAnswer, u64), String>>;
 
 pub(super) enum ConfirmPickControl {
     /// Open the dialog; the reply completes when the user confirms or
@@ -29,7 +29,7 @@ pub(super) enum ConfirmPickControl {
         body: String,
         accept_label: Option<String>,
         remember_label: Option<String>,
-        style: tessera_shell::component::ConfirmPickStyle,
+        style: tessera_shell_compositor::ConfirmPickStyle,
         reply: ConfirmReply,
     },
     /// The IPC handler stopped waiting (interaction timeout): close the
@@ -46,7 +46,7 @@ pub(super) enum PendingConfirmPick {
 impl PendingConfirmPick {
     pub(super) fn resolve(
         self,
-        answer: tessera_shell::component::ConfirmAnswer,
+        answer: tessera_shell_compositor::ConfirmAnswer,
         epoch: u64,
     ) -> Option<tessera_desktop::system::SystemAction> {
         match self {
@@ -55,7 +55,7 @@ impl PendingConfirmPick {
                 None
             }
             Self::System(action) => {
-                (answer == tessera_shell::component::ConfirmAnswer::Confirmed).then_some(action)
+                (answer == tessera_shell_compositor::ConfirmAnswer::Confirmed).then_some(action)
             }
         }
     }
@@ -95,7 +95,7 @@ impl CompositorRuntime<'_> {
                             reply,
                         });
                         self.shell.start_confirm_pick(
-                            tessera_shell::component::ConfirmPickParams {
+                            tessera_shell_compositor::ConfirmPickParams {
                                 title,
                                 body,
                                 accept_label,
@@ -153,12 +153,12 @@ impl CompositorRuntime<'_> {
         };
         self.prompts.pending_confirm_pick = Some(PendingConfirmPick::System(action));
         self.shell
-            .start_confirm_pick(tessera_shell::component::ConfirmPickParams {
+            .start_confirm_pick(tessera_shell_compositor::ConfirmPickParams {
                 title: title.to_owned(),
                 body: body.to_owned(),
                 accept_label: None,
                 remember_label: None,
-                style: tessera_shell::component::ConfirmPickStyle::YesNo,
+                style: tessera_shell_compositor::ConfirmPickStyle::YesNo,
             });
     }
 
@@ -166,7 +166,7 @@ impl CompositorRuntime<'_> {
     /// each opening the system-level confirmation dialog. Only one dialog
     /// exists at a time; later requests in the same batch drop while one
     /// is pending, matching the picks' single-modal rule. The consent
-    /// dialog is exclusive chrome, so an open Control Center closes first —
+    /// dialog is exclusive chrome, so an open Dial closes first —
     /// exactly like the battery alert taking over the band.
     pub(super) fn drain_system_confirm_requests(&mut self) {
         let requests = std::mem::take(&mut self.prompts.system_confirm_requests);
@@ -184,7 +184,7 @@ impl CompositorRuntime<'_> {
 mod tests {
     use super::PendingConfirmPick;
     use tessera_desktop::system::SystemAction;
-    use tessera_shell::component::ConfirmAnswer;
+    use tessera_shell_compositor::ConfirmAnswer;
 
     #[test]
     fn only_a_system_confirmation_can_release_a_power_action() {

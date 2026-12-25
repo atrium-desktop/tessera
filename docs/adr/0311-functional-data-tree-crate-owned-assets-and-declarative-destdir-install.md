@@ -17,6 +17,7 @@ negative_knowledge: true
 - Supersedes: [ADR-0241](0241-system-mirrors-the-install-prefix.md)
 - Amends: [ADR-0069](0069-documentation-owned-installation-and-throwaway-development-staging.md)
 - Amended by: [ADR-0338](0338-optional-miracast-module.md) — `casting` is an opt-in install component; default staging installs `core` and `agent`.
+- Amended by: [ADR-0349](0349-modular-shell-chrome-crates-and-component-previews.md) — bundled shell icons move to `crates/tessera-shell-catalog/assets/icons/`.
 
 ---
 

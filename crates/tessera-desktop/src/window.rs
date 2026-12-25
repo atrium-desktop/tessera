@@ -184,7 +184,7 @@ impl SpaceUse {
     /// ownership** state (ADR-0259): if the user raises a non-fullscreen window
     /// above a fullscreen window, the fullscreen window remains stacked
     /// underneath without being hidden, while `SpaceUse` drops out of
-    /// `Fullscreen` so chrome, Hot Zones, Dock, and Control Center immediately
+    /// `Fullscreen` so chrome, Hot Zones, Dock, and Dial immediately
     /// become reachable again. Returning the fullscreen window to the top
     /// restores `SpaceUse::Fullscreen`.
     ///

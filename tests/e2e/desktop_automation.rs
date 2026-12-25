@@ -1425,8 +1425,12 @@ fn nested_vista_caption_click_focuses_the_rendered_client() {
         .unwrap();
     desktop.toggle_vista().unwrap();
     // Coincident clients separate symmetrically around the center.
-    let rail_h =
-        tessera_shell::layout::vista::rail_height(Rect::new(0, 0, outer.size.w, outer.size.h));
+    let rail_h = tessera_shell_compositor::layout::vista::rail_height(Rect::new(
+        0,
+        0,
+        outer.size.w,
+        outer.size.h,
+    ));
     let x = outer.position.x + cx - 178;
     let bottom = outer.position.y + cy + rail_h / 2 + 105;
     host.wait_for(timeout, "presented left preview and caption gap", |d| {

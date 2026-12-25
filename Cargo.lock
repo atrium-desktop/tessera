@@ -175,6 +175,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "calendrical_calculations"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5abbd6eeda6885048d357edc66748eea6e0268e3dd11f326fff5bd248d779c26"
+dependencies = [
+ "core_maths",
+ "displaydoc",
+]
+
+[[package]]
 name = "cc"
 version = "1.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -250,6 +260,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
+name = "core_maths"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -309,6 +328,17 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+]
+
+[[package]]
+name = "displaydoc"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -534,6 +564,12 @@ dependencies = [
  "cfg-if",
  "windows-link",
 ]
+
+[[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libseat"
@@ -1098,7 +1134,7 @@ dependencies = [
 
 [[package]]
 name = "tessera"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "flate2",
  "libc",
@@ -1133,6 +1169,8 @@ dependencies = [
  "tessera-primitives",
  "tessera-protocol",
  "tessera-shell",
+ "tessera-shell-catalog",
+ "tessera-shell-compositor",
  "tessera-telemetry",
  "tessera-test-support",
  "tessera-wallpaper",
@@ -1142,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-assets"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "flate2",
  "pkg-config",
@@ -1151,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-audio"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "crossbeam-queue",
  "log",
@@ -1161,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-audit"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "serde",
  "tessera-protocol",
@@ -1169,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-authority"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "serde",
  "serde_json",
@@ -1180,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-avatar"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
@@ -1193,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-bluetooth"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "serde",
@@ -1203,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-bluetooth-system"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
@@ -1217,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-cast"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
@@ -1231,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-cast-capture"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "cc",
  "pkg-config",
@@ -1239,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-composite"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
@@ -1255,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-config"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "serde",
@@ -1270,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-control"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "rustix",
  "serde",
@@ -1290,14 +1328,14 @@ dependencies = [
 
 [[package]]
 name = "tessera-dbus"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "tessera-design"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "optics-build",
  "optics-ui",
@@ -1307,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-desktop"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "serde",
  "serde_json",
@@ -1317,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-env"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
@@ -1325,11 +1363,11 @@ dependencies = [
 
 [[package]]
 name = "tessera-i18n"
-version = "0.0.135"
+version = "0.0.136"
 
 [[package]]
 name = "tessera-idle"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
@@ -1345,14 +1383,14 @@ dependencies = [
 
 [[package]]
 name = "tessera-image"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "pkg-config",
 ]
 
 [[package]]
 name = "tessera-ipc"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "serde",
@@ -1368,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-launch-services"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
@@ -1379,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-lock"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "ash",
  "libc",
@@ -1403,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-material"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "cc",
  "optics-build",
@@ -1413,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-mcp"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "serde",
  "serde_json",
@@ -1428,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-network"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "serde",
@@ -1439,7 +1477,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-network-system"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
@@ -1452,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-nora"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "log",
  "serde",
@@ -1465,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-platform"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "ash",
  "drm",
@@ -1486,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-primitives"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "proptest",
  "serde",
@@ -1494,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-protocol"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "proptest",
  "serde",
@@ -1508,18 +1546,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "tessera-scene"
-version = "0.0.135"
-dependencies = [
- "cc",
- "optics-build",
- "optics-gfx",
- "optics-gfx-sys",
-]
-
-[[package]]
 name = "tessera-settings"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "ash",
  "libc",
@@ -1548,32 +1576,45 @@ dependencies = [
 
 [[package]]
 name = "tessera-shell"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
- "base64",
- "flate2",
- "libc",
  "log",
  "optics-build",
  "optics-gfx",
  "optics-ui",
- "percent-encoding",
- "tessera-assets",
  "tessera-authority",
- "tessera-avatar",
- "tessera-dbus",
  "tessera-design",
  "tessera-desktop",
  "tessera-i18n",
- "tessera-launch-services",
  "tessera-primitives",
  "unicode-segmentation",
- "zeroize",
+]
+
+[[package]]
+name = "tessera-shell-a11y"
+version = "0.0.136"
+dependencies = [
+ "tessera-dbus",
+ "tessera-primitives",
+]
+
+[[package]]
+name = "tessera-shell-catalog"
+version = "0.0.136"
+dependencies = [
+ "flate2",
+ "log",
+ "optics-build",
+ "optics-gfx",
+ "tessera-assets",
+ "tessera-desktop",
+ "tessera-launch-services",
+ "tessera-shell",
 ]
 
 [[package]]
 name = "tessera-shell-client"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "ash",
  "libc",
@@ -1591,9 +1632,17 @@ dependencies = [
  "tessera-desktop",
  "tessera-env",
  "tessera-ipc",
+ "tessera-launch-services",
  "tessera-primitives",
  "tessera-protocol",
  "tessera-shell",
+ "tessera-shell-catalog",
+ "tessera-shell-dial",
+ "tessera-shell-dock",
+ "tessera-shell-echo",
+ "tessera-shell-pivot",
+ "tessera-shell-preview",
+ "tessera-shell-skylight",
  "tessera-wl-client",
  "wayland-client",
  "wayland-protocols",
@@ -1601,8 +1650,130 @@ dependencies = [
 ]
 
 [[package]]
+name = "tessera-shell-compositor"
+version = "0.0.136"
+dependencies = [
+ "optics-build",
+ "optics-gfx",
+ "optics-ui",
+ "tessera-assets",
+ "tessera-authority",
+ "tessera-design",
+ "tessera-desktop",
+ "tessera-i18n",
+ "tessera-primitives",
+ "tessera-shell",
+ "tessera-shell-preview",
+ "zeroize",
+]
+
+[[package]]
+name = "tessera-shell-dial"
+version = "0.0.136"
+dependencies = [
+ "base64",
+ "flate2",
+ "libc",
+ "log",
+ "optics-build",
+ "optics-gfx",
+ "optics-ui",
+ "percent-encoding",
+ "tessera-assets",
+ "tessera-avatar",
+ "tessera-dbus",
+ "tessera-design",
+ "tessera-desktop",
+ "tessera-launch-services",
+ "tessera-primitives",
+ "tessera-shell",
+ "tessera-shell-echo",
+ "tessera-shell-preview",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "tessera-shell-dock"
+version = "0.0.136"
+dependencies = [
+ "optics-build",
+ "optics-ui",
+ "tessera-design",
+ "tessera-desktop",
+ "tessera-primitives",
+ "tessera-shell",
+ "tessera-shell-preview",
+]
+
+[[package]]
+name = "tessera-shell-echo"
+version = "0.0.136"
+dependencies = [
+ "optics-build",
+ "optics-ui",
+ "tessera-design",
+ "tessera-desktop",
+ "tessera-i18n",
+ "tessera-shell",
+ "tessera-shell-preview",
+]
+
+[[package]]
+name = "tessera-shell-pivot"
+version = "0.0.136"
+dependencies = [
+ "optics-build",
+ "optics-gfx",
+ "optics-ui",
+ "tessera-design",
+ "tessera-desktop",
+ "tessera-i18n",
+ "tessera-launch-services",
+ "tessera-primitives",
+ "tessera-shell",
+ "tessera-shell-preview",
+]
+
+[[package]]
+name = "tessera-shell-preview"
+version = "0.0.136"
+dependencies = [
+ "ash",
+ "flate2",
+ "optics-build",
+ "optics-gfx",
+ "optics-gfx-sys",
+ "optics-ui",
+ "optics-ui-sys",
+ "tessera-design",
+ "tessera-desktop",
+ "tessera-primitives",
+ "tessera-shell",
+ "tessera-wl-client",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
+name = "tessera-shell-skylight"
+version = "0.0.136"
+dependencies = [
+ "calendrical_calculations",
+ "libc",
+ "optics-build",
+ "optics-gfx",
+ "optics-ui",
+ "tessera-design",
+ "tessera-desktop",
+ "tessera-i18n",
+ "tessera-primitives",
+ "tessera-shell",
+ "tessera-shell-preview",
+]
+
+[[package]]
 name = "tessera-telemetry"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "serde",
@@ -1610,14 +1781,14 @@ dependencies = [
 
 [[package]]
 name = "tessera-test-support"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "tessera-tests"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "drm",
  "libc",
@@ -1640,7 +1811,8 @@ dependencies = [
  "tessera-mcp",
  "tessera-primitives",
  "tessera-protocol",
- "tessera-shell",
+ "tessera-shell-compositor",
+ "tessera-shell-dial",
  "tessera-telemetry",
  "tessera-test-support",
  "tessera-wayland",
@@ -1650,7 +1822,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-theme"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "palette",
  "serde",
@@ -1659,21 +1831,18 @@ dependencies = [
 
 [[package]]
 name = "tessera-wallpaper"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
  "optics-build",
  "optics-gfx",
- "optics-ui",
- "tessera-composite",
  "tessera-image",
- "tessera-scene",
 ]
 
 [[package]]
 name = "tessera-wayland"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "log",
@@ -1695,14 +1864,14 @@ dependencies = [
 
 [[package]]
 name = "tessera-wayland-protocols"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "tessera-wl-client"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "libc",
  "wayland-client",
@@ -1995,7 +2164,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xtask"
-version = "0.0.135"
+version = "0.0.136"
 dependencies = [
  "serde",
  "serde_json",

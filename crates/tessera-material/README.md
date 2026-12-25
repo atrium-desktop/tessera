@@ -9,8 +9,10 @@
 - `FrostedFilter`: a non-distorting blurred, tinted body over a backdrop capture.
 - `LiquidGlassFilter`: an analytic convex-lens body with rim refraction,
   highlights and per-group backdrop statistics.
-- Each filter writes a slab-sized output image that the caller places under
-  chrome; the slab is transparent outside its bodies.
+- `WorkspaceGlowFilter`: minimalist cool-white perimeter glow over disjoint
+  border strips for active workspace agent sessions (ADR-0315).
+- Each backdrop filter writes a slab-sized output image that the caller places
+  under chrome; the slab is transparent outside its bodies.
 
 ## Layout
 

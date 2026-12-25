@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tessera_dbus::{Connection, Message, ObjectHandler, OwnedObjectPath, Proxy, Value};
-use tessera_shell::tray::{TrayCommand, TrayIcon};
+use tessera_shell_dial::tray::{TrayCommand, TrayIcon};
 
 /// A minimal fake StatusNotifierItem: fixed properties, and a record of the
 /// activation methods the watcher invoked.
@@ -138,7 +138,7 @@ fn watcher_registers_item_and_delivers_activate() {
     let _session_bus = crate::common::env::EnvGuard::set("DBUS_SESSION_BUS_ADDRESS", bus.address());
 
     let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-    let tray = tessera_shell::tray::spawn_with_wake(move || {
+    let tray = tessera_shell_dial::tray::spawn_with_wake(move || {
         let _ = wake_tx.send(());
     })
     .expect("tray watcher must claim StatusNotifierWatcher on private bus");
@@ -268,7 +268,7 @@ fn watcher_registers_item_and_delivers_activate() {
     {
         let snapshot = tray.snapshot().lock().unwrap();
         let menu = snapshot.menu.as_ref().unwrap();
-        let rows = tessera_shell::tray::visible_children(&menu.root, &[0]).unwrap();
+        let rows = tessera_shell_dial::tray::visible_children(&menu.root, &[0]).unwrap();
         assert_eq!(rows[0].label, "Open");
         assert_eq!(rows[0].id, 7);
     }

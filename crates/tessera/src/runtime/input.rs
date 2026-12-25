@@ -19,10 +19,9 @@ pub(super) struct FrameState {
     pub(super) input_pointer_only: bool,
     /// Pointer motion passed the hardware-cursor fast-path gate this
     /// iteration (`cursor_plane_only` in the input pass): no other input,
-    /// no chrome capture, no drag, no client cursor surface, no parallax
-    /// sampling, session unlocked. The event loop may then land the cursor
-    /// on its KMS plane out-of-band, independent of the composite frame
-    /// schedule.
+    /// no chrome capture, no drag, no client cursor surface, session unlocked.
+    /// The event loop may then land the cursor on its KMS plane out-of-band,
+    /// independent of the composite frame schedule.
     pub(super) cursor_fast_path: bool,
 }
 
@@ -187,7 +186,7 @@ pub(super) fn agent_activities_from_applied_input(
     events: &[tessera_primitives::input::InputEvent],
     sequence: &mut u64,
     cursor_shape: Option<u32>,
-) -> Vec<tessera_shell::component::AgentActivity> {
+) -> Vec<tessera_shell_compositor::AgentActivity> {
     use tessera_primitives::input::InputEvent;
     use tessera_primitives::input::SyntheticInputAction;
 
@@ -208,19 +207,19 @@ pub(super) fn agent_activities_from_applied_input(
             let (position, kind) = match *action {
                 SyntheticInputAction::PointerMove { .. } => (
                     Some(pointer_positions.next()?),
-                    tessera_shell::component::AgentInputKind::PointerMove,
+                    tessera_shell_compositor::AgentInputKind::PointerMove,
                 ),
                 SyntheticInputAction::Click { button, .. } => (
                     Some(pointer_positions.next()?),
-                    tessera_shell::component::AgentInputKind::Click { button },
+                    tessera_shell_compositor::AgentInputKind::Click { button },
                 ),
                 SyntheticInputAction::Scroll { dx, dy, .. } => (
                     Some(pointer_positions.next()?),
-                    tessera_shell::component::AgentInputKind::Scroll { dx, dy },
+                    tessera_shell_compositor::AgentInputKind::Scroll { dx, dy },
                 ),
                 SyntheticInputAction::KeyPress { code } => (
                     None,
-                    tessera_shell::component::AgentInputKind::Keyboard {
+                    tessera_shell_compositor::AgentInputKind::Keyboard {
                         key_name: Some(tessera_primitives::input::evdev_key_name(code).to_owned()),
                     },
                 ),
@@ -230,18 +229,18 @@ pub(super) fn agent_activities_from_applied_input(
                     state,
                 } => (
                     position.and_then(|_| pointer_positions.next()),
-                    tessera_shell::component::AgentInputKind::PointerButton { button, state },
+                    tessera_shell_compositor::AgentInputKind::PointerButton { button, state },
                 ),
                 SyntheticInputAction::Key { code, state } => (
                     None,
-                    tessera_shell::component::AgentInputKind::Key {
+                    tessera_shell_compositor::AgentInputKind::Key {
                         key_name: tessera_primitives::input::evdev_key_name(code).to_owned(),
                         state,
                     },
                 ),
             };
             *sequence = sequence.saturating_add(1);
-            Some(tessera_shell::component::AgentActivity {
+            Some(tessera_shell_compositor::AgentActivity {
                 sequence: *sequence,
                 interaction_domain,
                 interaction_domain_label: interaction_domain_label.to_owned(),
@@ -436,22 +435,22 @@ impl CompositorRuntime<'_> {
                             );
                         }
                     }
-                    GestureAction::ControlCenter => {
+                    GestureAction::Dial => {
                         // Down opens the sheet, up closes it; fires at most
                         // once per gesture so a long swipe cannot oscillate
                         // the sheet (ADR-0080).
-                        if !swipe.control_center_fired && swipe.dy.abs() > STEP_PX {
+                        if !swipe.dial_fired && swipe.dy.abs() > STEP_PX {
                             if swipe.dy > 0.0 {
                                 shell_client::present_shell_surface(
                                     &mut self.shell,
                                     self.server,
-                                    tessera_wayland::ShellSurface::ControlCenter,
+                                    tessera_wayland::ShellSurface::Dial,
                                     tessera_wayland::ShellPresentMode::Open,
                                 );
                             } else {
                                 shell_client::close_sheets(self.server);
                             }
-                            swipe.control_center_fired = true;
+                            swipe.dial_fired = true;
                             self.probes.status_refresh_tx.request_full();
                         }
                     }
@@ -521,11 +520,11 @@ impl CompositorRuntime<'_> {
                 tessera_wayland::ShellSurface::Notifications,
                 tessera_wayland::ShellPresentMode::Toggle,
             ),
-            Action::ToggleControlCenter => {
+            Action::ToggleDial => {
                 shell_client::present_shell_surface(
                     &mut self.shell,
                     self.server,
-                    tessera_wayland::ShellSurface::ControlCenter,
+                    tessera_wayland::ShellSurface::Dial,
                     tessera_wayland::ShellPresentMode::Toggle,
                 );
                 // The picker's fidelity is bounded by the probe cadence: the

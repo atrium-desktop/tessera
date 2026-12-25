@@ -22,6 +22,9 @@ negative_knowledge: true
 - Amended by: [ADR-0282](0282-optics-shader-modules-own-pipelines-and-push-blocks.md)
   (shader artifacts are compiled in `build.rs`; pipelines consume validated
   shader modules)
+- Amended by: [ADR-0348](0348-image-and-video-only-wallpaper.md)
+  (Decision 2 is retired: `tessera-scene` is removed along with 3D wallpaper;
+  `tessera-material` and `tessera-design::icons` remain)
 
 ---
 

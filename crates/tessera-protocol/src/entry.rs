@@ -288,6 +288,7 @@ fn system_action_entry_id(action: &SystemAction) -> &'static str {
         SystemAction::StepVolume { .. } => "audio.step_volume",
         SystemAction::SetVolume { .. } => "audio.set_volume",
         SystemAction::SetAudioOutput { .. } => "audio.set_output",
+        SystemAction::SetAudioProfile { .. } => "audio.set_profile",
         SystemAction::SetAudioInput { .. } => "audio.set_input",
         SystemAction::SetMicrophoneVolume { .. } => "audio.set_mic_volume",
         SystemAction::ToggleMicrophoneMute => "audio.toggle_mic_mute",
@@ -357,6 +358,9 @@ fn system_action_to_params(action: &SystemAction) -> Value {
         | SystemAction::SetKeyboardBrightness { level } => json!({ "level": level }),
         SystemAction::SetAudioOutput { name } | SystemAction::SetAudioInput { name } => {
             json!({ "name": name })
+        }
+        SystemAction::SetAudioProfile { device, profile } => {
+            json!({ "device": device, "profile": profile })
         }
         SystemAction::SetWifi { enabled }
         | SystemAction::SetBluetooth { enabled }
@@ -592,6 +596,12 @@ pub fn decode_entry(id: &str, params: Value) -> Result<EntryCall, String> {
         "audio.set_output" => EntryCall::Command(Command::System {
             action: SystemAction::SetAudioOutput {
                 name: req_string(&params, "name")?,
+            },
+        }),
+        "audio.set_profile" => EntryCall::Command(Command::System {
+            action: SystemAction::SetAudioProfile {
+                device: req_string(&params, "device")?,
+                profile: req_string(&params, "profile")?,
             },
         }),
         "audio.set_input" => EntryCall::Command(Command::System {
@@ -1179,6 +1189,23 @@ pub fn catalog() -> Vec<EntryDescriptor> {
             }),
         ),
         desc(
+            "audio.set_profile",
+            "audio",
+            EntryKind::Action,
+            EntryRisk::Reversible,
+            cap_control(),
+            "Switch the active profile of a named audio device.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "minLength": 1 },
+                    "profile": { "type": "string", "minLength": 1 }
+                },
+                "required": ["device", "profile"],
+                "additionalProperties": false
+            }),
+        ),
+        desc(
             "audio.set_input",
             "audio",
             EntryKind::Action,
@@ -1717,9 +1744,8 @@ pub fn required_actor_capability(id: &str) -> Option<ActorCapability> {
         "notification.post" => Some(Cap::Notify),
         "notification.dismiss" => Some(Cap::DismissNotification),
         "vista.toggle" => Some(Cap::ToggleVista),
-        "audio.toggle_mute" | "audio.step_volume" | "audio.set_volume" | "audio.set_output" => {
-            Some(Cap::ControlAudioOutput)
-        }
+        "audio.toggle_mute" | "audio.step_volume" | "audio.set_volume" | "audio.set_output"
+        | "audio.set_profile" => Some(Cap::ControlAudioOutput),
         "audio.set_input" | "audio.set_mic_volume" | "audio.toggle_mic_mute" => {
             Some(Cap::ControlAudioInput)
         }
@@ -1868,6 +1894,12 @@ mod tests {
             EntryCall::Command(Command::System {
                 action: SystemAction::SetAudioOutput {
                     name: "alsa_output.0".into(),
+                },
+            }),
+            EntryCall::Command(Command::System {
+                action: SystemAction::SetAudioProfile {
+                    device: "bluez_card.AA_BB".into(),
+                    profile: "a2dp-sink".into(),
                 },
             }),
             EntryCall::Command(Command::System {

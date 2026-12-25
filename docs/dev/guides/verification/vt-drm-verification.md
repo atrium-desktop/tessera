@@ -99,7 +99,7 @@ Check the areas affected by the change. A useful general pass is:
 2. Move and click the pointer, type into a client, change focus, and move a
    window with `Super+drag`.
 3. Open a terminal from Pivot (`Super+Space`), launch and close applications, and try the
-   dock, launcher, pivot, overview, and Control Center.
+   dock, launcher, pivot, overview, and Dial.
 4. Switch to another VT, wait a few seconds, and switch back. Rendering and
    input should resume without restarting tessera.
 5. If the change affects outputs, test display settings, multiple monitors,

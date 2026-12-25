@@ -83,13 +83,6 @@ pub(crate) enum PortraitChange {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WallpaperPickTarget {
-    Source,
-    Background,
-    Layer(usize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WallpaperPreviewStatus {
     Loading,
     Ready,
@@ -112,7 +105,7 @@ pub(crate) enum Panel {
     Portrait(Option<PortraitChange>),
     Wallpaper {
         draft: tessera_desktop::settings::WallpaperSettings,
-        pick: Option<WallpaperPickTarget>,
+        pick: bool,
     },
 }
 
@@ -130,7 +123,7 @@ pub struct Kit<'a> {
     pub(crate) panel: std::cell::Cell<Option<(u64, Panel)>>,
     pub(crate) zone_event: Option<ZoneEvent>,
     pub(crate) portrait_status: Option<Message>,
-    pub(crate) wallpaper_picked: Option<(WallpaperPickTarget, String)>,
+    pub(crate) wallpaper_picked: Option<String>,
     pub(crate) wallpaper_status: Option<WallpaperPreviewStatus>,
     pub(crate) illustration: std::cell::Cell<Option<Illustration>>,
     pub(crate) palette: Palette,

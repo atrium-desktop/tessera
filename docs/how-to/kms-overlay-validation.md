@@ -210,7 +210,7 @@ Alternative single-surface dma-buf clients such as `weston-simple-egl` or
 | Focus shadow repaint | With the floating video offloaded, move focus away without covering the video (for example, click the desktop background or a window that does not overlap it), then focus the video again | The video's shadow switches between inactive and active alpha each time; no stale shadow band; overlay placement stays active |
 | Direct-scanout precedence | Make the same client fullscreen, hide chrome | `direct scanout active`; no overlay placement or overlay commit |
 | Buffer updates | Play, pause, seek, and scrub the video | No flicker, stale bands, or tearing |
-| Chrome overlap | `Super+S` (Control Center) | Overlay deactivates; `plane bypass inactive; compositing` |
+| Chrome overlap | `Super+S` (Dial) | Overlay deactivates; `plane bypass inactive; compositing` |
 | Overview | `Super+O` | Overlay deactivates; full scene repaints |
 | Reel | `Super+Tab` | Overlay deactivates; Reel previews remain complete |
 | Screenshot | `tessera display capture /tmp/overlay-active.png` | Capture includes the overlay content; overlay temporarily deactivates |
@@ -349,7 +349,7 @@ grep -nE 'underlay candidate accepted|video underlay unavailable|video underlay 
 | Activation (fast path) | A matching RGB subsurface with `content_type` video | `underlay candidate accepted by policy`; video plays with zero compositor redraws of its region |
 | Activation (untagged) | A player that never sets `wp_content_type_v1` | Underlay engages after roughly half a second of steady playback, not on the first frame |
 | Controls above the hole | Hover the player to reveal controls/subtitles | Controls and subtitles draw normally over the video; no black band, no clipped video |
-| Glass veto | Dock or Control Center overlapping the video | Underlay is refused (`backdrop-overlap`); the video composites normally and the glass shows real content, never black |
+| Glass veto | Dock or Dial overlapping the video | Underlay is refused (`backdrop-overlap`); the video composites normally and the glass shows real content, never black |
 | Pause (untagged RGB) | Pause playback and trigger a fresh assessment after the idle timeout | Underlay disengages and Primary returns to opaque `XRGB` |
 | Resize or move | Drag or resize the video window | Underlay disengages during the change and re-engages only after the geometry settles; no flicker loop |
 | Fallback | A driver that refuses the hole-punched set | One `kms-rejected`/`primary-alpha-unsupported`, then stable composition; never repeated attempts |

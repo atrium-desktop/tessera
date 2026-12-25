@@ -67,7 +67,7 @@ impl CompositorRuntime<'_> {
                             reply,
                         });
                         self.shell.start_secret_prompt(
-                            tessera_shell::component::SecretPromptParams { title, reason },
+                            tessera_shell_compositor::SecretPromptParams { title, reason },
                         );
                     }
                 }

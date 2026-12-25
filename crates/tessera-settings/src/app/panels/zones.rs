@@ -979,10 +979,10 @@ fn paint_vista_scene(
         }
 
         match target {
-            HotZoneTarget::ControlCenter => {
+            HotZoneTarget::Dial => {
                 let card = mini_sheet_rect(s, display, place, s.w * 0.28, s.h * 0.54);
                 let slide = slide_rect(card, place.as_sheet_anchor().edge, 1.0 - reveal_t, 16.0);
-                paint_mini_control_center(c, slide, dragging, reveal_t);
+                paint_mini_dial(c, slide, dragging, reveal_t);
             }
             HotZoneTarget::Notifications => {
                 let card = mini_sheet_rect(s, display, place, s.w * 0.29, s.h * 0.44);
@@ -1073,7 +1073,7 @@ fn paint_mock_window(c: &CanvasCommands<'_>, r: Rect, highlighted: bool) {
     );
 }
 
-fn paint_mini_control_center(c: &CanvasCommands<'_>, r: Rect, ghost: bool, reveal: f32) {
+fn paint_mini_dial(c: &CanvasCommands<'_>, r: Rect, ghost: bool, reveal: f32) {
     let a = ((if ghost { 0.55 } else { 0.92 }) * reveal * 255.0) as u8;
     if a == 0 {
         return;
@@ -1307,7 +1307,7 @@ fn symbol(c: &CanvasCommands<'_>, x: f32, y: f32, target: HotZoneTarget, ink: u3
             }
             mark(-5.0, 4.0, 10.0, 1.0);
         }
-        HotZoneTarget::ControlCenter => {
+        HotZoneTarget::Dial => {
             for i in [-3.0, 2.0] {
                 mark(-5.0, i, 10.0, 1.5);
                 mark(i - 1.0, i - 1.0, 3.0, 3.5);
@@ -1348,7 +1348,7 @@ mod tests {
     fn projection_snaps_to_key_stops_and_blocks_overlapping_neighbors() {
         let s = screen(320.0, 200.0, (1920.0, 1080.0));
         let mut policy = HotZonePolicy::default();
-        // Default has Skylight at Top 50% and ControlCenter at Top 75%.
+        // Default has Skylight at Top 50% and Dial at Top 75%.
         let near_center = (s.x + s.w * 0.505, s.y);
         let projected = project_to_perimeter(
             near_center,
@@ -1365,7 +1365,7 @@ mod tests {
             HotZonePlace::edge(DockPosition::Top, EdgeOffset::CENTER)
         );
 
-        // Dragging index 1 onto ControlCenter (92%) must not collide with index 3.
+        // Dragging index 1 onto Dial (92%) must not collide with index 3.
         let on_cc = place_center(
             HotZonePlace::edge(DockPosition::Top, EdgeOffset::DEFAULT_TOP_CONTROLS),
             s,

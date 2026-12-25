@@ -86,7 +86,7 @@ cargo build --locked --profile release-fast \
 `tessera-shell-client` provides `tessera-shell` (the supervised desktop shell),
 `tessera-network-system` provides `tessera-networkd`, and
 `tessera-bluetooth-system` provides `tessera-bluetoothd`. When a
-service is missing, the matching Control Center page reports it as unavailable
+service is missing, the matching Dial page reports it as unavailable
 instead of showing stale state. `tessera-settings` is the standalone Settings
 application; the compositor admits a sibling `tessera-settings` in its own
 directory after ownership and mode verification, while a binary from a different
@@ -129,7 +129,7 @@ never replaces a `release-fast` sibling in `target/release-fast`.
 previews (`lock-preview` and `settings-preview`) are Cargo examples and are
 never built or installed by these commands.
 
-A missing sibling is a supported state, not a build failure: the Control Center
+A missing sibling is a supported state, not a build failure: Dial
 reports that service as unavailable. Build the other packages when you need a
 complete session; build one package when you are changing or debugging that
 process. Running the binary directly is also possible for the services that do
@@ -385,7 +385,7 @@ D-Bus before starting `tessera.service`.
 | `error while loading shared libraries: liboptics_gfx*.so` | Run `sudo ldconfig` after installing Optics, or configure the loader cache for your prefix |
 | Building Optics fails because `slangc` is not found | Install Slang 2026.17+ (a recent Vulkan SDK bundles it) and put `slangc` on `PATH` |
 | Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics `0.0.124` validates every shader artifact |
-| Control Center reports the network or Bluetooth service as unavailable (or casting when built with `--features miracast`) | The sibling `tessera-networkd`, `tessera-bluetoothd` (or optional `tessera-castd`) is not built beside the compositor; rebuild it with the command in [Build the source tree](#build-the-source-tree) |
+| Dial reports the network or Bluetooth service as unavailable (or casting when built with `--features miracast`) | The sibling `tessera-networkd`, `tessera-bluetoothd` (or optional `tessera-castd`) is not built beside the compositor; rebuild it with the command in [Build the source tree](#build-the-source-tree) |
 | `tessera.sock` is already in use, or startup logs `AuditError::Locked` | Another Tessera session of the same user already owns the session state; stop it first, or give this instance its own socket path as described in the [IPC reference](../reference/ipc.md#socket-path) |
 | Black screen from a hardware session | Check the modifier intersection in the log, and on a hybrid-GPU machine select the other card with `TESSERA_DRM_DEVICE` |
 | `cannot create a Vulkan renderer for KMS device` | The selected card has no matching Vulkan physical device; install the ICD for that GPU |

@@ -33,10 +33,10 @@ tessera-composite = { workspace = true }
 tessera-design = { workspace = true }
 tessera-wayland = { workspace = true }
 tessera-platform = { workspace = true }
-# Compositor-owned chrome (vista, Reel, prompts, pickers, hot zones,
-# Agent feedback) and the shared application catalog. Ordinary chrome is
-# composed by the shell process (`tessera-shell-client`, ADR-0297).
-tessera-shell = { workspace = true, default-features = false, features = ["app-catalog", "agent-sprites"] }
+# Pure chrome host, shared application catalog, and compositor-owned trusted chrome (ADR-0297, ADR-0349).
+tessera-shell.workspace = true
+tessera-shell-catalog.workspace = true
+tessera-shell-compositor.workspace = true
 tessera-wallpaper = { workspace = true, features = ["renderer"] }
 # Declarative configuration: TOML schema + live reload (ADR-0026).
 tessera-config = { workspace = true }

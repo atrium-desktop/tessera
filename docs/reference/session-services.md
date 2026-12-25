@@ -65,7 +65,7 @@ workflow.
 
 The compositor never opens NetworkManager or Kestrel itself. It speaks
 network protocol version 2 over the socket and renders the snapshot the
-service publishes; without the service the Control Center reports the network
+service publishes; without the service Dial reports the network
 as unavailable. Upgrade the compositor and network service together. See the [Configuration Reference](config.md#network).
 
 ## Bluetooth Service
@@ -79,7 +79,7 @@ as unavailable. Upgrade the compositor and network service together. See the [Co
 
 The compositor never links `tessera-dbus` or opens BlueZ itself. It speaks
 Bluetooth protocol version 1 over the socket and renders the snapshot the
-service publishes; without the service the Control Center reports Bluetooth as
+service publishes; without the service Dial reports Bluetooth as
 unavailable. Upgrade the compositor and Bluetooth service together.
 
 ## Cast Service
@@ -111,7 +111,7 @@ the wire protocol and hardware validation.
 
 | Command or option | Result |
 |-------------------|--------|
-| `tessera-shell` | Run the supervised Wayland shell client hosting ordinary desktop chrome (Dock, Skylight, Control Center, Echo, Pivot; [ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md)). |
+| `tessera-shell` | Run the supervised Wayland shell client hosting ordinary desktop chrome (Dock, Skylight, Dial, Echo, Pivot; [ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md)). |
 | `tessera-shell --help` | Print local usage. |
 | `tessera-shell --version` | Print the package version. |
 

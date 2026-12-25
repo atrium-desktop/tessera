@@ -48,7 +48,7 @@ pub(super) fn classify_config_reload(
 impl CompositorRuntime<'_> {
     /// Flag compositor-owned chrome damage only when compositor chrome
     /// currently contributes pixels. Out-of-process `tessera-shell` panels
-    /// (Dock, OSD, Skylight HUD, Control Center, EchoToast, BatteryAlert, Pivot)
+    /// (Dock, OSD, Skylight HUD, Dial, EchoToast, BatteryAlert, Pivot)
     /// carry their own Wayland surface damage (ADR-0297).
     pub(super) fn mark_compositor_chrome_dirty(&mut self) {
         if self.shell.requires_composition() {

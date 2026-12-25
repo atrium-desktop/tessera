@@ -16,6 +16,8 @@ use optics_ui::{Input, Rect, Snapshot, Ui};
 pub(super) struct Panels {
     pub(super) wallpaper: Option<Image>,
     portrait: Option<Image>,
+    portrait_is_default: bool,
+    portrait_palette: Option<tessera_avatar::persona::DefaultPortraitPalette>,
     wallpaper_preview: Option<wallpaper::WallpaperPreview>,
     loaded: bool,
     zones: zones::Editor,
@@ -52,12 +54,11 @@ impl Panels {
     pub(super) fn receive_wallpaper(
         &mut self,
         device: &optics_gfx::Device,
-        surface: &optics_gfx::Surface,
         host: &mut SettingsHost,
     ) -> bool {
         self.wallpaper_preview
             .as_mut()
-            .is_some_and(|preview| preview.receive(device, surface, host))
+            .is_some_and(|preview| preview.receive(device, host))
     }
 
     pub(super) fn prepare_wallpaper_frame(
@@ -124,15 +125,8 @@ impl Panels {
             );
         }
         if matches!(panel, Panel::Wallpaper { .. })
-            && let Some(preview) = self.wallpaper_preview.as_mut()
+            && let Some(preview) = self.wallpaper_preview.as_ref()
         {
-            let cursor = input.cursor();
-            let inside = cursor.0 >= r.x
-                && cursor.0 <= r.x + r.w
-                && cursor.1 >= r.y
-                && cursor.1 <= r.y + r.h;
-            let rel = inside.then_some((cursor.0 - r.x, cursor.1 - r.y));
-            preview.set_pointer(rel, (r.w, r.h));
             animate |= preview.needs_immediate_frame();
         }
         for region in visible_regions(slot, menu) {
@@ -184,7 +178,11 @@ impl Panels {
                     if let Some(p) = &self.portrait {
                         c.draw_image(p, x, 0., d, d);
                     } else {
-                        c.fill_rrect(x, 0., d, d, d / 2., 0., rgba(55, 76, 112, 255));
+                        let style = host
+                            .design()
+                            .avatars
+                            .for_role(tessera_design::AvatarRole::PersonaHeader);
+                        c.fill_rrect(x, 0., d, d, d / 2., 0., style.fallback_surface.raw());
                         c.fill_rrect(
                             x + d * 0.33,
                             d * 0.18,
@@ -192,7 +190,7 @@ impl Panels {
                             d * 0.34,
                             d * 0.17,
                             0.,
-                            rgba(191, 216, 249, 255),
+                            style.fallback_foreground.raw(),
                         );
                         c.fill_rrect(
                             x + d * 0.2,
@@ -201,7 +199,7 @@ impl Panels {
                             d * 0.27,
                             d * 0.135,
                             0.,
-                            rgba(191, 216, 249, 255),
+                            style.fallback_foreground.raw(),
                         );
                     }
                 }

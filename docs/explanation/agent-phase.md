@@ -11,7 +11,7 @@ follow-ons. The [computer-use roadmap](computer-use-roadmap.md) tracks the
 scoped observation and dispatch contract shipped in IPC 40–44
 ([ADR-0299](../adr/0299-delegating-interaction-groups.md),
 [ADR-0309](../adr/0309-reviewed-handoff-and-computer-use-recovery.md),
-currently at IPC 50).
+currently at IPC 51).
 
 ## Where the Compositor Stops
 

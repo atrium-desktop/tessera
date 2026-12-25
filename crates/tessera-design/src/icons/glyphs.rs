@@ -3,7 +3,7 @@
 //! The Feather glyphs are the precompiled command streams Optics shipped in
 //! `libs/ui/src/icon_data.c` up to v0.0.87 (Feather Icons, MIT; see
 //! `FEATHER-LICENSE`), copied verbatim for the glyphs Tessera draws. The
-//! rounded Control Center glyphs and other Tessera originals are drawn
+//! rounded Dial glyphs and other Tessera originals are drawn
 //! with a 2/24 stroke except for filled icons. Command tuples are
 //! `(kind, params)` with the `optics_ui_icon_cmd_kind` encoding: 0 move,
 //! 1 line, 2 cubic, 3 quad, 4 close, 5 circle, 6 rect.
@@ -762,22 +762,15 @@ pub(super) const VOLUME_X: &[Cmd] = &[
     (1, [21.5, 9.5, 0.0, 0.0, 0.0, 0.0]),
 ];
 
-// Two concentric bands with semicircular ends and a solid signal dot.
-// Filled contours keep the caps round even at 18px in the network list.
+// Two concentric 44° circular arcs (stroked at 2/24 with round end caps)
+// and a filled signal dot, vertically centered on y = 12 to match adjacent
+// stroke glyphs without crowding at 15 px.
 pub(super) const WIFI: &[Cmd] = &[
-    (0, [1.8, 8.1, 0.0, 0.0, 0.0, 0.0]),
-    (2, [7.5, 2.7, 16.5, 2.7, 22.2, 8.1]),
-    (2, [23.5, 9.4, 21.6, 11.4, 20.3, 10.1]),
-    (2, [15.7, 5.7, 8.3, 5.7, 3.7, 10.1]),
-    (2, [2.4, 11.4, 0.5, 9.4, 1.8, 8.1]),
-    (4, [0.0; 6]),
-    (0, [6.1, 12.5, 0.0, 0.0, 0.0, 0.0]),
-    (2, [9.4, 9.3, 14.6, 9.3, 17.9, 12.5]),
-    (2, [19.2, 13.8, 17.3, 15.8, 16.0, 14.5]),
-    (2, [13.8, 12.4, 10.2, 12.4, 8.0, 14.5]),
-    (2, [6.7, 15.8, 4.8, 13.8, 6.1, 12.5]),
-    (4, [0.0; 6]),
-    (5, [12.0, 18.4, 2.1, 0.0, 0.0, 0.0]),
+    (0, [1.997, 8.492, 0.0, 0.0, 0.0, 0.0]),
+    (2, [7.577, 3.103, 16.423, 3.103, 22.003, 8.492]),
+    (0, [6.582, 13.239, 0.0, 0.0, 0.0, 0.0]),
+    (2, [9.604, 10.320, 14.396, 10.320, 17.418, 13.239]),
+    (5, [12.0, 18.85, 1.75, 0.0, 0.0, 0.0]),
 ];
 
 pub(super) const X: &[Cmd] = &[
@@ -884,5 +877,16 @@ pub(super) const APPEARANCE: &[Cmd] = &[
     (0, [12.0, 3.0, 0.0, 0.0, 0.0, 0.0]),
     (2, [7.03, 3.0, 3.0, 7.03, 3.0, 12.0]),
     (2, [3.0, 16.97, 7.03, 21.0, 12.0, 21.0]),
+    (4, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+];
+
+// Sleek upright-slanted charging bolt for embedding inside a battery gauge.
+pub(super) const CHARGING_BOLT: &[Cmd] = &[
+    (0, [13.6, 2.2, 0.0, 0.0, 0.0, 0.0]),
+    (1, [6.2, 13.0, 0.0, 0.0, 0.0, 0.0]),
+    (1, [11.4, 13.0, 0.0, 0.0, 0.0, 0.0]),
+    (1, [10.4, 21.8, 0.0, 0.0, 0.0, 0.0]),
+    (1, [17.8, 11.0, 0.0, 0.0, 0.0, 0.0]),
+    (1, [12.6, 11.0, 0.0, 0.0, 0.0, 0.0]),
     (4, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
 ];

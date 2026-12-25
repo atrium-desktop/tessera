@@ -96,7 +96,7 @@ pub enum ShellHotZoneSlot {
 /// A shell surface the compositor can address (`present`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellSurface {
-    ControlCenter = 0,
+    Dial = 0,
     Pivot = 1,
     Notifications = 2,
     Skylight = 3,
@@ -1194,7 +1194,7 @@ impl crate::Server {
                 let since = match surface {
                     ShellSurface::Notifications => 4,
                     ShellSurface::Skylight => 5,
-                    ShellSurface::ControlCenter | ShellSurface::Pivot => 1,
+                    ShellSurface::Dial | ShellSurface::Pivot => 1,
                 };
                 if ffi::wl_resource_get_version(resource) < since {
                     return false;

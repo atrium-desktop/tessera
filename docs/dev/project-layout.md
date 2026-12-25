@@ -43,13 +43,21 @@ crates/
   tessera-platform        DRM/KMS, nested, and headless display, seat, and input adapters
   tessera-primitives      foundational physical geometry, color, buffer descriptor, identity, and input primitives (ADR-0164)
   tessera-protocol        versioned wire DTOs and audit vocabulary (zero socket/GPU dependencies)
-  tessera-scene           glTF native scene runtime on Optics gfx (ADR-0262)
   tessera-settings        standalone desktop settings application
-  tessera-shell           Optics UI host, chrome components and the shared application catalog
-  tessera-shell-client    The supervised shell process (`tessera-shell`) hosting ordinary chrome (ADR-0297)
+  tessera-shell           pure zero-feature Optics UI chrome host (`Shell`, `Chrome: Any`, shared widgets/sheets) (ADR-0021, ADR-0349)
+  tessera-shell-a11y      native-free AT-SPI accessibility tree, peer auth, and D-Bus bridge (ADR-0166, ADR-0349)
+  tessera-shell-catalog   shared XDG application scanner, icon decoder, GPU `IconCache`, and built-in SVG icons (ADR-0349)
+  tessera-shell-client    the supervised shell process (`tessera-shell`) hosting ordinary chrome (ADR-0297, ADR-0349)
+  tessera-shell-compositor compositor-owned trusted and scene-dependent chrome surfaces (Vista, Reel, Ink, Aperture, prompts) (ADR-0349)
+  tessera-shell-dial      Dial quick-settings sheet, MPRIS media deck, persona header, and SNI tray host (ADR-0347, ADR-0349)
+  tessera-shell-dock      four-edge adaptive application Dock, hover previews, and application context menu (ADR-0349)
+  tessera-shell-echo      Echo notification history view and transient toast banner stack (ADR-0349)
+  tessera-shell-pivot     Pivot unified system intent, application search, and action launcher (ADR-0151, ADR-0349)
+  tessera-shell-preview   dev-only standalone Wayland preview harness, PNG exporter, and headless test helpers (ADR-0278, ADR-0349)
+  tessera-shell-skylight  Skylight floating status HUD, wall-clock calendar formatter, and low-battery barrier (ADR-0349)
   tessera-telemetry       zero-overhead-when-off native Flight Recorder and diagnostic analyzers (ADR-0329)
   tessera-theme           theme schema, built-in catalog, and semantic color resolution
-  tessera-wallpaper       desktop wallpaper and continuous parallax runtime
+  tessera-wallpaper       desktop image and video wallpaper runtime
   tessera-wayland         Wayland protocol handlers and client state machines
   tessera-wayland-protocols generated Wayland C ABI interface tables
   tessera-wl-client       shared Wayland client event-loop and XKB keyboard helpers
@@ -62,9 +70,8 @@ Makefile                  standard GNU/DESTDIR packaging installer (ADR-0311)
 
 Embedded binary assets live inside the crate that owns them
 (`crates/tessera-assets/assets/cursors/`, `crates/tessera-cast/assets/pattern_720p.h264`,
-`crates/tessera-shell/assets/icons/`, `crates/tessera-wallpaper/assets/`,
-`crates/tessera-avatar/assets/debug/`); example and test media live under
-`docs/examples/` and `tests/fixtures/` (ADR-0311).
+`crates/tessera-shell-catalog/assets/icons/`, `crates/tessera-wallpaper/assets/`);
+test media lives under `tests/fixtures/` (ADR-0311).
 
 Repository-level tool configuration sits at the root:
 

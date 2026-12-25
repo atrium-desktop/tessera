@@ -208,13 +208,13 @@ fn applied_agent_actions_become_ordered_privacy_preserving_feedback() {
     assert_eq!(feedback[1].cursor_shape, Some(1));
     assert_eq!(
         feedback[1].kind,
-        tessera_shell::component::AgentInputKind::Click { button: 0x110 }
+        tessera_shell_compositor::AgentInputKind::Click { button: 0x110 }
     );
     assert_eq!(feedback[2].sequence, 43);
     assert_eq!(feedback[2].position, None);
     assert_eq!(
         feedback[2].kind,
-        tessera_shell::component::AgentInputKind::Keyboard {
+        tessera_shell_compositor::AgentInputKind::Keyboard {
             key_name: Some("A".into())
         }
     );

@@ -1,5 +1,5 @@
-//! Shared Slang-to-SPIR-V build-script compiler for Tessera's native GPU crates
-//! (`tessera-material`, `tessera-scene`).
+//! Shared Slang-to-SPIR-V build-script compiler for Tessera's native GPU crate
+//! (`tessera-material`).
 //!
 //! Optics v0.0.116 (Optics ADR-0210) retired `optics-sc` and established a pure
 //! Vulkan 1.3 SPIR-V boundary with `<optics/gfx/shader_abi.h>` as the single
@@ -13,20 +13,13 @@ use std::process::Command;
 /// Shader stage passed to `slangc -stage`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ShaderStage {
-    #[allow(dead_code)]
     Compute,
-    #[allow(dead_code)]
-    Vertex,
-    #[allow(dead_code)]
-    Fragment,
 }
 
 impl ShaderStage {
     fn as_slang_arg(self) -> &'static str {
         match self {
             Self::Compute => "compute",
-            Self::Vertex => "vertex",
-            Self::Fragment => "fragment",
         }
     }
 }

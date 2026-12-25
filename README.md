@@ -10,8 +10,8 @@ security boundaries.
 - Vulkan rendering through the
   [Optics](https://github.com/ming2k/optics) stack
 - Native Dock, Pivot launcher and search, Reel window switcher, Echo
-  notifications, Aperture screen capture, Ink screen annotation, Control
-  Center, and multi-workspace window management
+  notifications, Aperture screen capture, Ink screen annotation, Dial,
+  and multi-workspace window management
 - Extend or mirror physical displays, with automatic topology for a newly
   attached TV or monitor
 - Multi-output session lock, staged idle policy, lock-before-sleep, and

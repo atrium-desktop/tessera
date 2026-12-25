@@ -257,7 +257,7 @@ const fn shadow_halo_expand(blur: f32, spread: f32) -> f32 {
 
 /// Scalar reach of `role`'s analytic elevation shadow past its body on any
 /// side, in logical pixels. Used by components whose damage footprint pads a
-/// layout band uniformly (Control Center, Toasts).
+/// layout band uniformly (Dial, Toasts).
 #[must_use]
 pub fn elevation_halo_reach(design: &Design, role: SurfaceRole) -> f32 {
     if !role.floats() {
@@ -425,10 +425,10 @@ pub fn card(design: &Design) -> LayoutOpts {
     }
 }
 
-/// The elevated surface of the Control Center's floating cards (ADR-0176),
+/// The elevated surface of Dial's floating cards (ADR-0176),
 /// obeying the shell's active material and contrast edge policy.
 #[must_use]
-pub fn canvas_panel(design: &Design, colors: &crate::ControlCenterColors) -> LayoutOpts {
+pub fn canvas_panel(design: &Design, colors: &crate::DialColors) -> LayoutOpts {
     let style = design.surfaces.for_role(SurfaceRole::Sheet);
     let (border, border_width) = if style.border_width > 0.0 {
         (colors.border, style.border_width)
@@ -786,7 +786,7 @@ mod tests {
     #[test]
     fn canvas_panel_material_follows_design_edge_policy_in_both_schemes() {
         for design in [Design::dark(), Design::light()] {
-            let colors = design.control_center_colors();
+            let colors = design.dial_colors();
             let material = canvas_panel(&design, &colors);
             assert_eq!(material.bg, colors.surface);
             assert_eq!(material.border, Color::TRANSPARENT);
@@ -799,7 +799,7 @@ mod tests {
             assert_eq!(material.bg.components().3, 255);
 
             let hc = design.with_contrast(tessera_desktop::settings::Contrast::High);
-            let hc_colors = hc.control_center_colors();
+            let hc_colors = hc.dial_colors();
             let hc_material = canvas_panel(&hc, &hc_colors);
             assert_eq!(hc_material.border, hc_colors.border);
             assert_eq!(hc_material.border_width, hc.strokes.hairline);

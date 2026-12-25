@@ -15,17 +15,17 @@ fn shell_surface_bindings_are_compositor_owned() {
     assert_eq!(keymap.match_key(Mods::SUPER, b'a' as u32), None);
     assert_eq!(
         keymap.match_key(Mods::SUPER, b's' as u32),
-        Some(Action::ToggleControlCenter)
+        Some(Action::ToggleDial)
     );
 
     let gestures = build_gesture_map(None);
     assert_eq!(
         gestures.lookup(4, GestureAxis::Vertical),
-        Some(GestureAction::ControlCenter)
+        Some(GestureAction::Dial)
     );
     assert!(
         gestures.claims(4),
-        "the four-finger control center gesture is compositor-owned"
+        "the four-finger Dial gesture is compositor-owned"
     );
 }
 

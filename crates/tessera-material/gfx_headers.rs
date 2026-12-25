@@ -1,5 +1,5 @@
-//! Shared Optics `gfx` header-discovery helper for Tessera's native C crates
-//! (`tessera-material`, `tessera-scene`).
+//! Shared Optics `gfx` header-discovery helper for Tessera's native C crate
+//! (`tessera-material`).
 //!
 //! `optics-gfx-sys` owns Optics discovery, linking, and Vulkan include probing,
 //! and publishes the resolved header search directories via Cargo's `links`

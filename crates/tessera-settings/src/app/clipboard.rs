@@ -33,7 +33,39 @@ use tessera_wl_client::WakeSender as LoopSender;
 const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 /// A clipboard owner that neither sends nor closes its pipe must not pin a
 /// worker thread forever.
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Cap simultaneous outgoing clipboard write threads so a peer spamming
+/// `wl_data_offer.receive` cannot exhaust process thread limits.
+const MAX_CONCURRENT_WRITES: usize = 8;
+
+static ACTIVE_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct WriteSlot;
+
+impl WriteSlot {
+    fn try_acquire() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        let mut current = ACTIVE_WRITES.load(Ordering::Relaxed);
+        while current < MAX_CONCURRENT_WRITES {
+            match ACTIVE_WRITES.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(observed) => current = observed,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for WriteSlot {
+    fn drop(&mut self) {
+        ACTIVE_WRITES.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
 /// MIME types a text field can consume, most specific first. `UTF8_STRING`
 /// covers X11-style clients; the charset parameter is what GTK and Qt emit.
 pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
@@ -142,6 +174,101 @@ pub(crate) fn pick_text_mime(mime_types: &[String]) -> Option<String> {
         .cloned()
 }
 
+/// Whether a `wl_data_source.send` request asks for a UTF-8 text MIME type
+/// this client can fulfill.
+pub(crate) fn is_supported_text_mime(mime_type: &str) -> bool {
+    TEXT_MIME_TYPES
+        .iter()
+        .any(|supported| mime_type.eq_ignore_ascii_case(supported))
+}
+
+/// Write a UTF-8 selection payload to a receiver's pipe on a worker thread
+/// with non-blocking I/O and a bounded timeout so a stalled paste recipient
+/// cannot freeze the Settings UI event loop.
+pub(crate) fn spawn_write(pipe: OwnedFd, text: String) {
+    let Some(slot) = WriteSlot::try_acquire() else {
+        log::debug!("settings: dropping clipboard write; too many concurrent transfers");
+        return;
+    };
+    let spawned = thread::Builder::new()
+        .name("settings-clipboard-write".into())
+        .spawn(move || {
+            let _slot = slot;
+            let _ = write_bounded(pipe, text.as_bytes(), TRANSFER_TIMEOUT);
+        });
+    if let Err(error) = spawned {
+        log::warn!("settings: could not start clipboard writer: {error}");
+    }
+}
+
+fn write_bounded(pipe: OwnedFd, bytes: &[u8], timeout: Duration) -> bool {
+    let raw = pipe.as_raw_fd();
+    // SAFETY: `pipe` owns `raw` throughout both fcntl calls.
+    let nonblocking_ok = unsafe {
+        let flags = libc::fcntl(raw, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    };
+    if !nonblocking_ok {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let remaining = &bytes[offset..];
+        // SAFETY: `raw` is a valid open descriptor and `remaining` is valid for its length.
+        let written = unsafe { libc::write(raw, remaining.as_ptr().cast(), remaining.len()) };
+        if written > 0 {
+            offset += written as usize;
+            continue;
+        }
+        if written == 0 {
+            return false;
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => {
+                let Some(wait) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                    log::debug!("settings: clipboard write timed out");
+                    return false;
+                };
+                if !wait_writable(raw, wait) {
+                    log::debug!("settings: clipboard write timed out");
+                    return false;
+                }
+            }
+            _ => {
+                log::debug!("settings: clipboard write failed: {error}");
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn wait_writable(fd: i32, timeout: Duration) -> bool {
+    let mut poll_fd = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    // SAFETY: one valid pollfd is supplied and the timeout is a plain int.
+    let ready = unsafe { libc::poll(&mut poll_fd, 1, timeout_ms) };
+    if ready > 0 {
+        return poll_fd.revents & libc::POLLOUT != 0
+            && poll_fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) == 0;
+    }
+    if ready < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            return wait_writable(fd, timeout);
+        }
+        log::debug!("settings: clipboard write poll failed: {error}");
+    }
+    false
+}
+
 /// Read an offer's pipe on a worker thread and wake the window with the
 /// UTF-8 payload. The thread is detached; the window may close first.
 pub(crate) fn spawn_read(pipe: OwnedFd, done: LoopSender<ReadFinished>) {
@@ -190,7 +317,7 @@ fn wait_readable(reader: &File) -> bool {
         revents: 0,
     };
     // SAFETY: one valid pollfd is supplied and the timeout is a plain int.
-    let ready = unsafe { libc::poll(&mut poll_fd, 1, READ_TIMEOUT.as_millis() as i32) };
+    let ready = unsafe { libc::poll(&mut poll_fd, 1, TRANSFER_TIMEOUT.as_millis() as i32) };
     if ready > 0 {
         return poll_fd.revents & (libc::POLLIN | libc::POLLHUP) != 0;
     }
@@ -287,5 +414,26 @@ mod tests {
         });
         assert!(read_bounded(File::from(read_fd)).is_none());
         writer.join().unwrap();
+    }
+
+    #[test]
+    fn bounded_write_round_trips_and_times_out_on_stalled_reader() {
+        let (read_fd, write_fd) = receive_pipe().unwrap();
+        let writer = thread::spawn(move || {
+            assert!(write_bounded(
+                write_fd,
+                b"hello, Tessera",
+                Duration::from_secs(1)
+            ));
+        });
+        let bytes = read_bounded(File::from(read_fd)).unwrap();
+        assert_eq!(bytes, b"hello, Tessera");
+        writer.join().unwrap();
+
+        // A stalled reader with a payload larger than the kernel pipe buffer
+        // must time out instead of hanging.
+        let (_stalled_read, write_fd) = receive_pipe().unwrap();
+        let large = vec![b'x'; 512 * 1024];
+        assert!(!write_bounded(write_fd, &large, Duration::from_millis(50)));
     }
 }

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tessera_desktop::notify::NotificationQueue;
-use tessera_shell::catalog::{IconCache, ScanRequest, Scanner};
+use tessera_shell_catalog::{IconCache, ScanRequest, Scanner};
 
 use tessera_shell::Shell;
 use tessera_wl_client::{WakeReceiver, WakeSignal, XkbKeyboard, run_event_loop, wake_channel};
@@ -144,11 +144,11 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let qh = event_queue.handle();
     let wake = WakeSignal::new()?;
     let (link_tx, link_rx) = wake_channel::<LinkEvent>(wake.clone());
-    #[cfg(feature = "chrome-control-center")]
+    #[cfg(feature = "chrome-dial")]
     let panel_tx = link_tx.clone();
-    #[cfg(feature = "chrome-control-center")]
+    #[cfg(feature = "chrome-dial")]
     let panel_changed = move || {
-        let _ = panel_tx.send(LinkEvent::ControlCenterChanged);
+        let _ = panel_tx.send(LinkEvent::DialChanged);
     };
     let link = Link::spawn(options.socket, link_tx)?;
     let scanner_wake = wake.clone();
@@ -183,32 +183,30 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut shell = unsafe { Shell::new(graphics.raw_device()) }?;
     let notifications = Arc::new(Mutex::new(NotificationQueue::new(MIRROR_TTL_MS)));
     // Registration order is paint order: the Dock first, transient readings
-    // above it, Pivot and the Control Center sheet above those, the battery
+    // above it, Pivot and Dial sheet above those, the battery
     // barrier above everything.
     let dock = DockHost::load();
     // Seed the shell with the embedded built-in textures (Applications
     // launcher variants and the unknown-application icon) before adding
     // components so frame one renders canonical icons instead of waiting on
     // the background XDG catalog scan.
-    let icons = tessera_shell::catalog::build_builtin_icon_cache(graphics.device(), 1);
+    let icons = tessera_shell_catalog::build_builtin_icon_cache(graphics.device(), 1);
     shell.set_app_catalog(dock.builtin_catalog(&icons));
     #[cfg(feature = "chrome-dock")]
-    shell.add(Box::new(tessera_shell::components::dock::Dock::new()));
-    shell.add(Box::new(tessera_shell::Skylight::new()));
-    shell.add(Box::new(tessera_shell::EchoToast::new()));
+    shell.add(Box::new(tessera_shell_dock::Dock::new()));
+    shell.add(Box::new(tessera_shell_skylight::Skylight::new()));
+    shell.add(Box::new(tessera_shell_echo::EchoToast::new()));
     #[cfg(feature = "chrome-pivot")]
-    shell.add(Box::new(tessera_shell::components::pivot::Pivot::new()));
+    shell.add(Box::new(tessera_shell_pivot::Pivot::new()));
     // The SNI tray host lives with its only consumer.
-    #[cfg(feature = "chrome-control-center")]
-    shell.add(Box::new(
-        tessera_shell::components::control_center::ControlCenter::with_wake(
-            graphics.device(),
-            tessera_shell::tray::spawn_with_wake(panel_changed.clone()),
-            Arc::clone(&notifications),
-            panel_changed,
-        ),
-    ));
-    shell.add(Box::new(tessera_shell::BatteryAlert::new()));
+    #[cfg(feature = "chrome-dial")]
+    shell.add(Box::new(tessera_shell_dial::Dial::with_wake(
+        graphics.device(),
+        tessera_shell_dial::tray::spawn_with_wake(panel_changed.clone()),
+        Arc::clone(&notifications),
+        panel_changed,
+    )));
+    shell.add(Box::new(tessera_shell_skylight::BatteryAlert::new()));
     apply_preview_request(&mut shell);
 
     let mut app = App {
@@ -303,10 +301,8 @@ impl App {
         if !self.catalog_loaded && icon_scale != previous_icon_scale {
             // Re-rasterize the preloaded built-in icons at the real display
             // scale if PreferredScale arrives before the first XDG scan lands.
-            let icons = tessera_shell::catalog::build_builtin_icon_cache(
-                self.graphics.device(),
-                icon_scale,
-            );
+            let icons =
+                tessera_shell_catalog::build_builtin_icon_cache(self.graphics.device(), icon_scale);
             self.shell
                 .set_app_catalog(self.dock.builtin_catalog(&icons));
             self.icons = icons;
@@ -417,9 +413,9 @@ impl App {
     /// Persist the dock's pin, order and edge edits, and hand the resolved
     /// catalog back; the dock applied each edit optimistically.
     fn apply_dock_intents(&mut self) {
-        let pins = self.shell.take_dock_pin_actions();
-        let reorder = self.shell.take_dock_reorder();
-        let position = self.shell.take_dock_position();
+        let pins = crate::chrome::take_dock_pin_actions(&mut self.shell);
+        let reorder = crate::chrome::take_dock_reorder(&mut self.shell);
+        let position = crate::chrome::take_dock_position(&mut self.shell);
         let mut changed = false;
         if self.catalog_loaded {
             changed |= self.dock.pin(&self.apps, &self.icons, &pins);
@@ -448,7 +444,7 @@ impl App {
             // Upload first; the catalog that names the textures is pushed in
             // the same step, and the old cache is released only after it.
             let icons = crate::pace::measure("catalog_upload", || {
-                tessera_shell::catalog::build_icon_cache(self.graphics.device(), &result.decoded)
+                tessera_shell_catalog::build_icon_cache(self.graphics.device(), &result.decoded)
             });
             crate::pace::measure("catalog_install", || {
                 self.shell
@@ -509,11 +505,11 @@ impl App {
                 self.shell.set_system_status(*status);
             }
             LinkEvent::DesktopEntries(entries) => {
-                self.shell.set_desktop_entries(&entries);
+                crate::chrome::set_desktop_entries(&mut self.shell, &entries);
             }
-            #[cfg(feature = "chrome-control-center")]
-            LinkEvent::ControlCenterChanged => {
-                if !self.shell.control_center_active() {
+            #[cfg(feature = "chrome-dial")]
+            LinkEvent::DialChanged => {
+                if !crate::chrome::dial_active(&self.shell) {
                     return;
                 }
                 self.shell.mark_dirty();
@@ -523,7 +519,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .replace(entries);
-                if self.shell.sheet_active() {
+                if crate::chrome::sheet_active(&self.shell) {
                     self.shell.mark_dirty();
                 }
             }
@@ -844,9 +840,10 @@ fn frame_dt(elapsed: Duration, was_animating: bool) -> f32 {
 fn apply_preview_request(shell: &mut Shell) {
     if let Ok(preview) = std::env::var("TESSERA_PREVIEW") {
         match preview.trim().to_ascii_lowercase().as_str() {
-            "control-center" | "control_center" => shell.toggle_control_center(),
-            "pivot" => shell.toggle_pivot(),
-            "skylight" => shell.open_skylight(),
+            "dial" | "control-center" | "control_center" => crate::chrome::toggle_dial(shell),
+            "echo" => crate::chrome::open_echo(shell),
+            "pivot" => crate::chrome::toggle_pivot(shell),
+            "skylight" => crate::chrome::open_skylight(shell),
             _ => {}
         }
     }

@@ -41,20 +41,20 @@ loupe frames a reading, so it keeps a rounded body.
 | `popover_border` | white, alpha 34, 1 px | Subtle popover rim in `Translucent` / `Frosted` only |
 | `card_surface` | white, alpha 14 | Card and tile fill on panels and the Dock |
 | `shadow_ink` | black, alpha 255 | Analytic elevation shadow beneath a floating body |
-| `radii.panel_lg` | 18 px | Shared outer radius for Dock, Control Center, Pivot, preview, and Reel panels |
+| `radii.panel_lg` | 18 px | Shared outer radius for Dock, Dial, Pivot, preview, and Reel panels |
 | `selection.hover_tint` | white, alpha 6 | Immediate pointer feedback inside a body |
 | `selection.selected_tint` | white, alpha 3 | Selected-content wash inside the parent body |
 | `preview.inactive_content_brightness` | 0.74 | Opaque brightness for nonfocused preview siblings |
 | `preview.focused` | scale 1.0, lift 0 px | Stationary focus inside an anchored preview panel |
 | `preview.staged` | scale 1.06, lift 7 px | Restrained foreground staging in Reel |
-| `ControlCenterColors::background` | rgb(18, 18, 20), alpha 255 | Control Center dark grouped background |
-| `ControlCenterColors::surface` | rgb(30, 30, 34), alpha 255 | Control Center dark elevated cards |
-| `ControlCenterColors::surface_recessed` | rgb(20, 20, 23), alpha 255 | Control Center dark recessed tiles and wells (borderless in normal contrast) |
-| `ControlCenterColors::border` | white, alpha 26 (normal) / rgb(132, 132, 140) (high contrast) | Control Center rim (`Translucent`/`Frosted`) or high-contrast edge |
-| `ControlCenterColors::accent` | rgb(10, 132, 255) | Control Center active controls, sliders, and gauges |
-| `ControlCenterColors::selection_surface` | rgb(24, 55, 86), alpha 255 | Control Center dark selected surface |
+| `DialColors::background` | rgb(18, 18, 20), alpha 255 | Dial dark grouped background |
+| `DialColors::surface` | rgb(30, 30, 34), alpha 255 | Dial dark elevated cards |
+| `DialColors::surface_recessed` | rgb(20, 20, 23), alpha 255 | Dial dark recessed tiles and wells (borderless in normal contrast) |
+| `DialColors::border` | white, alpha 26 (normal) / rgb(132, 132, 140) (high contrast) | Dial rim (`Translucent`/`Frosted`) or high-contrast edge |
+| `DialColors::accent` | rgb(10, 132, 255) | Dial active controls, sliders, and gauges |
+| `DialColors::selection_surface` | rgb(24, 55, 86), alpha 255 | Dial dark selected surface |
 
-The light Control Center appearance maps the same roles to
+The light Dial appearance maps the same roles to
 `rgb(242, 242, 247)` for the grouped background, opaque white (`rgb(255, 255, 255)`)
 elevated cards, `rgb(240, 240, 244)` recessed borderless tiles, dark text, and
 `rgb(0, 122, 255)` for the accent.
@@ -68,9 +68,9 @@ is deeper in dark appearance so dark solid surfaces float cleanly off dark windo
 | Role | Dark alpha | Light alpha | Blur | Y offset | Use |
 |------|------------|-------------|------|----------|-----|
 | `Chip` | 0.28 | 0.16 | 6 px | 3 px | Skylight moments and card, `PrivacyIndicator` capsule, loupe |
-| `Tooltip` | 0.26 | 0.16 | 10 px | 5 px | Dock and Control Center hover labels |
+| `Tooltip` | 0.26 | 0.16 | 10 px | 5 px | Dock and Dial hover labels |
 | `Menu` | 0.36 | 0.20 | 18 px | 8 px | Text-bearing transient surfaces: context menus, tray popovers |
-| `FloatingPanel` | 0.36 | 0.20 | 18 px | 8 px | Control Center cards, Dock live previews, Reel |
+| `FloatingPanel` | 0.36 | 0.20 | 18 px | 8 px | Dial cards, Dock live previews, Reel |
 | `ProminentPanel` | 0.42 | 0.24 | 22 px | 10 px | Modal prompts, app picker, and Pivot |
 | `Dock` | 0.38 | 0.22 | 18 px | 3 px | The resting Dock; morphing scales blur and offset with its body |
 | `Tile` | 0.00 | 0.00 | — | — | A reading or control cell sitting on a panel or the Dock body |
@@ -100,8 +100,8 @@ The current role-to-component mapping:
   shader.
 - `Translucent` and `Frosted` carry a quiet `1 px` hairline rim because neither
   draws a shader edge. `Contrast::High` restores strong `1 px` borders across
-  all floating chrome and nested Control Center tiles.
-- Nested tiles (`Tile`, Control Center tiles/faders/cards) never draw borders
+  all floating chrome and nested Dial tiles.
+- Nested tiles (`Tile`, Dial tiles/faders/cards) never draw borders
   in normal contrast; they separate purely through tonal hierarchy and
   concentric radii.
 - Every floating chrome body — including context menus and tray popovers — is

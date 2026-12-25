@@ -14,6 +14,28 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.136] - 2026-12-26
+
+### Changed
+- Renamed Control Center to **Dial** across the shell, Settings, CLI, i18n
+  catalogs, and documentation while preserving backwards compatibility for
+  existing configuration files and Wayland wire opcodes
+  ([ADR-0347](docs/adr/0347-rename-control-center-to-dial.md)).
+- Simplified desktop wallpaper to image and video modes, retiring the
+  `tessera-scene` 3D glTF runtime, multi-plane pointer parallax, and the
+  parallax example assets
+  ([ADR-0348](docs/adr/0348-image-and-video-only-wallpaper.md)).
+- Modularized `tessera-shell` into a zero-feature chrome host and dedicated
+  workspace crates (`tessera-shell-catalog`, `tessera-shell-a11y`,
+  `tessera-shell-dial`, `tessera-shell-dock`, `tessera-shell-echo`,
+  `tessera-shell-pivot`, `tessera-shell-skylight`, `tessera-shell-compositor`,
+  and `tessera-shell-preview`) with standalone `<name>-preview` Cargo examples
+  ([ADR-0349](docs/adr/0349-modular-shell-chrome-crates-and-component-previews.md)).
+
+### Fixed
+- Stabilized software-Vulkan and nested-compositor E2E tests and hardened CI
+  workflow gates.
+
 ## [0.0.135] - 2026-12-25
 
 ### Changed

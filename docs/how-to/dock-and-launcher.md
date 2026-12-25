@@ -39,8 +39,8 @@ The edge, the approach distance, and the dwell are configurable. See
 
 The Dock holds only applications. Click Skylight's Hot Zone (the middle
 of the top edge by default) to see the time, your workspace, the battery and
-the readings that need attention. See [How to Read Status and Use the Control
-Center](hud-and-control-center.md#skylight-status).
+the readings that need attention. See
+[How to Read Status and Use Dial](hud-and-dial.md#skylight-status).
 
 ## Open the Launcher
 

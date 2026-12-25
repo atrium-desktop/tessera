@@ -21,14 +21,18 @@ layer boundaries are prohibited.
 │  - Display engine ownership, session orchestration, teardown    │
 ├─────────────────────────────────────────────────────────────────┤
 │  Layer 4: Presentation, Surfaces & First-Party Apps             │
-│  - Chrome host: `tessera-shell`                                 │
+│  - Pure chrome host & shared shell infrastructure (ADR-0349):   │
+│    `tessera-shell`, `tessera-shell-catalog`, `tessera-shell-a11y`│
+│  - Modular chrome components (ADR-0349):                        │
+│    `tessera-shell-compositor` (compositor-only),                │
+│    `tessera-shell-{dial,dock,echo,pivot,skylight}` (shell-only) │
 │  - Shell process: `tessera-shell-client` (`tessera-shell`)      │
 │  - Standalone apps & surfaces: `tessera-settings`,              │
 │    `tessera-lock`, `tessera-wallpaper`, `tessera-avatar`        │
 ├─────────────────────────────────────────────────────────────────┤
 │  Layer 3: Capabilities, Platform & Adapters                     │
 │  - GPU & native graphics: `tessera-composite`,                  │
-│    `tessera-material`, `tessera-scene`, `tessera-image`         │
+│    `tessera-material`, `tessera-image`                          │
 │  - Hardware & Wayland: `tessera-platform`, `tessera-wayland`,   │
 │    `tessera-wl-client`, `tessera-dbus`                          │
 │  - Services & management: `tessera-launch-services`,            │
@@ -58,8 +62,9 @@ The `tessera-wayland-protocols` package is a generated C ABI table owned by the
 `tessera-wayland` boundary, not an independent layer. `tessera-i18n`'s message
 tables are generated from its locale catalogs by `xtask i18n` (ADR-0283), but it
 remains an ordinary typed crate with no build script and no dependencies.
-`tessera-test-support` is test-only shared infrastructure and is never linked by
-production binaries.
+`tessera-test-support` is test-only shared infrastructure and
+`tessera-shell-preview` is the dev-only standalone chrome preview harness
+(ADR-0349); neither may be linked as a normal dependency by production binaries.
 
 `tessera-theme` validates bundled and external palettes with one schema.
 `tessera-config` resolves file references and samples each file before
@@ -98,12 +103,19 @@ maps the [semantic colors](design/foundations/color.md) to Optics surfaces.
   package's declared capability edge set.
 
 ### 2.4 Shell/Platform Firewall
-- **Red-Line**: Chrome components in `tessera-shell` communicate through the
-  component contract and cannot depend on Wayland or renderer internals. Shell
-  components emit typed events; they do not mutate the server or write
-  configuration directly ([ADR-0158](../adr/0158-clean-break-workspace-boundaries.md)).
-- **Enforcement**: `tessera-shell` declares no `tessera-wayland`, `tessera-platform`,
-  or `tessera-composite` normal edge.
+- **Red-Line**: `tessera-shell` and the modular chrome component crates
+  (`tessera-shell-{compositor,dial,dock,echo,pivot,skylight}`) communicate
+  through the component contract and cannot depend on Wayland or renderer
+  internals. Shell components emit typed events; they do not mutate the server
+  or write configuration directly
+  ([ADR-0158](../adr/0158-clean-break-workspace-boundaries.md),
+  [ADR-0349](../adr/0349-modular-shell-chrome-crates-and-component-previews.md)).
+- **Enforcement**: `check-boundaries` enforces `tessera-shell` purity,
+  sibling chrome crate isolation (only `tessera-shell-dial -> tessera-shell-echo`
+  is permitted), process-boundary split (`tessera` never links ordinary shell
+  crates; `tessera-shell-client` never links `tessera-shell-compositor`),
+  `tessera-shell-a11y` Optics independence, `tessera-shell-preview` dev-only
+  usage, and `INV-ARCH-49` motion lints across every chrome crate.
 
 ### 2.5 Native-Library Build Ownership
 - **Red-Line**: Native-library generation has exactly one build owner shared by
@@ -156,7 +168,7 @@ boundary concrete. The compositor supervises one `tessera-shell` process per
 session and hands it an anonymous Wayland endpoint, the only credential for
 the private `tessera_shell_v1` panel role. The panel is one output-sized
 surface above client windows and below compositor chrome. It hosts the Dock,
-Pivot, the Control Center and the transient readings; the compositor keeps
+Pivot, Dial and the transient readings; the compositor keeps
 trusted and scene-dependent chrome. The shell reads state and acts through
 the IPC socket under the `tessera-shell` scope, and reports the facts the
 compositor's input policy follows (input region, keyboard mode, reservation,

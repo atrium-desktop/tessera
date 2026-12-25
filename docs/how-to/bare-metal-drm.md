@@ -76,7 +76,7 @@ the compositor process.
 
 ## Configure displays
 
-Run `tessera-settings display` (or open Settings from the Control Center's ⚙
+Run `tessera-settings display` (or open Settings from Dial's ⚙
 button) to:
 
 1. Select a connected monitor from the tiles at the top of the page. While a

@@ -108,21 +108,18 @@ unsafe extern "C" fn data_source_resource_destroy(resource: *mut ffi::wl_resourc
         }
         let state = (*rec).state;
         if !state.is_null() {
-            let _guard = ActiveSeatGuard::for_resource(state, resource, false);
-            if (*state)
-                .selection
-                .as_ref()
-                .is_some_and(|selection| selection.source == resource)
+            if let Some(seat) = (*state).seat_for_resource(resource)
+                && let Some(_guard) = ActiveSeatGuard::enter_existing(&mut *state, seat)
             {
-                (*state).selection = None;
-                notify_selection_changed(state);
-            }
-            if (*state)
-                .drag
-                .as_ref()
-                .is_some_and(|drag| drag.source == resource)
-            {
-                cancel_drag(state, false);
+                handle_selection_source_destroyed(state, resource);
+                if (*state)
+                    .drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.source == resource)
+                {
+                    cancel_drag(state, false);
+                }
+                (*state).untrack_seat_resource(resource);
             }
             if !(*rec).toplevel_drag.is_null() {
                 let drag_rec = ffi::wl_resource_get_user_data((*rec).toplevel_drag)
@@ -132,34 +129,6 @@ unsafe extern "C" fn data_source_resource_destroy(resource: *mut ffi::wl_resourc
                     (*drag_rec).ended = true;
                 }
             }
-            // Offers are client-owned and can outlive their source. Make their
-            // back-pointer inert so a late receive cannot address freed memory.
-            for offer in (*state)
-                .data_offers
-                .iter()
-                .copied()
-                .filter(|p| !p.is_null())
-            {
-                let offer_rec = ffi::wl_resource_get_user_data(offer) as *mut DataOfferRec;
-                if !offer_rec.is_null() && (*offer_rec).source == resource {
-                    (*offer_rec).source = std::ptr::null_mut();
-                }
-            }
-            // A data-control offer may have been built from this wl_data_source
-            // (a manager reading a GUI app's selection); its back-pointer must
-            // go inert too, for the same freed-memory reason.
-            for offer in (*state)
-                .data_control_offers
-                .iter()
-                .copied()
-                .filter(|p| !p.is_null())
-            {
-                let offer_rec = ffi::wl_resource_get_user_data(offer) as *mut DataControlOfferRec;
-                if !offer_rec.is_null() && (*offer_rec).source == resource {
-                    (*offer_rec).source = std::ptr::null_mut();
-                }
-            }
-            (*state).untrack_seat_resource(resource);
         }
         drop(Box::from_raw(rec));
     }
@@ -250,7 +219,7 @@ unsafe extern "C" fn ddm_get_data_device(
         // If a selection is already active, advertise it to this new device.
         if !(*state).keyboard_focus.is_null()
             && ffi::wl_resource_get_client((*state).keyboard_focus) == client
-            && let Some(sel) = &(*state).selection
+            && let Some(sel) = (*state).clipboard.selection()
         {
             advertise_selection_offer(dev, sel);
         }
@@ -280,57 +249,40 @@ unsafe extern "C" fn data_device_resource_destroy(resource: *mut ffi::wl_resourc
     }
 }
 
-unsafe fn notify_selection_changed(state: *mut State) {
+pub(crate) unsafe fn notify_selection_changed(state: *mut State) {
     unsafe {
-        let focus_client = if (*state).keyboard_focus.is_null() {
-            std::ptr::null_mut()
-        } else {
-            ffi::wl_resource_get_client((*state).keyboard_focus)
-        };
+        if (*state).keyboard_focus.is_null() {
+            return;
+        }
+        let focus_client = ffi::wl_resource_get_client((*state).keyboard_focus);
+        // Only the currently keyboard-focused client receives wl_data_device
+        // selection updates; unfocused clients must not receive selection(null)
+        // or observe background copy timing.
         for dev in (*state).data_devices.clone() {
-            if dev.is_null() {
+            if dev.is_null() || ffi::wl_resource_get_client(dev) != focus_client {
                 continue;
             }
-            if !focus_client.is_null()
-                && ffi::wl_resource_get_client(dev) == focus_client
-                && let Some(selection) = &(*state).selection
-            {
+            if let Some(selection) = (*state).clipboard.selection() {
                 advertise_selection_offer(dev, selection);
-                continue;
+            } else {
+                ffi::wl_resource_post_event(
+                    dev,
+                    ffi::WL_DATA_DEVICE_SELECTION,
+                    std::ptr::null_mut::<ffi::wl_resource>(),
+                );
             }
-            ffi::wl_resource_post_event(
-                dev,
-                ffi::WL_DATA_DEVICE_SELECTION,
-                std::ptr::null_mut::<ffi::wl_resource>(),
-            );
         }
-    }
-}
-
-pub(crate) unsafe fn replace_clipboard_selection(
-    state: *mut State,
-    replacement: Option<Selection>,
-) {
-    unsafe {
-        let replacement_source = replacement
-            .as_ref()
-            .map(|selection| selection.source)
-            .unwrap_or(std::ptr::null_mut());
-        if let Some(old) = std::mem::replace(&mut (*state).selection, replacement)
-            && old.source != replacement_source
-        {
-            old.post_cancelled();
-        }
-        notify_selection_changed(state);
-        // ext-data-control devices see the same change immediately; the two
-        // protocol families are views of one per-seat selection.
-        notify_data_control_selection(state, (*state).active_seat);
     }
 }
 
 /// `wl_data_device.set_selection`: record the source as the current selection
-/// and advertise a `wl_data_offer` to every bound data device. A null source
-/// clears the selection.
+/// and advertise a `wl_data_offer` to the focused client's data devices (and
+/// all `ext_data_control` devices). A null source clears the selection.
+///
+/// Per the Wayland specification, if the compositor rejects a non-null source
+/// (e.g., because keyboard focus moved away before the request arrived), it
+/// must post `wl_data_source.cancelled` so the client does not believe it owns
+/// the selection or leak the source.
 unsafe extern "C" fn ddev_set_selection(
     client: *mut ffi::wl_client,
     _r: *mut ffi::wl_resource,
@@ -338,14 +290,21 @@ unsafe extern "C" fn ddev_set_selection(
     _serial: u32,
 ) {
     unsafe {
+        let cancel_rejected = || {
+            if !source.is_null() && ffi::wl_resource_get_client(source) == client {
+                ffi::wl_resource_post_event(source, ffi::WL_DATA_SOURCE_CANCELLED);
+            }
+        };
         let state = ffi::wl_resource_get_user_data(_r) as *mut State;
         let Some(_guard) = ActiveSeatGuard::for_resource(state, _r, true) else {
+            cancel_rejected();
             return;
         };
         if (*state).keyboard_focus.is_null()
             || ffi::wl_resource_get_client((*state).keyboard_focus) != client
             || (!source.is_null() && ffi::wl_resource_get_client(source) != client)
         {
+            cancel_rejected();
             return;
         }
         if source.is_null() {
@@ -354,7 +313,7 @@ unsafe extern "C" fn ddev_set_selection(
         }
         // Build the selection record: the source resource + its collected MIMEs.
         let source_rec = ffi::wl_resource_get_user_data(source) as *mut DataSourceRec;
-        if !source_rec.is_null() && (*source_rec).actions_set {
+        if !source_rec.is_null() && ((*source_rec).actions_set || (*source_rec).used_for_drag) {
             let msg = c"data source configured for drag-and-drop cannot own selection";
             ffi::wl_resource_post_error(
                 source,
@@ -368,12 +327,7 @@ unsafe extern "C" fn ddev_set_selection(
         } else {
             (*source_rec).mime_types.clone()
         };
-        let sel = Selection {
-            source,
-            source_kind: SelectionSourceKind::WlDataSource,
-            mime_types: mimes,
-            owned: None,
-        };
+        let sel = Selection::client_owned(source, SelectionSourceKind::WlDataSource, mimes);
         (*state).track_seat_resource(source, (*state).active_seat);
         replace_clipboard_selection(state, Some(sel));
     }
@@ -398,28 +352,27 @@ pub(crate) unsafe fn data_device_focus_changed(
         } else {
             ffi::wl_resource_get_client(new_focus)
         };
+        // Focus moving between surfaces of the same client (e.g. closing a
+        // context menu popup or switching between two windows of one app) must
+        // not churn offers or emit a transient null selection.
+        if old_client == new_client || new_client.is_null() {
+            return;
+        }
+        // Only advertise the active selection to the newly focused client; do
+        // not post selection(null) to the departing client so in-flight pastes
+        // or momentary focus shifts never see a spurious clipboard clear.
         for device in (*state).data_devices.clone() {
-            if device.is_null() {
+            if device.is_null() || ffi::wl_resource_get_client(device) != new_client {
                 continue;
             }
-            let client = ffi::wl_resource_get_client(device);
-            if !old_client.is_null() && client == old_client {
+            if let Some(selection) = (*state).clipboard.selection() {
+                advertise_selection_offer(device, selection);
+            } else {
                 ffi::wl_resource_post_event(
                     device,
                     ffi::WL_DATA_DEVICE_SELECTION,
                     std::ptr::null_mut::<ffi::wl_resource>(),
                 );
-            }
-            if !new_client.is_null() && client == new_client {
-                if let Some(selection) = &(*state).selection {
-                    advertise_selection_offer(device, selection);
-                } else {
-                    ffi::wl_resource_post_event(
-                        device,
-                        ffi::WL_DATA_DEVICE_SELECTION,
-                        std::ptr::null_mut::<ffi::wl_resource>(),
-                    );
-                }
             }
         }
     }
@@ -667,8 +620,8 @@ unsafe extern "C" fn data_offer_finish(_client: *mut ffi::wl_client, offer: *mut
     }
 }
 
-/// `wl_data_offer.receive`: forward to the source's `send` request so the
-/// owning client writes the content for `mime_type` into `fd`.
+/// `wl_data_offer.receive`: forward to the source's `send` request (or the
+/// compositor's non-blocking writer for owned payloads).
 unsafe extern "C" fn data_offer_receive(
     _client: *mut ffi::wl_client,
     offer: *mut ffi::wl_resource,
@@ -677,45 +630,19 @@ unsafe extern "C" fn data_offer_receive(
 ) {
     unsafe {
         let rec = ffi::wl_resource_get_user_data(offer) as *mut DataOfferRec;
-        if !rec.is_null()
-            && let Some(owned) = &(*rec).owned
-        {
-            let mime = if mime_type.is_null() {
-                None
-            } else {
-                CStr::from_ptr(mime_type).to_str().ok()
-            };
-            if let Some(bytes) = mime.and_then(|mime| owned.payload(mime)) {
-                crate::server::queue_owned_clipboard_write(fd, bytes);
-            } else if fd >= 0 {
-                libc_close(fd);
-            }
-            return;
-        }
-        let source = if rec.is_null() {
-            std::ptr::null_mut()
-        } else {
-            (*rec).source
-        };
-        if source.is_null() {
+        if rec.is_null() {
             if fd >= 0 {
                 libc_close(fd);
             }
             return;
         }
-        // Marshal `send` for the interface the source actually is: a
-        // data-control source's send event has a different opcode than
-        // wl_data_source's, and posting the wrong one desynchronises the
-        // client's protocol stream (the fd would be read as garbage).
-        let opcode = match (*rec).source_kind {
-            SelectionSourceKind::WlDataSource => ffi::WL_DATA_SOURCE_SEND,
-            SelectionSourceKind::DataControl => ffi::EXT_DATA_CONTROL_SOURCE_V1_SEND,
-        };
-        ffi::wl_resource_post_event(source, opcode, mime_type, fd);
-        // The source owns writing to fd; close our copy.
-        if fd >= 0 {
-            libc_close(fd);
-        }
+        dispatch_offer_receive(
+            (*rec).owned.as_ref(),
+            (*rec).source,
+            (*rec).source_kind,
+            mime_type,
+            fd,
+        );
     }
 }
 
@@ -787,8 +714,8 @@ unsafe extern "C" fn ddev_start_drag(
         }
         if !source.is_null() {
             if (*state)
-                .selection
-                .as_ref()
+                .clipboard
+                .selection()
                 .is_some_and(|selection| selection.source == source)
             {
                 ffi::wl_resource_post_error(

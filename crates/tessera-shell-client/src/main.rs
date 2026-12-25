@@ -4,6 +4,7 @@
 
 mod actions;
 mod app;
+mod chrome;
 mod clipboard;
 mod dock;
 mod dock_state;

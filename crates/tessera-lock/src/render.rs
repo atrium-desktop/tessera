@@ -116,7 +116,11 @@ impl Graphics {
             // Only the centered composition owns a persona portrait. Avoid
             // decoding, uploading or watching avatar resources for
             // the deliberately typographic cinematic and bsod compositions.
-            let avatar = match tessera_avatar::persona::Portrait::load(&device, &portrait_config) {
+            let avatar = match tessera_avatar::persona::Portrait::load(
+                &device,
+                &portrait_config,
+                resolved.palette.default_portrait.to_rgb_triples().into(),
+            ) {
                 Ok(loaded) => Some(loaded),
                 // A bad avatar must not make the centered lock unusable.
                 Err(error) => {
@@ -262,6 +266,7 @@ impl Graphics {
         match tessera_avatar::persona::Portrait::load_transactional(
             &self.device,
             &self.portrait_config,
+            self.visual.palette.default_portrait.to_rgb_triples().into(),
         ) {
             Ok(loaded) => {
                 self.avatar = Some(loaded);

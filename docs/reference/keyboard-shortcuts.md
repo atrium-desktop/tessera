@@ -11,7 +11,7 @@ application does not also receive the shortcut.
 | `Super+Space` | Open or close Pivot, the application search and system intent surface |
 | `Super`, `Super` (double tap) | Show Skylight: time, workspace position, and system readings. Two bare taps within 300 ms; any other key or pointer button in between cancels it |
 | `Super+O` | Open or close the Vista (window and workspace view) (`Escape` also closes it) |
-| `Super+S` | Open or close the Control Center (quick controls, detail pages, tray) |
+| `Super+S` | Open or close Dial (quick controls, detail pages, tray) |
 | `Super+N` | Open or close Echo (notification history) |
 | `Super+Q` | Close the focused toplevel |
 | `Super+Tab` | Preview the next window in Reel. Release `Super` to focus it |
@@ -43,7 +43,7 @@ edges, so it stays reachable even when a modal dialog owns the keyboard and
 a stuck dialog cannot hold the session hostage. Like the VT-switch chords it
 is compositor-owned and not a configurable `[[keybind]]` entry.
 
-The Pivot, Control Center and Echo toggles, `Super+L`, `Print`, and the
+The Pivot, Dial and Echo toggles, `Super+L`, `Print`, and the
 quit shortcuts remain available while trusted Tessera chrome owns the keyboard.
 No global shortcut runs while the session is locked or while the focused client
 has active keyboard-shortcut inhibition. A locked session owns the keyboard
@@ -80,8 +80,8 @@ does not perform VT switching.
 | Three-finger swipe right | Switch to the previous workspace |
 | Three-finger swipe up | Preview the next window in Reel on this workspace. End the swipe to focus it |
 | Three-finger swipe down | Preview the previous window in Reel on this workspace. End the swipe to focus it |
-| Four-finger swipe down | Open the control center |
-| Four-finger swipe up (panel open) | Close the control center |
+| Four-finger swipe down | Open Dial |
+| Four-finger swipe up (panel open) | Close Dial |
 
 Three- and four-finger swipes are compositor-owned (ADR-0080, ADR-0082,
 ADR-0119):
@@ -113,7 +113,7 @@ the bottom, the defaults are:
 | Bottom edge center | Rest the pointer | Reveal a hidden Dock |
 | Top edge center | Click | Show Skylight |
 | Top-left corner | Click | Open or close Vista |
-| Top edge right side (`at = 0.85`) | Left-click | Open Control Center |
+| Top edge right side (`at = 0.85`) | Left-click | Open Dial |
 | Top edge right side (`at = 0.85`) | Right-click | Open Echo (Notifications) |
 | Bottom-right corner | Click | Show the desktop |
 

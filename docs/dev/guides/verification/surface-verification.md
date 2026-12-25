@@ -4,8 +4,8 @@
 
 # Surface Verification
 
-How to verify the interactive shell surfaces on each ladder layer: the Control
-Center (hosted in the supervised `tessera-shell` client per
+How to verify the interactive shell surfaces on each ladder layer: Dial
+(hosted in the supervised `tessera-shell` client per
 [ADR-0297](../../../adr/0297-shell-client-panel-role-and-supervision.md)), Settings
 (`tessera-settings`), and the lock screen (the `tessera-lock` production
 surface). A result from one layer never stands in for a result from another.
@@ -20,18 +20,22 @@ isolation block are defined in
 [Verification Standards](../../standards/verification.md); unit-test rules are in
 [Testing Standards](../../standards/testing.md#4-writing-unit-tests).
 
-## Verify the Control Center
+## Verify Dial
 
 ### Unit Tests
 
-Control Center presentation logic follows the
+Dial presentation logic follows the
 [unit-test rules](../../standards/testing.md#4-writing-unit-tests): pure logic, no
 GPU or live sources. Run the suite:
 
 ```bash
-cargo check --locked -p tessera-shell
-cargo nextest run --locked -p tessera-shell --lib
+cargo check --locked -p tessera-shell-dial
+cargo nextest run --locked -p tessera-shell-dial
 ```
+
+For fast visual iteration without a nested compositor, launch the standalone
+`dial-preview` Cargo example (`cargo run --locked -p tessera-shell-dial --example dial-preview`;
+see [Previews](previews.md#23-shell-chrome-component-previews-tessera-shell-)).
 
 The suite covers card bounds and stacking on small displays, reduced-motion
 reveal snapping, material-tier selection and power-envelope caps, formatting
@@ -39,9 +43,9 @@ helpers, and persona profile resolution. It cannot catch rendering faults such
 as a frame arena overflow; escalate to the preview layer when the change touches
 rendering.
 
-### Control Center Preview in a Nested Session
+### Dial Preview in a Nested Session
 
-The Control Center runs in the supervised `tessera-shell` companion process
+Dial runs in the supervised `tessera-shell` companion process
 (`tessera-shell-client`), so its preview runs a nested session with the
 `TESSERA_PREVIEW` presentation toggle (making sure `tessera-shell` is built in
 the same Cargo profile alongside `tessera`).
@@ -56,7 +60,7 @@ Auto-open on startup (zero keystrokes) — use `./scripts/run-nested-session.sh`
 ```bash
 cargo build --locked -p tessera -p tessera-shell-client
 mkdir -p /tmp/tessera-dev/tessera
-TESSERA_PREVIEW=control-center \
+TESSERA_PREVIEW=dial \
 TESSERA_BACKEND=nested \
 XDG_DATA_HOME=/tmp/tessera-dev \
 XDG_DATA_DIRS=$HOME/.local/share:/usr/local/share:/usr/share \
@@ -65,7 +69,7 @@ cargo run --locked -p tessera
 
 No build seeds demo notifications or tray items. Post real notifications over
 IPC when testing Echo (`Super+N`, or `TESSERA_PREVIEW=echo`):
-`tessera notification send "Summary" "Body"`. Close and reopen Control Center
+`tessera notification send "Summary" "Body"`. Close and reopen Dial
 with `Super+S` when the host does not claim it, `Escape`, or a press outside
 the sheet.
 
@@ -76,7 +80,7 @@ window directly. Add a development keybinding in `config.toml`:
 [[keybind]]
 mods = ["ctrl", "alt"]
 key = "s"
-action = "control_center"
+action = "dial"
 ```
 
 Nested limits: the instance cannot modeset physical outputs or configure
@@ -84,7 +88,7 @@ libinput devices, so validate display and touchpad settings under DRM/KMS.
 Follow [Nested Backend Development](../nested-backend.md) for socket discovery,
 process replacement, and backend limits.
 
-### Capture Control Center Pixels for an Agent
+### Capture Dial Pixels for an Agent
 
 Keep the physical session unlocked. Start the nested compositor with the sheet
 auto-opened, then drive the outer session's CLI from another terminal:
@@ -102,7 +106,7 @@ nested_region=$(printf '%s' "$windows" | jq -r \
 cargo run --locked -p tessera -- window focus "$nested_id"
 cargo run --locked -p tessera -- display capture \
   --region "$nested_region" \
-  /tmp/tessera-nested-control-center.png
+  /tmp/tessera-nested-dial.png
 ```
 
 Focus before capture so the terminal does not raise itself above the target.
@@ -276,7 +280,7 @@ cargo run --locked -p tessera -- display capture \
   /tmp/lock-preview.png
 ```
 
-The capture readiness and HiDPI notes from the Control Center recipe apply unchanged.
+The capture readiness and HiDPI notes from the Dial recipe apply unchanged.
 
 ### Nested Integration: the Production Lock
 
@@ -327,7 +331,7 @@ another TTY available, and perform these checks in order:
    and input is required again.
 4. Repeat on every physical output.
 
-Validate the exact PAM service with `pamtester` first. For the Control Center,
+Validate the exact PAM service with `pamtester` first. For Dial,
 physical sessions validate the display and touchpad settings that nested mode
 can only observe. For the full hardware procedure, see
 [VT/DRM Verification](vt-drm-verification.md).
@@ -336,8 +340,8 @@ can only observe. For the full hardware procedure, see
 
 | Change | Required checks |
 |--------|-----------------|
-| Control Center layout, color, typography or localized copy | Unit tests plus sheet preview at representative sizes, scales, locales, and visual states |
-| Control Center quick controls, detail pages, tray, or menu navigation | Sheet preview: open and close, enter and leave detail pages, descend and back in menus, tray activation |
+| Dial layout, color, typography or localized copy | Unit tests plus sheet preview at representative sizes, scales, locales, and visual states |
+| Dial quick controls, detail pages, tray, or menu navigation | Sheet preview: open and close, enter and leave detail pages, descend and back in menus, tray activation |
 | Notification card or live-source readings | Sheet preview with notifications posted over IPC and live source rendering |
 | Lock layout, color, typography or localized copy | Preview both compositions at representative sizes, scales, locales and visual states |
 | Independent lock background or artwork scrim | Preview with `--background`, then start a fresh production lock using `[lock_screen.background]` |

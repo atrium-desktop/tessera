@@ -408,7 +408,7 @@ class SessionBuildTests(unittest.TestCase):
         program, command, env = launch.call_args.args
         self.assertEqual(command, [program, "--version"])
         self.assertEqual(env["TESSERA_BACKEND"], "nested")
-        self.assertEqual(env["TESSERA_PREVIEW"], "control-center")
+        self.assertEqual(env["TESSERA_PREVIEW"], "dial")
         config = Path(env["XDG_CONFIG_HOME"]) / "tessera/config.toml"
         settings = optics.read_toml(config)["ipc"]["scope_executables"]
         self.assertEqual(settings["tessera-settings"], [str(binaries / "tessera-settings")])

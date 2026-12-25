@@ -36,28 +36,33 @@ impl Dispatch<TesseraShellPanelV1, ()> for App {
                     log::warn!("shell: unknown OSD kind");
                     return;
                 };
-                app.shell.show_osd(tessera_shell::component::OsdParams {
-                    kind,
-                    title,
-                    detail: (!detail.is_empty()).then_some(detail),
-                    level: u8::try_from(level).ok(),
-                    critical: critical != 0,
-                });
+                crate::chrome::show_osd(
+                    &mut app.shell,
+                    tessera_shell_skylight::OsdParams {
+                        kind,
+                        title,
+                        detail: (!detail.is_empty()).then_some(detail),
+                        level: u8::try_from(level).ok(),
+                        critical: critical != 0,
+                    },
+                );
                 app.dirty = true;
             }
             // Retired in version 5: the Skylight HUD observes workspace
             // switches itself (ADR-0312). The compositor never sends it.
             tessera_shell_panel_v1::Event::ShowSkylight => {}
             tessera_shell_panel_v1::Event::BatteryAlert { percent, critical } => {
-                app.shell
-                    .start_battery_alert(tessera_shell::component::BatteryAlertParams {
+                crate::chrome::start_battery_alert(
+                    &mut app.shell,
+                    tessera_shell_skylight::BatteryAlertParams {
                         percent: u8::try_from(percent.min(100)).unwrap_or(100),
                         critical: critical != 0,
-                    });
+                    },
+                );
                 app.dirty = true;
             }
             tessera_shell_panel_v1::Event::BatteryAlertCancel => {
-                app.shell.cancel_battery_alert();
+                crate::chrome::cancel_battery_alert(&mut app.shell);
                 app.dirty = true;
             }
             tessera_shell_panel_v1::Event::Present { surface, mode } => {
@@ -68,18 +73,24 @@ impl Dispatch<TesseraShellPanelV1, ()> for App {
                 };
                 let shell = &mut app.shell;
                 match (surface, mode) {
-                    (Surface::ControlCenter, PresentMode::Toggle) => shell.toggle_control_center(),
-                    (Surface::ControlCenter, PresentMode::Open) => shell.open_control_center(),
-                    (Surface::ControlCenter, PresentMode::Close) => shell.close_control_center(),
-                    (Surface::Notifications, PresentMode::Toggle) => shell.toggle_echo(),
-                    (Surface::Notifications, PresentMode::Open) => shell.open_echo(),
-                    (Surface::Notifications, PresentMode::Close) => shell.close_echo(),
-                    (Surface::Pivot, PresentMode::Toggle) => shell.toggle_pivot(),
-                    (Surface::Pivot, PresentMode::Open) => shell.open_pivot(),
-                    (Surface::Pivot, PresentMode::Close) => shell.close_pivot(),
-                    (Surface::Skylight, PresentMode::Toggle) => shell.toggle_skylight(),
-                    (Surface::Skylight, PresentMode::Open) => shell.open_skylight(),
-                    (Surface::Skylight, PresentMode::Close) => shell.close_skylight(),
+                    (Surface::Dial, PresentMode::Toggle) => crate::chrome::toggle_dial(shell),
+                    (Surface::Dial, PresentMode::Open) => crate::chrome::open_dial(shell),
+                    (Surface::Dial, PresentMode::Close) => crate::chrome::close_dial(shell),
+                    (Surface::Notifications, PresentMode::Toggle) => {
+                        crate::chrome::toggle_echo(shell)
+                    }
+                    (Surface::Notifications, PresentMode::Open) => crate::chrome::open_echo(shell),
+                    (Surface::Notifications, PresentMode::Close) => {
+                        crate::chrome::close_echo(shell)
+                    }
+                    (Surface::Pivot, PresentMode::Toggle) => crate::chrome::toggle_pivot(shell),
+                    (Surface::Pivot, PresentMode::Open) => crate::chrome::open_pivot(shell),
+                    (Surface::Pivot, PresentMode::Close) => crate::chrome::close_pivot(shell),
+                    (Surface::Skylight, PresentMode::Toggle) => {
+                        crate::chrome::toggle_skylight(shell)
+                    }
+                    (Surface::Skylight, PresentMode::Open) => crate::chrome::open_skylight(shell),
+                    (Surface::Skylight, PresentMode::Close) => crate::chrome::close_skylight(shell),
                 }
                 app.dirty = true;
             }
@@ -97,7 +108,7 @@ impl Dispatch<TesseraShellPanelV1, ()> for App {
                     Wire::Right => DockPosition::Right,
                     _ => return,
                 };
-                app.shell.summon_dock(edge);
+                crate::chrome::summon_dock(&mut app.shell, edge);
                 app.dirty = true;
             }
             tessera_shell_panel_v1::Event::DismissModal => {
@@ -115,9 +126,9 @@ impl Dispatch<TesseraShellPanelV1, ()> for App {
 
 fn osd_kind(
     kind: wayland_client::WEnum<tessera_shell_panel_v1::OsdKind>,
-) -> Option<tessera_shell::component::OsdKind> {
-    use tessera_shell::component::OsdKind;
+) -> Option<tessera_shell_skylight::OsdKind> {
     use tessera_shell_panel_v1::OsdKind as Wire;
+    use tessera_shell_skylight::OsdKind;
     Some(match kind.into_result().ok()? {
         Wire::Battery => OsdKind::Battery,
         Wire::Wireless => OsdKind::Wireless,

@@ -14,7 +14,7 @@ Keep the current position and velocity in the owning component.
 | Interaction | Profile | Examples |
 | --- | --- | --- |
 | Floating surface | REVEAL / DISMISS | Pivot entrance and exit |
-| Edge travel | SLIDE / AUTOHIDE | Control Center, Echo / persistent Dock |
+| Edge travel | SLIDE / AUTOHIDE | Dial, Echo / persistent Dock |
 | Height, list motion and selection | EXPAND / SCROLL / GLIDE | Dynamic panels and result rows |
 | Manipulation | MAGNIFY / SEGMENT | Dock tiles and tiered indicators |
 | Binary state | SWITCH | Wi-Fi and Bluetooth switches |

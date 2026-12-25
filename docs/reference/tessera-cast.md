@@ -321,7 +321,7 @@ emits `AudioUnavailable`.
 - `--audio-bitrate 128`: AAC kbit/s, 32..=512.
 
 The default sink must not be muted. The capture is opt-in because it is a
-privacy decision. The Control Center uses the same settings from `[cast]`.
+privacy decision. Dial uses the same settings from `[cast]`.
 See [Miracast Source §7.5](../explanation/miracast-source.md#75-audio).
 
 ### Development diagnostics
@@ -383,7 +383,7 @@ listing with offsets, field widths and bits.
 ## `tessera-castd`
 
 The long-lived out-of-process service (ADR-0188, ADR-0192). The compositor
-starts and supervises it; the control center renders the `CastStatus` snapshots
+starts and supervises it; Dial renders the `CastStatus` snapshots
 it pushes. It owns discovery and sessions, so chrome never opens a P2P device, never
 spawns a caster, and never kills a process by name.
 

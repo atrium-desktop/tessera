@@ -33,7 +33,7 @@ they do not bypass the color, shape, accessibility, or platform contracts.
 No global media aspect-ratio tokens are adopted. Components must declare
 their supported ratios and fit mode. Portraits crop from a stable focal
 region; live window previews preserve client aspect ratio; wallpapers follow
-their configured fit or parallax mode. Cropping must never hide essential
+their configured fit mode. Cropping must never hide essential
 status or instructional content.
 
 ## Asset intake

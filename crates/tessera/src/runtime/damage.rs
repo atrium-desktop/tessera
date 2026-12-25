@@ -292,9 +292,7 @@ impl CompositorRuntime<'_> {
         // remains a full-output cause. The transition scan is intentionally
         // evaluated only when trace logging is enabled: it is a diagnostic, not
         // a per-frame decision input.
-        // A live 3D model changes on its own animation clock and paints outside
-        // the canvas damage vocabulary (the model pass owns every pixel it
-        // covers). Media wallpaper contributes damage only when its absolute
+        // Media wallpaper contributes damage only when its absolute
         // source deadline elapsed or a decoded video frame is already waiting;
         // the mere existence of an animated source must not turn every
         // unrelated client event into a full-output composite. A fullscreen
@@ -305,9 +303,8 @@ impl CompositorRuntime<'_> {
         let wallpaper_full = !session_locked
             && !self.space_use.client_owns_output()
             && self.wallpaper.as_ref().is_some_and(|w| {
-                w.has_active_model()
-                    || w.next_frame_in()
-                        .is_some_and(|remaining| remaining.is_zero())
+                w.next_frame_in()
+                    .is_some_and(|remaining| remaining.is_zero())
             });
         // Server-side topology: workspace, output, and Interaction Domain model
         // changes feed both the scene and the chrome in full.
@@ -441,7 +438,7 @@ impl CompositorRuntime<'_> {
         // its changes arrive as panel surface damage.
 
         // 2. When DND status changes: the indicator is drawn inside the
-        // Control Center's controls card, whose own footprint covers it while
+        // Dial's controls card, whose own footprint covers it while
         // it is open, so nothing outside it depends on the flag. The minute
         // rollover used to repaint the status strip; that strip is gone
         // (ADR-0213) and the clock now lives on the desktop layer, whose own
@@ -578,7 +575,7 @@ impl CompositorRuntime<'_> {
                 Some(Vec::new())
             } else {
                 // Keyboard is captured by compositor chrome (launcher,
-                // Control Center, Pivot). The chrome drew into
+                // Dial, Pivot). The chrome drew into
                 // compositor-owned pixels and its own change report is the
                 // only reliable signal, but a captured key has unbounded
                 // chrome reach (cursor keys, typed text that reshapes the

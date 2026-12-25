@@ -6,7 +6,7 @@ The optional `persona` feature adds static photo support.
 
 ## Portrait selection
 
-Settings, Control Center and the centered lock screen use the first decodable
+Settings, Dial and the centered lock screen use the first decodable
 image in this order.
 
 1. The Settings override at `$XDG_DATA_HOME/tessera/avatars/selected-portrait`.
@@ -24,7 +24,7 @@ The portrait pipeline crops the first decoded frame to a square and applies a
 circular mask. The host uploads one 256 × 256 RGBA texture. Portraits never
 request animation frames.
 
-Control Center and the centered lock screen watch the selection and photo
+Dial and the centered lock screen watch the selection and photo
 paths. A change triggers a debounced reload. A partial write keeps the last
 usable portrait during bounded retries. Removing all photos restores the
 built-in portrait. Initials remain available if texture upload fails.

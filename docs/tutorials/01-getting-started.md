@@ -1,7 +1,7 @@
 # Getting Started with Tessera
 
-This tutorial builds Tessera, starts a nested compositor, opens the Control
-Center and Settings, and queries compositor state.
+This tutorial builds Tessera, starts a nested compositor, opens Dial and
+Settings, and queries compositor state.
 Run every command from the Tessera repository root inside an existing Wayland
 session.
 
@@ -37,9 +37,9 @@ The nested window has its own configuration, data, state and IPC socket.
 To start the same build again without compiling, run
 `./scripts/run-nested-session.sh --no-build`.
 
-## Open the Control Center and Settings
+## Open Dial and Settings
 
-The launcher opens the Control Center by default. Click its ⚙ button to
+The launcher opens Dial by default. Click its ⚙ button to
 open Settings. The launcher authorizes the matching Settings executable
 in the nested session's isolated configuration. To start with the desktop
 alone, run `TESSERA_PREVIEW= ./scripts/run-nested-session.sh`.

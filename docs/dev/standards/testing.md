@@ -101,7 +101,7 @@ direct nextest runs against a separate set of binaries.
 | One package | `cargo nextest run --locked -p tessera-settings` |
 | Library targets only | `cargo nextest run --locked -p tessera-shell --lib` |
 | One test, by name | `cargo nextest run --locked -p tessera-config -E 'test(reload)'` |
-| Show test output | `cargo nextest run --locked -p tessera-shell -E 'test(dock)' --no-capture` |
+| Show test output | `cargo nextest run --locked -p tessera-shell-dock --no-capture` |
 
 Use [Live Tests](#5-live-tests) for hardware, live-session, and network cases.
 The core plan covers protocol, schema, config and IPC changes. Manual
@@ -166,7 +166,7 @@ architecture rather than collecting tests into one package.
    `cargo nextest run --locked -p <crate> --lib`.
 2. **Source-free constructors.** A type that reads live sources provides a
    constructor that removes them, for example
-   `ControlCenter::without_sources()`, so its tests need no GPU, bus, or tray.
+   `Dial::without_sources()`, so its tests need no GPU, bus, or tray.
 3. **No windows, no devices.** Unit tests never open windows, devices, sockets
    outside a scratch directory, or the host session's runtime directory.
 4. **Fail, never skip.** A missing fixture, binary, or precondition the test

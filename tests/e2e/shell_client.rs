@@ -215,7 +215,7 @@ fn start_shell() -> Fixture {
         .env("XDG_CONFIG_HOME", runtime.path().join("config"))
         .env("HOME", runtime.path())
         // Tray registration on the desktop bus can independently dirty an
-        // open Control Center. This fixture owns only the private IPC server.
+        // open Dial. This fixture owns only the private IPC server.
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
         .env_remove("TESSERA_IPC_SOCKET")
         .env_remove("WAYLAND_DISPLAY")
@@ -486,7 +486,7 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
     let before = generation(&server);
     assert!(
         server.send_shell_command(&tessera_wayland::ShellCommand::Present {
-            surface: tessera_wayland::ShellSurface::ControlCenter,
+            surface: tessera_wayland::ShellSurface::Dial,
             mode: tessera_wayland::ShellPresentMode::Open,
         })
     );
@@ -495,7 +495,7 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
             generation(s) != before && panel_size(s).1 > dock_size.1 && s.frame_callbacks_pending()
         }),
         Some(true),
-        "the Control Center must expand the Dock buffer and request its next frame: {}",
+        "Dial must expand the Dock buffer and request its next frame: {}",
         stderr_of(&shell)
     );
     let heartbeat = |server: &mut tessera_wayland::Server, shell: &mut Shell| {
@@ -537,7 +537,7 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
     );
     assert!(
         server.send_shell_command(&tessera_wayland::ShellCommand::Present {
-            surface: tessera_wayland::ShellSurface::ControlCenter,
+            surface: tessera_wayland::ShellSurface::Dial,
             mode: tessera_wayland::ShellPresentMode::Close,
         })
     );
@@ -547,7 +547,7 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
             panel_size(s).1 <= dock_size.1
         }),
         Some(true),
-        "the closed Control Center retained its expanded buffer"
+        "closed Dial retained its expanded buffer"
     );
 
     // Observe the actual client geometry after live configuration changes.
@@ -610,7 +610,7 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
     );
     // A late close for the previous surface must leave the current one open.
     assert!(server.send_shell_command(&ShellCommand::Present {
-        surface: ShellSurface::ControlCenter,
+        surface: ShellSurface::Dial,
         mode: ShellPresentMode::Close
     }));
     ipc.broadcast(tessera_protocol::Event::Notified {

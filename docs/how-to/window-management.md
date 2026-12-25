@@ -75,7 +75,7 @@ restore behavior.
 
 ## Choose the Minimize Animation
 
-1. Run `tessera-settings dock`, or open Settings from the Control Center's
+1. Run `tessera-settings dock`, or open Settings from Dial's
    ⚙ button and select **Dock**.
 2. Set `Minimize animation` to `Genie`, `Scale`, or `Suck`.
 

@@ -37,7 +37,7 @@ impl Default for HotZonesModule {
             saved: Default::default(),
             draft: Default::default(),
             conflict: false,
-            // Default selects the shared Control Center / Notifications zone.
+            // Default selects the shared Dial / Notifications zone.
             selected: Some(3),
             empty_place: None,
             hovered_binding: None,
@@ -330,7 +330,7 @@ impl HotZonesModule {
 }
 
 const TARGETS: [(Target, Message); 7] = [
-    (Target::ControlCenter, Message::ControlCenter),
+    (Target::Dial, Message::Dial),
     (Target::Notifications, Message::Notifications),
     (Target::Skylight, Message::ZoneSkylight),
     (Target::Vista, Message::ZoneVista),
@@ -385,7 +385,8 @@ impl SettingsModule for HotZonesModule {
                 "corner",
                 "pointer",
                 "hover",
-                "control center",
+                "dial",
+                "quick controls",
                 "notifications",
             ],
             apply_policy: ApplyPolicy::Explicit,

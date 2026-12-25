@@ -5,7 +5,7 @@
 //! `[scope_]role[_variant][_state]`: `menu_text_disabled`,
 //! `application_surface_hover`, and `launcher_selection_surface`. The type
 //! supplies the scope when a palette is already component-specific, as with
-//! [`ControlCenterColors::surface_recessed`].
+//! [`DialColors::surface_recessed`].
 //!
 //! Names describe product meaning, never pigments, numbered intensity,
 //! opacity, an inspiration source, or a temporary visual treatment. Callers
@@ -18,9 +18,41 @@ use tessera_theme::{Rgb as AccentColor, Semantic};
 
 use crate::Design;
 use crate::settings::PageTint;
+use crate::tokens::DefaultPortraitColors;
 
 pub(crate) fn opaque(rgb: AccentColor) -> Color {
     Color::rgba(rgb.red, rgb.green, rgb.blue, 255)
+}
+
+fn srgb_to_linear(channel: u8) -> f32 {
+    let c = f32::from(channel) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(linear: f32) -> u8 {
+    let c = linear.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round() as u8
+}
+
+/// Blend two opaque colors in linear light (`t = 0.0` -> `a`, `t = 1.0` -> `b`).
+pub(crate) fn mix_opaque(a: Color, b: Color, t: f32) -> Color {
+    let (ar, ag, ab, _) = a.components();
+    let (br, bg, bb, _) = b.components();
+    let lerp = |x: u8, y: u8| {
+        let lx = srgb_to_linear(x);
+        let ly = srgb_to_linear(y);
+        linear_to_srgb(lx + (ly - lx) * t)
+    };
+    Color::rgba(lerp(ar, br), lerp(ag, bg), lerp(ab, bb), 255)
 }
 
 #[cfg(test)]
@@ -46,7 +78,7 @@ pub struct ProductColors {
     pub popover_surface: Color,
     pub popover_border: Color,
     /// Body of a floating chrome panel (dialogs, Reel, the pivot,
-    /// live previews, the Control Center, notifications).
+    /// live previews, Dial, notifications).
     pub panel_surface: Color,
     /// Hairline boundary of a floating chrome panel (used by translucent and
     /// frosted materials that lack an optical shader rim).
@@ -172,17 +204,17 @@ impl ProductColors {
     }
 }
 
-/// Scheme-adaptive colors for the Control Center's solid-surface hierarchy.
+/// Scheme-adaptive colors for Dial's solid-surface hierarchy.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub struct ControlCenterColors {
+pub struct DialColors {
     pub pressed_overlay: Color,
     pub scheme: ColorScheme,
     pub background: Color,
     pub surface: Color,
     pub surface_recessed: Color,
     pub border: Color,
-    /// Stroke width for nested tiles and controls on a Control Center card.
+    /// Stroke width for nested tiles and controls on a Dial card.
     /// Zero in normal contrast (tiles separate via tonal contrast alone);
     /// `1.0` in [`Contrast::High`] to reinforce boundaries.
     pub tile_border_width: f32,
@@ -197,12 +229,12 @@ pub struct ControlCenterColors {
     pub control_knob: Color,
 }
 
-impl ControlCenterColors {
+impl DialColors {
     pub fn dark() -> Self {
-        Design::dark().control_center_colors()
+        Design::dark().dial_colors()
     }
     pub fn light() -> Self {
-        Design::light().control_center_colors()
+        Design::light().dial_colors()
     }
 
     pub(crate) fn for_design(design: &Design) -> Self {
@@ -265,7 +297,7 @@ impl ControlCenterColors {
     }
 }
 
-impl Default for ControlCenterColors {
+impl Default for DialColors {
     fn default() -> Self {
         Self::dark()
     }
@@ -410,6 +442,7 @@ pub struct LockColors {
     pub muted: Color,
     pub avatar_fill: [u8; 3],
     pub avatar_foreground: Color,
+    pub default_portrait: DefaultPortraitColors,
     pub error: Color,
     pub diagnostic_text: Color,
     pub diagnostic_error: Color,
@@ -420,6 +453,22 @@ impl Design {
     pub fn lock_colors(&self, solid: bool) -> LockColors {
         let light = self.is_light() && solid;
         let hero = self.avatars.lock_hero;
+        let default_portrait = if self.is_light() && !solid {
+            // Photographic wallpapers dim to a dark surface even in Light mode;
+            // keep the default portrait on the dark overlay side while honoring
+            // the active accent and contrast policy.
+            let dark_overlay = Design::build(
+                tessera_theme::ThemePalette {
+                    accent: self.palette().accent,
+                    ..tessera_theme::ColorTheme::default().dark
+                },
+                ColorScheme::Dark,
+                self.contrast,
+            );
+            dark_overlay.avatars.lock_hero.default_portrait
+        } else {
+            hero.default_portrait
+        };
         let (r, g, b, _) = hero.fallback_surface.components();
         LockColors {
             foreground: if light {
@@ -434,6 +483,7 @@ impl Design {
             },
             avatar_fill: [r, g, b],
             avatar_foreground: hero.fallback_foreground,
+            default_portrait,
             error: if light {
                 self.colors.critical
             } else {
@@ -482,15 +532,7 @@ pub(crate) struct SelectionColors {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct AvatarRoleColors {
-    pub ring: Color,
-    pub fallback_surface: Color,
-    pub fallback_foreground: Color,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AvatarColors {
-    pub persona_header: AvatarRoleColors,
     pub lock_ring: Color,
 }
 
@@ -515,11 +557,6 @@ pub(crate) fn dark_appearance() -> AppearanceColors {
             surface_selected: Color::rgba(255, 255, 255, 3),
         },
         avatars: AvatarColors {
-            persona_header: AvatarRoleColors {
-                ring: Color::rgba(245, 158, 30, 132),
-                fallback_surface: Color::rgba(24, 23, 22, 246),
-                fallback_foreground: Color::rgba(236, 232, 222, 238),
-            },
             lock_ring: Color::rgba(255, 255, 255, 62),
         },
         floating_foreground: FloatingForegroundColors {
@@ -542,11 +579,6 @@ pub(crate) fn light_appearance() -> AppearanceColors {
             surface_selected: Color::rgba(28, 32, 44, 4),
         },
         avatars: AvatarColors {
-            persona_header: AvatarRoleColors {
-                ring: Color::rgba(245, 158, 30, 132),
-                fallback_surface: Color::rgba(246, 242, 234, 246),
-                fallback_foreground: Color::rgba(56, 48, 36, 238),
-            },
             lock_ring: Color::rgba(28, 32, 44, 48),
         },
         floating_foreground: FloatingForegroundColors {
@@ -598,9 +630,9 @@ mod tests {
     }
 
     #[test]
-    fn control_center_colors_are_opaque_and_follow_the_scheme() {
-        let dark = ControlCenterColors::dark();
-        let light = ControlCenterColors::light();
+    fn dial_colors_are_opaque_and_follow_the_scheme() {
+        let dark = DialColors::dark();
+        let light = DialColors::light();
 
         assert_eq!(dark.scheme, ColorScheme::Dark);
         assert_eq!(light.scheme, ColorScheme::Light);
@@ -612,7 +644,7 @@ mod tests {
             light.accent,
             opaque(tessera_theme::ColorTheme::default().light.accent)
         );
-        assert_eq!(ControlCenterColors::for_scheme(ColorScheme::System), dark);
+        assert_eq!(DialColors::for_scheme(ColorScheme::System), dark);
 
         for colors in [dark, light] {
             assert_eq!(colors.background.components().3, 255);
@@ -644,7 +676,7 @@ mod tests {
                         contrast,
                         ..Default::default()
                     };
-                    let cc = Design::from_theme(&prefs, Some(loaded)).control_center_colors();
+                    let cc = Design::from_theme(&prefs, Some(loaded)).dial_colors();
                     assert!(
                         rgb(cc.control_knob).contrast_ratio(rgb(cc.surface_recessed)) >= 3.0,
                         "{name} {scheme:?} {contrast:?} slider knob lacks contrast"
@@ -677,7 +709,7 @@ mod tests {
                 for (design, minimum) in [(normal, 4.5), (high, 7.0)] {
                     let colors = design.colors;
                     let accent = colors.application_accent;
-                    let hud = design.control_center_colors();
+                    let hud = design.dial_colors();
                     let settings = SettingsColors::for_design(&design);
                     assert!(
                         rgb(colors.accent_text).contrast_ratio(rgb(colors.application_surface))
@@ -744,10 +776,7 @@ mod tests {
                 design.colors.application_surface_active,
                 accent.with_alpha(if design.is_light() { 44 } else { 56 })
             );
-            assert_eq!(
-                design.control_center_colors().surface,
-                opaque(palette.surface)
-            );
+            assert_eq!(design.dial_colors().surface, opaque(palette.surface));
             assert_eq!(
                 SettingsColors::for_design(&design).canvas,
                 opaque(palette.background)

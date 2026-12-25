@@ -202,50 +202,23 @@ pub(in crate::runtime) fn begin_desktop_output<'c, 'surface>(
     scale: f32,
     clear: u32,
     damage: Vec<optics_gfx::CanvasRenderArea>,
-    model_active: bool,
     wallpaper_occluded: bool,
 ) -> Result<optics_gfx::CanvasSession<'c, &'c mut optics_gfx::Frame<'surface>>, optics_gfx::Error> {
-    if model_active {
-        let s = canvas.begin_session(
-            &mut *frame,
-            optics_gfx::CanvasPassOptions {
-                clear: Some(clear),
-                damage: damage.clone(),
-            },
-        )?;
-        if !wallpaper_occluded {
-            draw_wallpaper_background(&s, device, wallpaper, logical_size, scale);
-        }
-        s.end()?;
-        if let Some(w) = wallpaper.as_mut() {
-            w.draw_model(device, frame);
-        }
-        canvas.begin_session(
-            frame,
-            optics_gfx::CanvasPassOptions {
-                clear: None,
-                damage,
-            },
-        )
-    } else {
-        let s = canvas.begin_session(
-            frame,
-            optics_gfx::CanvasPassOptions {
-                clear: Some(clear),
-                damage,
-            },
-        )?;
-        if !wallpaper_occluded {
-            draw_wallpaper_background(&s, device, wallpaper, logical_size, scale);
-        }
-        Ok(s)
+    let s = canvas.begin_session(
+        frame,
+        optics_gfx::CanvasPassOptions {
+            clear: Some(clear),
+            damage,
+        },
+    )?;
+    if !wallpaper_occluded {
+        draw_wallpaper_background(&s, device, wallpaper, logical_size, scale);
     }
+    Ok(s)
 }
 
 /// Open a desktop pass into a transformed output's upright composition image
-/// (ADR-0273) and paint the wallpaper background into it. The 3D model
-/// wallpaper draws straight into a frame's own target, so a transformed
-/// output shows the 2D background instead.
+/// (ADR-0273) and paint the wallpaper background into it.
 pub(in crate::runtime) fn begin_desktop_output_into_image<'c, 'borrow, 'surface>(
     canvas: &'c mut optics_gfx::Canvas,
     device: &optics_gfx::Device,

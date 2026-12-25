@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use tessera_wayland::ShellLiveness;
 
 use super::child_spawner::ChildSpawner;
+use super::chrome::CompositorChrome;
 
 /// The executable the supervisor starts, beside the compositor binary.
 const SHELL_PROGRAM: &str = "tessera-shell";
@@ -313,7 +314,7 @@ pub(super) fn dock_hot_zone_slot(
 /// can arrive after a switch, so each addresses only its own surface.
 pub(super) fn close_sheets(server: &mut tessera_wayland::Server) {
     use tessera_wayland::{ShellCommand, ShellPresentMode, ShellSurface};
-    for surface in [ShellSurface::ControlCenter, ShellSurface::Notifications] {
+    for surface in [ShellSurface::Dial, ShellSurface::Notifications] {
         server.send_shell_command(&ShellCommand::Present {
             surface,
             mode: ShellPresentMode::Close,

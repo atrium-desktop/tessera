@@ -939,7 +939,7 @@ fn parse_journal(args: &[String]) -> Result<Option<JournalCmd>, ParseError> {
 fn parse_system(args: &[String]) -> Result<Option<SystemCmd>, ParseError> {
     check_help(
         args,
-        "Usage: tessera system [status|frame-stats|mute|step-volume|volume|audio-output|mic-mute|mic-volume|audio-input|brightness|wifi|bluetooth|do-not-disturb|power-profile|suspend|reboot|power-off]",
+        "Usage: tessera system [status|frame-stats|mute|step-volume|volume|audio-output|audio-profile|mic-mute|mic-volume|audio-input|brightness|wifi|bluetooth|do-not-disturb|power-profile|suspend|reboot|power-off]",
     )?;
     let Some((sub, rest)) = args.split_first() else {
         return Ok(None);
@@ -996,6 +996,17 @@ fn parse_system(args: &[String]) -> Result<Option<SystemCmd>, ParseError> {
             }
             Ok(Some(SystemCmd::AudioOutput {
                 name: rest[0].clone(),
+            }))
+        }
+        "audio-profile" => {
+            if rest.len() != 2 {
+                return Err(usage_err(
+                    "Usage: tessera system audio-profile <DEVICE> <PROFILE>",
+                ));
+            }
+            Ok(Some(SystemCmd::AudioProfile {
+                device: rest[0].clone(),
+                profile: rest[1].clone(),
             }))
         }
         "mic-mute" => {
@@ -1557,6 +1568,7 @@ pub enum SystemCmd {
     StepVolume { delta: i8 },
     Volume { level: u8 },
     AudioOutput { name: String },
+    AudioProfile { device: String, profile: String },
     MicMute,
     MicVolume { level: u8 },
     AudioInput { name: String },
@@ -1817,5 +1829,33 @@ mod tests {
 
         assert!(Cli::try_parse_from(["tessera", "journal", "list", "--topic", "bogus"]).is_err());
         assert!(Cli::try_parse_from(["tessera", "audit", "status"]).is_err());
+    }
+
+    #[test]
+    fn system_audio_profile_cli_parsing() {
+        let ok = Cli::try_parse_from([
+            "tessera",
+            "system",
+            "audio-profile",
+            "bluez_card.C8_24_78_B8_93_EC",
+            "a2dp-sink",
+        ])
+        .unwrap();
+        match ok.command {
+            Some(Command::System {
+                command: Some(SystemCmd::AudioProfile { device, profile }),
+            }) => {
+                assert_eq!(device, "bluez_card.C8_24_78_B8_93_EC");
+                assert_eq!(profile, "a2dp-sink");
+            }
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
+        assert!(
+            Cli::try_parse_from(["tessera", "system", "audio-profile", "only-device"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["tessera", "system", "audio-profile", "dev", "prof", "extra"])
+                .is_err()
+        );
     }
 }

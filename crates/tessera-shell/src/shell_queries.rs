@@ -1,29 +1,16 @@
 use super::*;
 
 impl Shell {
-    /// Whether any registered component currently captures keyboard input
-    /// (e.g. an open launcher). The main loop checks this to decide whether to
-    /// route key events to [`Shell::key_char`] or forward them to the focused
-    /// client.
+    /// Whether any registered component currently captures keyboard input.
     pub fn captures_keyboard(&self) -> bool {
         self.keyboard_owner().is_some()
     }
 
     fn keyboard_owner(&self) -> Option<usize> {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         self.components.iter().rposition(|component| {
-            participates_in_shell_pass(
-                component.as_ref(),
-                self.aperture_freeze,
-                modal_active,
-                reel_active,
-                exclusive_presentation_active,
-            ) && component.captures_keyboard()
+            participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
+                && component.captures_keyboard()
         })
     }
 
@@ -38,26 +25,13 @@ impl Shell {
         }
     }
 
-    /// Whether compositor chrome owns pointer input at `(x, y)`. Components
-    /// use the same window/workspace snapshot they render, so routing and
-    /// visuals agree for the frame.
+    /// Whether chrome owns pointer input at `(x, y)`.
     pub fn captures_pointer_at(&self, x: f32, y: f32, display: (f32, f32)) -> bool {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         self.components
             .iter()
             .filter(|component| {
-                participates_in_shell_pass(
-                    component.as_ref(),
-                    self.aperture_freeze,
-                    modal_active,
-                    reel_active,
-                    exclusive_presentation_active,
-                )
+                participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
             })
             .any(|c| c.captures_pointer(x, y, display, &self.windows, &self.workspaces))
     }
@@ -66,22 +40,11 @@ impl Shell {
     /// pointer this frame: the shell panel's input region (ADR-0297).
     #[must_use]
     pub fn input_region(&self, display: (f32, f32)) -> Vec<optics_ui::Rect> {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         self.components
             .iter()
             .filter(|component| {
-                participates_in_shell_pass(
-                    component.as_ref(),
-                    self.aperture_freeze,
-                    modal_active,
-                    reel_active,
-                    exclusive_presentation_active,
-                )
+                participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
             })
             .flat_map(|component| component.input_region(display, &self.windows, &self.workspaces))
             .collect()
@@ -89,21 +52,6 @@ impl Shell {
 
     /// The output-logical rectangles a pointer move to `(x, y)` can repaint, or
     /// `None` when that cannot be bounded.
-    ///
-    /// A pointer move is the one input with no pixel footprint of its own: it
-    /// only matters because chrome under the cursor reacts to it. The damage
-    /// assessment therefore needs to know *where* that reaction can land. It
-    /// used to answer with [`None`] whenever any component captured the
-    /// pointer, on the premise that "chrome reacts somewhere in its own band".
-    /// That premise holds for a bar and fails for a component that owns most of
-    /// the output — an open Control Center, Pivot — where a single mouse
-    /// movement repainted the whole screen at the panel's refresh rate.
-    ///
-    /// Components that capture the pointer answer through
-    /// [`Chrome::pointer_damage_regions`]. A component that cannot bound its
-    /// own hover reaction keeps returning [`None`], which stays the
-    /// conservative full-output verdict — the point is not to guess a band, it
-    /// is to let chrome that already knows its footprint say so.
     #[must_use]
     pub fn pointer_damage_regions(
         &self,
@@ -111,27 +59,14 @@ impl Shell {
         y: f32,
         display: (f32, f32),
     ) -> Option<Vec<tessera_primitives::Rect>> {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         let mut regions: Vec<tessera_primitives::Rect> = Vec::new();
         for component in self.components.iter().filter(|component| {
-            participates_in_shell_pass(
-                component.as_ref(),
-                self.aperture_freeze,
-                modal_active,
-                reel_active,
-                exclusive_presentation_active,
-            )
+            participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
         }) {
             if !component.captures_pointer(x, y, display, &self.windows, &self.workspaces) {
                 continue;
             }
-            // `?` is deliberate: one component that cannot localize its hover
-            // reaction is a genuine full-output instruction.
             for rect in
                 component.pointer_damage_regions(x, y, display, &self.windows, &self.workspaces)?
             {
@@ -153,32 +88,15 @@ impl Shell {
         Some(regions)
     }
 
-    /// Cursor requested by the topmost chrome component at `(x, y)`, or
-    /// `None` when the pointer belongs to a client. Components are visited in
-    /// reverse registration order because that is their visual stacking order.
-    ///
-    /// Once a chrome component captures the pointer, chrome owns the cursor
-    /// (falling back to mode hints from `optics_ui` and then
-    /// [`CursorShape::Default`]) so the underlying client's cursor shape never
-    /// bleeds onto shell chrome.
+    /// Cursor requested by the topmost chrome component at `(x, y)`, or `None`
+    /// when the pointer belongs to a client.
     pub fn cursor_shape_at(&self, x: f32, y: f32, display: (f32, f32)) -> Option<CursorShape> {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         self.components
             .iter()
             .rev()
             .filter(|component| {
-                participates_in_shell_pass(
-                    component.as_ref(),
-                    self.aperture_freeze,
-                    modal_active,
-                    reel_active,
-                    exclusive_presentation_active,
-                )
+                participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
             })
             .find(|component| {
                 component.captures_pointer(x, y, display, &self.windows, &self.workspaces)
@@ -200,12 +118,7 @@ impl Shell {
     }
 
     /// Replace the host application catalog and push it to every registered
-    /// component. The shell keeps a copy to seed components added later.
-    ///
-    /// Invalidates any retained snapshots before the caller drops the previous
-    /// icon cache: compiled display lists carry raw `optics_gfx_image*` pointers
-    /// from the prior catalog, so replaying `last_good_scene` after an icon
-    /// swap would dereference freed textures.
+    /// component, invalidating retained snapshots before old icon textures drop.
     pub fn set_app_catalog(&mut self, catalog: AppCatalog) {
         self.catalog = catalog;
         self.pending_scene = None;
@@ -217,63 +130,35 @@ impl Shell {
         }
     }
 
-    /// Feed one resolved key event to every registered component. Components
-    /// with keyboard-owned state, such as the launcher or an application
-    /// context menu, override [`Chrome::key_char`]; others no-op.
+    /// Feed one resolved key event to every participating component.
     pub fn key_char(&mut self, kc: tessera_primitives::input::KeyChar) {
         self.dirty = true;
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
-        let immersive_active = modal_active
-            || reel_active
+        let exclusivity = max_exclusivity(&self.components);
+        let immersive_active = exclusivity >= ChromeExclusivity::Modal
             || self.immersive_elsewhere
-            || self.components.iter().any(|component| {
-                component.pivot_active() || component.sheet_active() || component.vista_active()
-            });
+            || self
+                .components
+                .iter()
+                .any(|component| component.immersive_active());
         let dock_expanded = self.dock_expanded_elsewhere
             || self
                 .components
                 .iter()
-                .any(|component| component.dock_expanded());
+                .any(|component| component.suppresses_edge_hot_zones());
         for component in &mut self.components {
-            component.update(ChromeUpdate::LauncherActive(immersive_active));
+            component.update(ChromeUpdate::ImmersiveActive(immersive_active));
             component.update(ChromeUpdate::DockExpanded(dock_expanded));
         }
         let freeze = self.aperture_freeze;
         let events = &mut self.events;
         for component in self.components.iter_mut() {
-            if participates_in_shell_pass(
-                component.as_ref(),
-                freeze,
-                modal_active,
-                reel_active,
-                exclusive_presentation_active,
-            ) {
+            if participates_in_shell_pass(component.as_ref(), freeze, exclusivity) {
                 component.key_char(&kc, events);
             }
         }
     }
 
-    /// Fire the global Pivot hotkey. Opening Pivot closes other modal
-    /// surfaces so only one captures keyboard input.
-    pub fn toggle_pivot(&mut self) {
-        let opening = !self
-            .components
-            .iter()
-            .any(|component| component.pivot_active());
-        if opening {
-            self.close_sheets();
-            self.broadcast_command(ChromeCommand::CloseVista);
-        }
-        self.broadcast_command(ChromeCommand::TogglePivot);
-    }
-
-    /// The union of every component's [`Chrome::reserved`] edges — the space
-    /// tiled windows should avoid. Summed per edge.
+    /// The union of every component's [`Chrome::reserved`] edges.
     pub fn reserved(&self) -> Reserved {
         let mut r = Reserved::default();
         for c in &self.components {
@@ -286,37 +171,14 @@ impl Shell {
         r
     }
 
-    /// Whether any registered component has a multi-frame animation in flight.
-    /// The main loop consults this to decide whether to keep ticking frames
-    /// (advance the animation) or block on the host event queue for the next
-    /// wakeup. Also folds in optics-ui's own eased-value state so hover/active
-    /// fades on optics-ui widgets (buttons, etc.) settle correctly.
-    ///
-    /// A caret blink is deliberately **absent** (Optics ADR-0151). This query
-    /// means "the display is being driven at its own rate", and a 2 Hz blink
-    /// does not justify that: wiring it in here would make every focused text
-    /// field render at the panel refresh rate. The caret contributes a *paint*
-    /// through [`Self::caret_flip_pending`] and an idle *tick* through
-    /// [`Self::next_animation_deadline`], which are the two facts it actually
-    /// owns.
+    /// Whether any participating component has a multi-frame animation in flight.
     pub fn anim_pending(&self) -> bool {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         if self
             .components
             .iter()
             .filter(|component| {
-                participates_in_shell_pass(
-                    component.as_ref(),
-                    self.aperture_freeze,
-                    modal_active,
-                    reel_active,
-                    exclusive_presentation_active,
-                )
+                participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
             })
             .any(|c| c.anim_pending())
         {
@@ -325,52 +187,20 @@ impl Shell {
         self.ui.anim_pending()
     }
 
-    /// Whether any participating component owes a bounded **damage-repair**
-    /// frame (a retirement window for pixels it just removed). Kept separate
-    /// from [`Self::anim_pending`]: a repair budget must not be mistaken for a
-    /// value still in motion, and it must go false on its own.
+    /// Whether any participating component owes a bounded damage-repair frame.
     #[must_use]
     pub fn damage_pending(&self) -> bool {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         self.components
             .iter()
             .filter(|component| {
-                participates_in_shell_pass(
-                    component.as_ref(),
-                    self.aperture_freeze,
-                    modal_active,
-                    reel_active,
-                    exclusive_presentation_active,
-                )
+                participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
             })
             .any(|component| component.damage_pending())
     }
 
     /// The output-logical rectangles this frame's chrome scene repaints, or
     /// `None` when a participating component cannot state its footprint.
-    ///
-    /// Chrome damage has two independent triggers and both are answered here:
-    ///
-    /// * `scene_changed` — a component mutated its own presentation structure
-    ///   (a dock tile's context menu opening or closing). The whole scene was
-    ///   rebuilt, so every participating component repainted its pixels.
-    /// * otherwise — only components with an animation in flight repaint, plus
-    ///   optics-ui's own eased values and caret blink.
-    ///
-    /// optics-ui reports its damage through [`optics_ui::Ui::damage_rects`], which
-    /// localizes per placed body and per drawn leaf, so a settling widget
-    /// narrows the repaint exactly like a component's [`Chrome::damage_regions`].
-    /// Only a component that returns `None` widens the frame — that is a genuine
-    /// "repaint everything" instruction and is preserved as such.
-    ///
-    /// This describes *chrome* damage only. Client windows, the software cursor,
-    /// and the backdrop-effect source have their own paths and are unioned by the
-    /// host separately.
     pub fn chrome_damage_regions(
         &self,
         display: (f32, f32),
@@ -388,8 +218,7 @@ impl Shell {
         )
     }
 
-    /// Conservative painted footprint before or after a scene membership
-    /// change. A visible component without a bound requires a full repaint.
+    /// Conservative painted footprint before or after a scene membership change.
     pub fn painted_regions(&self, display: (f32, f32)) -> Option<Vec<tessera_primitives::Rect>> {
         self.component_regions(
             |component| component.requires_composition(),
@@ -402,37 +231,17 @@ impl Shell {
         include: impl Fn(&dyn Chrome) -> bool,
         footprint: impl Fn(&dyn Chrome) -> Option<Vec<optics_ui::Rect>>,
     ) -> Option<Vec<tessera_primitives::Rect>> {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
-        // Rectangles stay disjoint. Unioning them into one bounding box is what
-        // makes a regional repaint worthless in practice: the HUD sits at the top
-        // of the output and the Dock at the bottom, so their union is the whole
-        // panel. The compositor's damage list is a list precisely so unrelated
-        // regions stay unrelated (ADR-0203).
+        let exclusivity = max_exclusivity(&self.components);
         let mut regions: Vec<tessera_primitives::Rect> = Vec::new();
         for component in self
             .components
             .iter()
             .filter(|component| {
-                participates_in_shell_pass(
-                    component.as_ref(),
-                    self.aperture_freeze,
-                    modal_active,
-                    reel_active,
-                    exclusive_presentation_active,
-                )
+                participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
             })
             .filter(|component| include(component.as_ref()))
         {
-            // `?` is deliberate: a component that cannot localize its own paint
-            // is a genuine "repaint everything" instruction.
             for rect in footprint(component.as_ref())? {
-                /* Outward on both edges: flooring the origin and ceiling only the
-                 * extent leaves the far edge short, which under-covers. */
                 let x0 = rect.x.floor();
                 let y0 = rect.y.floor();
                 let x1 = (rect.x + rect.w).ceil();
@@ -448,13 +257,10 @@ impl Shell {
                 }
             }
         }
-        // Optics reports changed, added and removed paint from the last
-        // build. Read it for static updates as well as animation and caret ticks.
         if self.pending_scene.is_some() {
             let mut buffer = [optics_ui::Rect::default(); UI_DAMAGE_CAPACITY];
             let count = self.ui.damage_rects(&mut buffer);
             for damage in buffer.iter().take(count) {
-                // Optics already rounds outward to whole logical pixels.
                 let rect = tessera_primitives::Rect::new(
                     damage.x as i32,
                     damage.y as i32,
@@ -469,108 +275,55 @@ impl Shell {
         Some(regions)
     }
 
-    /// Whether a caret blink flip still has to reach the display (Optics
-    /// ADR-0151).
-    ///
-    /// This is the caret's *only* paint signal. It is true for exactly the
-    /// frames on which the phase optics-ui painted differs from the phase a
-    /// presented snapshot put on screen, so a settled desktop with a focused
-    /// text field alternates between "one frame owed" and "nothing owed" — not
-    /// permanently true, which is what made every focused field an animation
-    /// and cost a full composite per display interval.
-    ///
-    /// Read from the last [`Shell::prepare_frame`] build; the answer is only
-    /// meaningful between that build and the next one.
+    /// Whether a caret blink flip still has to reach the display (Optics ADR-0151).
     #[must_use]
     pub fn caret_flip_pending(&self) -> bool {
         self.caret.flip_pending
     }
 
     /// Whether optics-ui has a caret blink clock running (Optics ADR-0151).
-    ///
-    /// A level, and deliberately not a paint request: it says the loop must
-    /// keep its low idle tick alive, because optics-ui advances the blink phase by
-    /// the frame delta inside a build. Exposed for the loop's diagnostics and
-    /// for tests; the pacing hint itself is folded into
-    /// [`Self::next_animation_deadline`].
     #[must_use]
     pub fn caret_clock_live(&self) -> bool {
         self.caret.clock_live
     }
 
-    /// Whether any component that would participate in the next chrome pass
-    /// has visible output. Direct scanout is safe only when this is false.
+    /// Whether any participating component has visible output.
     pub fn requires_composition(&self) -> bool {
         self.composing_components().next().is_some()
     }
 
-    /// Only these in-process surfaces draw from the compositor's icon cache.
-    /// Out-of-process panels own their own catalog and surface damage.
+    /// Whether any currently visible participating surface draws from the host's
+    /// icon cache.
     pub fn compositor_catalog_visible(&self) -> bool {
-        self.composing_components().any(|component| {
-            component.app_pick_active()
-                || component.reel_active()
-                || component.vista_active()
-                || component.vista_progress() > 0.0
-        })
+        self.composing_components()
+            .any(|component| component.uses_app_catalog())
     }
 
     fn composing_components(&self) -> impl Iterator<Item = &dyn Chrome> {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         self.components
             .iter()
             .map(Box::as_ref)
             .filter(move |component| {
-                participates_in_shell_pass(
-                    *component,
-                    self.aperture_freeze,
-                    modal_active,
-                    reel_active,
-                    exclusive_presentation_active,
-                ) && component.requires_composition()
+                participates_in_shell_pass(*component, self.aperture_freeze, exclusivity)
+                    && component.requires_composition()
             })
     }
 
     /// Whether any participating chrome component can touch pixels inside `area`
-    /// (in physical pixels). When false, the compositor skips the chrome work
-    /// entirely for an otherwise-localized client repaint
-    /// (ADR-0210, `[INV-ARCH-102]`).
-    ///
-    /// The test is the chrome's own painted regions, not a per-edge band
-    /// guess. Persistent chrome is not guaranteed to occupy an edge strip: the
-    /// HUD floats inside the top band, and a dock can sit on any of four edges,
-    /// so a test that only compared `area.y` against a top and bottom threshold
-    /// answered "no chrome here" for a left or right dock and clipped its pixels
-    /// away. Testing the real footprint keeps the answer correct on every dock
-    /// position and needs no `reserved` arithmetic in physical space.
+    /// (in physical pixels) (ADR-0210, `[INV-ARCH-102]`).
     pub fn chrome_intersects_render_area(
         &self,
         area: optics_gfx::CanvasRenderArea,
         scale: f32,
         logical_size: (u32, u32),
     ) -> bool {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
-        let immersive_active = self.immersive_elsewhere
-            || self
-                .components
-                .iter()
-                .any(|c| c.pivot_active() || c.sheet_active() || c.vista_active());
-        if modal_active || reel_active || exclusive_presentation_active || immersive_active {
+        let exclusivity = max_exclusivity(&self.components);
+        let immersive_active =
+            self.immersive_elsewhere || self.components.iter().any(|c| c.immersive_active());
+        if exclusivity >= ChromeExclusivity::Modal || immersive_active {
             return true;
         }
-        // Any chrome that is not a persistent decoration owns arbitrary pixels
-        // while it is visible: it cannot be bounded by an edge strip, so it
-        // disqualifies the elision outright.
         if self
             .components
             .iter()
@@ -578,8 +331,6 @@ impl Shell {
         {
             return true;
         }
-        // Keep disjoint decorations disjoint. An unknown footprint cannot
-        // prove that either a partial repaint or a hardware plane is safe.
         let display = (logical_size.0 as f32, logical_size.1 as f32);
         let Some(regions) = self.painted_regions(display) else {
             return true;
@@ -599,26 +350,12 @@ impl Shell {
         })
     }
 
-    /// Return the precise compositor-owned work that would affect the next
-    /// output frame.  Direct-scanout policy consumes this instead of treating
-    /// registered components, dormant animations, or a non-zero blur setting
-    /// as global blockers.
+    /// Return the precise chrome work that would affect the next output frame.
     pub fn composition_requirements(&self, _display: (f32, f32)) -> CompositionRequirements {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         let mut requirements = CompositionRequirements::default();
         for component in self.components.iter().filter(|component| {
-            participates_in_shell_pass(
-                component.as_ref(),
-                self.aperture_freeze,
-                modal_active,
-                reel_active,
-                exclusive_presentation_active,
-            )
+            participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
         }) {
             if component.requires_composition() {
                 requirements.visible_pixels = true;
@@ -629,11 +366,7 @@ impl Shell {
         requirements
     }
 
-    /// Transient (non-persistent-decoration) components that claim visible
-    /// pixels. In the idle state, before any user interaction, this must be
-    /// empty: a non-empty answer means some component would veto direct
-    /// scanout for the whole session. The runtime checks it once after
-    /// registering chrome, and the regression tests pin it.
+    /// Transient (non-persistent-decoration) components that claim visible pixels.
     pub fn idle_composition_violations(&self) -> Vec<&'static str> {
         self.components
             .iter()
@@ -643,36 +376,14 @@ impl Shell {
             .collect()
     }
 
-    /// The nearest compositor-owned wakeup that is *not* an animation: a timed
-    /// visual change (a toast leaving its window), or the caret blink's idle
-    /// tick, that produce no queue event and must not pump frames meanwhile.
-    /// `None` when nothing needs one.
-    ///
-    /// The caret contributes here and **not** to [`Self::anim_pending`] (Optics
-    /// ADR-0151). A blink is a phase optics-ui integrates from the frame delta, so a
-    /// loop that stopped building could never reach the next flip and the caret
-    /// would freeze mid-blink; but that is a reason to *tick*, not a reason to
-    /// paint at the panel rate. The tick draws nothing — the frame a flip lands
-    /// on is owed a paint through [`Self::caret_flip_pending`] and the damage
-    /// list.
+    /// The nearest host-owned non-animation wakeup (timed state change or caret tick).
     pub fn next_animation_deadline(&self) -> Option<std::time::Duration> {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let reel_active = self.reel_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
+        let exclusivity = max_exclusivity(&self.components);
         let component_deadline = self
             .components
             .iter()
             .filter(|component| {
-                participates_in_shell_pass(
-                    component.as_ref(),
-                    self.aperture_freeze,
-                    modal_active,
-                    reel_active,
-                    exclusive_presentation_active,
-                )
+                participates_in_shell_pass(component.as_ref(), self.aperture_freeze, exclusivity)
             })
             .filter_map(|component| component.animation_deadline_in())
             .min();
@@ -683,28 +394,5 @@ impl Shell {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
-    }
-
-    /// Whether Ink is active (`Editing` or `Pinned`,
-    /// ADR-0316).
-    pub fn ink_active(&self) -> bool {
-        self.components.iter().any(|c| c.ink_active())
-    }
-
-    /// Combined stroke revision across registered Ink components,
-    /// bumped on every stroke mutation (draw, undo, redo, clear, destroy).
-    pub fn ink_revision(&self) -> u64 {
-        self.components
-            .iter()
-            .fold(0u64, |acc, c| acc.wrapping_add(c.ink_revision()))
-    }
-
-    /// Vector strokes currently visible on Ink for
-    /// compositor-native path rendering (ADR-0316).
-    pub fn ink_strokes(&self) -> Vec<crate::InkStroke> {
-        self.components
-            .iter()
-            .flat_map(|c| c.ink_strokes())
-            .collect()
     }
 }

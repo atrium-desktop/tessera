@@ -44,8 +44,8 @@ pub(super) fn draw_direct_desktop_scene(
     geometry: RenderGeometry,
     vista: bool,
     vista_progress: f32,
-    vista_layout: Option<&tessera_shell::layout::vista::VistaLayout>,
-    reel: Option<&tessera_shell::component::ReelPresentation>,
+    vista_layout: Option<&tessera_shell_compositor::layout::vista::VistaLayout>,
+    reel: Option<&tessera_shell_compositor::ReelPresentation>,
     scheme: tessera_desktop::settings::ColorScheme,
     shadow_style: tessera_desktop::window::WindowShadowStyle,
     offloaded_layer: Option<OffloadedSceneLayer>,
@@ -262,10 +262,10 @@ pub(super) fn apply_interaction_domain_action(
 }
 
 pub(super) fn interaction_domain_intent_to_action(
-    intent: tessera_shell::component::InteractionDomainIntent,
+    intent: tessera_shell_compositor::InteractionDomainIntent,
 ) -> tessera_protocol::InteractionDomainAction {
     match intent {
-        tessera_shell::component::InteractionDomainIntent::TransferWindow {
+        tessera_shell_compositor::InteractionDomainIntent::TransferWindow {
             window,
             target,
             retain_source_as_observer,

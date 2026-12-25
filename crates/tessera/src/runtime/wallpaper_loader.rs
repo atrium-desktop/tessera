@@ -112,7 +112,7 @@ impl WallpaperLoader {
                 // Upload desktop wallpapers into device-local optimal-tiled
                 // storage (`VK_IMAGE_TILING_OPTIMAL`). Fully opaque images use
                 // `Bgra8Srgb` so the sampler decodes sRGB->linear in hardware;
-                // translucent images (e.g. parallax layers or transparent PNGs)
+                // translucent images (e.g. transparent PNGs)
                 // stay `Bgra8Unorm` so premultiplied sRGB decodes accurately.
                 managed += 1;
                 let format = if pixels.chunks_exact(4).all(|px| px[3] == 255) {
@@ -298,38 +298,36 @@ impl CompositorRuntime<'_> {
             .then(tessera_wayland::monotonic_ns);
         let result = result
             .map_err(|error| error.to_string())
-            .and_then(
-                |(prepared, label)| match prepared.activate(self.device, self.surface) {
-                    Ok(mut wallpaper) => {
-                        if let Source::Ipc(request) = &load.source
-                            && !request.reply.admit()
-                        {
-                            let _ = self
-                                .wallpaper_loader
-                                .jobs
-                                .send(Work::Retire(wallpaper.retire()));
-                            return Err("wallpaper request admission expired".into());
-                        }
-                        wallpaper.set_reduced_motion(
-                            self.config
-                                .as_ref()
-                                .is_some_and(|config| config.ui.reduced_motion),
-                        );
-                        if let Some(old) = self.wallpaper.replace(wallpaper) {
-                            let _ = self.wallpaper_loader.jobs.send(Work::Retire(old.retire()));
-                        }
-                        self.damage.startup_backdrop = None;
-                        self.damage.force_full_redraw = true;
-                        log::info!("wallpaper: installed ({label})");
-                        Ok(label)
+            .and_then(|(prepared, label)| match prepared.activate(self.device) {
+                Ok(mut wallpaper) => {
+                    if let Source::Ipc(request) = &load.source
+                        && !request.reply.admit()
+                    {
+                        let _ = self
+                            .wallpaper_loader
+                            .jobs
+                            .send(Work::Retire(wallpaper.retire()));
+                        return Err("wallpaper request admission expired".into());
                     }
-                    Err(failure) => {
-                        let (error, retired) = *failure;
-                        let _ = self.wallpaper_loader.jobs.send(Work::Retire(retired));
-                        Err(error.to_string())
+                    wallpaper.set_reduced_motion(
+                        self.config
+                            .as_ref()
+                            .is_some_and(|config| config.ui.reduced_motion),
+                    );
+                    if let Some(old) = self.wallpaper.replace(wallpaper) {
+                        let _ = self.wallpaper_loader.jobs.send(Work::Retire(old.retire()));
                     }
-                },
-            );
+                    self.damage.startup_backdrop = None;
+                    self.damage.force_full_redraw = true;
+                    log::info!("wallpaper: installed ({label})");
+                    Ok(label)
+                }
+                Err(failure) => {
+                    let (error, retired) = *failure;
+                    let _ = self.wallpaper_loader.jobs.send(Work::Retire(retired));
+                    Err(error.to_string())
+                }
+            });
         if let Some(start_ns) = trace_start {
             let end_ns = tessera_wayland::monotonic_ns();
             let source = serde_json::to_string(&result.as_ref().ok()).unwrap_or_default();
@@ -364,26 +362,13 @@ fn prepare(
     };
 
     let source = super::config::nonempty_env("TESSERA_WALLPAPER");
-    let model = super::config::nonempty_env("TESSERA_WALLPAPER_MODEL");
     if let Some(source) = source.as_deref() {
-        let path = std::path::Path::new(source);
-        let mut prepared = if is_glb(path) {
-            let mut prepared = PreparedWallpaper::model_only();
-            prepared.set_model_from_gltf(path)?;
-            prepared
-        } else {
-            auto(path)?
-        };
-        if !is_glb(path)
-            && let Some(model) = model.as_deref()
-        {
-            attach_model(&mut prepared, model, None)?;
-        }
+        let prepared = auto(std::path::Path::new(source))?;
         return Ok((prepared, format!("environment source {source}")));
     }
 
     let configured_path = |value| configured_asset_path(path, value);
-    let mut prepared = match config.mode {
+    let prepared = match config.mode {
         WallpaperMode::Image => match config.source.as_deref() {
             Some(source) => PreparedWallpaper::from_image_path(configured_path(source))?,
             None => PreparedWallpaper::from_static_image_bytes(
@@ -408,49 +393,7 @@ fn prepare(
                 options,
             )?
         }
-        WallpaperMode::ThreeD => {
-            let mut prepared = match config.background.as_deref() {
-                Some(background) => auto(&configured_path(background))?,
-                None => PreparedWallpaper::model_only(),
-            };
-            if model.is_none() {
-                let source = config.source.as_deref().ok_or_else(|| {
-                    wallpaper::Error::Open(
-                        std::path::PathBuf::new(),
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "3D wallpaper missing model source path",
-                        ),
-                    )
-                })?;
-                attach_model(&mut prepared, source, path)?;
-            }
-            prepared
-        }
-        WallpaperMode::Parallax => {
-            let layers: Vec<_> = config
-                .layers
-                .iter()
-                .map(|layer| {
-                    wallpaper::ParallaxLayerSpec::new(configured_path(&layer.path), layer.depth)
-                })
-                .collect();
-            PreparedWallpaper::from_parallax_layers(
-                &layers,
-                wallpaper::ParallaxOptions {
-                    max_shift: config.max_shift,
-                    transition: Duration::from_millis(config.transition_ms.into()),
-                },
-            )?
-        }
     };
-    if let Some(model) = model.as_deref() {
-        if config.mode == WallpaperMode::Parallax {
-            log::warn!("wallpaper: TESSERA_WALLPAPER_MODEL ignored for explicit parallax mode");
-        } else {
-            attach_model(&mut prepared, model, None)?;
-        }
-    }
     Ok((
         prepared,
         config
@@ -458,28 +401,6 @@ fn prepare(
             .clone()
             .unwrap_or_else(|| format!("{:?}", config.mode)),
     ))
-}
-
-fn attach_model(
-    prepared: &mut PreparedWallpaper,
-    model: &str,
-    config_path: Option<&std::path::Path>,
-) -> Result<(), wallpaper::Error> {
-    if model == "builtin" {
-        prepared.set_builtin_model()
-    } else {
-        let path = match config_path {
-            Some(path) => configured_asset_path(Some(path), model),
-            None => PathBuf::from(model),
-        };
-        prepared.set_model_from_gltf(path)
-    }
-}
-
-pub(super) fn is_glb(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
 }
 
 #[cfg(test)]

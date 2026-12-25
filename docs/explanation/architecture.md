@@ -12,20 +12,22 @@ prepare data and perform service I/O. The ownership table and cutover rules are
 recorded in
 [ADR-0294](../adr/0294-compositor-authority-and-restartable-desktop-shell.md).
 
-The current architecture is recorded by [ADR-0158](../adr/0158-clean-break-workspace-boundaries.md), [ADR-0159](../adr/0159-package-boundaries-follow-capabilities.md), [ADR-0160](../adr/0160-consolidate-application-subsystem.md), [ADR-0161](../adr/0161-rename-backend-to-platform.md), [ADR-0163](../adr/0163-decoupled-backdrop-blur-cache-and-continuous-fade.md), and [ADR-0164](../adr/0164-universal-domain-pruning-and-primitives-canonization.md).
+The current architecture is recorded by [ADR-0158](../adr/0158-clean-break-workspace-boundaries.md), [ADR-0159](../adr/0159-package-boundaries-follow-capabilities.md), [ADR-0160](../adr/0160-consolidate-application-subsystem.md), [ADR-0161](../adr/0161-rename-backend-to-platform.md), [ADR-0163](../adr/0163-decoupled-backdrop-blur-cache-and-continuous-fade.md), [ADR-0164](../adr/0164-universal-domain-pruning-and-primitives-canonization.md), [ADR-0348](../adr/0348-image-and-video-only-wallpaper.md), and [ADR-0349](../adr/0349-modular-shell-chrome-crates-and-component-previews.md).
 
 ## Domain Topology & Dependency Flow
 
-The compositor and supervised shell client are separate binaries. Both use
-the shell library. The table shows selected direct Cargo dependencies.
+The compositor and supervised shell client are separate binaries. Both host
+chrome on the pure, component-agnostic `tessera-shell` contract while linking
+only the chrome component crates they own ([ADR-0349](../adr/0349-modular-shell-chrome-crates-and-component-previews.md)).
+The table shows selected direct Cargo dependencies.
 The hard architectural dependency invariants are checked by
 `cargo run -p xtask -- check-boundaries`.
 
 | Consumer | Direct dependencies | Responsibility |
 |---|---|---|
-| `tessera` | `tessera-wayland`, `tessera-platform`, `tessera-composite`, `tessera-shell` | Own the display, input, scene and compositor chrome |
-| `tessera-shell-client` | `tessera-wl-client`, `tessera-ipc`, `tessera-shell` | Present ordinary chrome and receive session state |
-| `tessera-shell` | `tessera-design`, `tessera-launch-services`, `tessera-desktop` | Compose components and application views |
+| `tessera` | `tessera-wayland`, `tessera-platform`, `tessera-composite`, `tessera-shell`, `tessera-shell-compositor`, `tessera-shell-catalog` | Own the display, input, scene, and compositor-owned trusted/scene-coupled chrome |
+| `tessera-shell-client` | `tessera-wl-client`, `tessera-ipc`, `tessera-shell`, `tessera-shell-catalog`, `tessera-shell-{echo,skylight,dock,pivot,dial}` | Present ordinary desktop chrome and receive session state |
+| `tessera-shell` | `tessera-design`, `tessera-desktop`, `tessera-i18n`, `tessera-primitives`, `tessera-authority` | Provide the pure, zero-feature chrome host, `Chrome` trait, shared widgets, and layout primitives |
 | `tessera-config` | `tessera-desktop`, `tessera-theme` | Load preferences and resolve named palettes |
 | `tessera-desktop` | `tessera-primitives`, `tessera-theme` | Define desktop state, policy and preference snapshots |
 
@@ -37,12 +39,19 @@ canvas, renderer, and Wayland server) with strict teardown ordering, session
 orchestration, configuration application, shell registration, IPC handler
 implementation, security decisions, and process supervision.
 
-`tessera-shell` owns the optics-ui host and built-in UI chrome components (`dock`,
-`skylight`, `pivot`, `control_center`, `echo`, compositor-owned overlays
-such as `Vista`, `Reel`, `Aperture`, `Ink`, `PrivacyIndicator`, and modal
-prompts, and shared `widgets`). Ordinary chrome
-runs in the supervised `tessera-shell-client` process, while Settings ships as the
-standalone `tessera-settings` Wayland application
+`tessera-shell` provides the pure, component-agnostic optics-ui host (`Shell`),
+the `Chrome: Any` trait, and shared `widgets`/`sheet`/`callout` primitives
+([ADR-0021](../adr/0021-chrome-component-trait.md),
+[ADR-0349](../adr/0349-modular-shell-chrome-crates-and-component-previews.md)).
+Concrete chrome surfaces live in isolated crates that reflect the process
+boundary in the Cargo graph: ordinary surfaces (`tessera-shell-dock`,
+`tessera-shell-skylight`, `tessera-shell-pivot`, `tessera-shell-dial`,
+`tessera-shell-echo`) run in the supervised `tessera-shell-client` process,
+compositor-owned overlays (`Vista`, `Reel`, `Aperture`, `Ink`,
+`PrivacyIndicator`, `HotZones`, `AgentFeedback`, `ControlledWindowGuard`, and
+trusted modal prompts) live in `tessera-shell-compositor`, shared application
+discovery and the GPU icon cache live in `tessera-shell-catalog`, and Settings
+ships as the standalone `tessera-settings` Wayland application
 ([ADR-0238](../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)).
 Each component owns its placement-aware open, morph, and close motion by reading
 `HotZonePolicy` ([ADR-0327](../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md));
@@ -92,14 +101,14 @@ cool-white perimeter glow (`tessera-material::WorkspaceGlowFilter`,
 [ADR-0315](../adr/0315-minimalist-cool-white-workspace-edge-glow.md)) over four
 disjoint border strips on Primary, temporarily returning hardware plane bypasses
 to Primary until the session completes. Ink, the interactive live screen
-annotation glass (`tessera-shell::Ink`, `ChromeLayer::Ink`,
+annotation glass (`tessera-shell-compositor::Ink`, `ChromeLayer::Ink`,
 [ADR-0316](../adr/0316-live-screen-annotation-glass.md)), follows the same
 Primary-first contract with a three-state `Destroyed` / `Editing` / `Pinned`
 (click-through) lifecycle.
 
 Wallpaper startup, configuration reload, and portal requests share one
-background loader for file access, media decoding, model parsing, and decoder
-retirement. The compositor activates prepared content on its device and
+background loader for file access, image and video decoding, and decoder
+retirement ([ADR-0348](../adr/0348-image-and-video-only-wallpaper.md)). The compositor activates prepared content on its device and
 replaces the scene only after its initial resources are ready. See
 [ADR-0293](../adr/0293-wallpaper-preparation-outside-the-frame-loop.md).
 

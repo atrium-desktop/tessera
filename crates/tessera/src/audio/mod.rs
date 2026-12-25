@@ -47,7 +47,9 @@
 //!   happens here, once, from the server's own vocabulary (`[INV-AUDIO-4]`).
 
 use serde_json::Value;
-use tessera_desktop::system::{AudioInput, AudioInputKind, AudioOutput, AudioOutputKind};
+use tessera_desktop::system::{
+    AudioDevice, AudioInput, AudioInputKind, AudioOutput, AudioOutputKind, AudioProfile,
+};
 
 use crate::host_command::{command_output, run_host_command};
 
@@ -75,6 +77,8 @@ pub(crate) struct AudioSnapshot {
     pub outputs: Vec<AudioOutput>,
     /// Capture sources the server exposes, ordered for presentation.
     pub inputs: Vec<AudioInput>,
+    /// Audio devices (cards) that expose multiple selectable profiles.
+    pub devices: Vec<AudioDevice>,
     /// The live default sink's volume in percent, or `None` when no server
     /// answered. `None` is "unknown", never "silent".
     pub output_volume: Option<u8>,
@@ -112,6 +116,10 @@ pub(crate) trait AudioBackend: Send + Sync + std::fmt::Debug {
 
     /// Route new capture streams to `name` (the server's node name).
     fn set_input(&self, name: &str) -> Result<(), String>;
+
+    /// Switch the active profile of `device` (`device.name`) to `profile`
+    /// (`EnumProfile.name`).
+    fn set_profile(&self, device: &str, profile: &str) -> Result<(), String>;
 
     /// Set the live default sink's volume percentage.
     fn set_output_volume(&self, level: u8) -> Result<(), String>;
@@ -163,6 +171,16 @@ impl AudioBackend for PipeWireBackend {
 
     fn set_input(&self, name: &str) -> Result<(), String> {
         write_default(CONFIGURED_SOURCE_KEY, DEFAULT_SOURCE_KEY, name)
+    }
+
+    fn set_profile(&self, device: &str, profile: &str) -> Result<(), String> {
+        let objects = command_output("pw-dump", &[])
+            .and_then(as_document)
+            .ok_or_else(|| "no sound server answered".to_owned())?;
+        let (device_id, profile_index) = resolve_device_profile(&objects, device, profile)?;
+        let id_arg = device_id.to_string();
+        let index_arg = profile_index.to_string();
+        run_host_command("wpctl", &["set-profile", &id_arg, &index_arg])
     }
 
     fn set_output_volume(&self, level: u8) -> Result<(), String> {
@@ -421,6 +439,7 @@ impl<'a> LiveGraph<'a> {
                 .filter(|node| self.selectable(node, "Input")),
             default_source.as_deref(),
         );
+        let devices = self.devices();
 
         // Volume and mute are read off the *node*, because that is where the
         // server keeps them, and both are reported as absent when the default
@@ -439,12 +458,31 @@ impl<'a> LiveGraph<'a> {
         AudioSnapshot {
             outputs,
             inputs,
+            devices,
             output_volume,
             output_muted,
             input_volume,
             input_muted,
             capturing: self.capturing(),
         }
+    }
+
+    /// Audio devices (cards) with at least two selectable profiles.
+    ///
+    /// Built from the same `pw-dump` document as outputs and inputs, so the
+    /// card inventory can never disagree with the node lists (`[INV-AUDIO-6]`).
+    fn devices(&self) -> Vec<AudioDevice> {
+        let mut devices: Vec<AudioDevice> = self
+            .objects
+            .iter()
+            .filter_map(parse_audio_device)
+            .filter(|device| device.profiles.len() > 1)
+            .collect();
+        devices.sort_by(|left, right| {
+            (left.kind.sort_rank(), left.name.as_str())
+                .cmp(&(right.kind.sort_rank(), right.name.as_str()))
+        });
+        devices
     }
 
     /// The `(volume%, muted)` pair of the named node, if the document has it.
@@ -464,6 +502,140 @@ fn contains_id(values: &Value, id: u64) -> bool {
     values
         .as_array()
         .is_some_and(|ids| ids.iter().any(|value| numeric_id(value) == Some(id)))
+}
+
+/// Parse one `PipeWire:Interface:Device` (`Audio/Device`) object into its
+/// daemon-neutral profile inventory.
+fn parse_audio_device(object: &Value) -> Option<AudioDevice> {
+    if object.get("type").and_then(Value::as_str) != Some("PipeWire:Interface:Device") {
+        return None;
+    }
+    let info = object.get("info")?;
+    let props = info.get("props")?;
+    if props.get("media.class").and_then(Value::as_str) != Some("Audio/Device") {
+        return None;
+    }
+    let name = props
+        .get("device.name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())?
+        .to_owned();
+    let description = props
+        .get("device.description")
+        .and_then(Value::as_str)
+        .or_else(|| props.get("device.alias").and_then(Value::as_str))
+        .or_else(|| props.get("device.nick").and_then(Value::as_str))
+        .unwrap_or(&name)
+        .to_owned();
+    let api = props.get("device.api").and_then(Value::as_str);
+    let bus = props.get("device.bus").and_then(Value::as_str);
+    let kind = classify_output(&name, &description, api, bus);
+
+    let params = info.get("params")?;
+    let active_entry = params
+        .get("Profile")
+        .and_then(Value::as_array)
+        .and_then(|entries| entries.first());
+    let active_index = active_entry.and_then(|e| numeric_id(&e["index"]));
+    let active_name = active_entry.and_then(|e| e.get("name").and_then(Value::as_str));
+
+    let mut raw_profiles: Vec<(i64, AudioProfile)> = Vec::new();
+    for entry in params
+        .get("EnumProfile")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if entry.get("available").and_then(Value::as_str) == Some("no") {
+            continue;
+        }
+        let Some(profile_name) = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        if raw_profiles
+            .iter()
+            .any(|(_, existing)| existing.name == profile_name)
+        {
+            continue;
+        }
+        let profile_desc = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(profile_name)
+            .to_owned();
+        let entry_index = numeric_id(&entry["index"]);
+        let is_active = active_name == Some(profile_name)
+            || (active_index.is_some() && entry_index == active_index);
+        let priority = entry.get("priority").and_then(Value::as_i64).unwrap_or(0);
+        raw_profiles.push((
+            priority,
+            AudioProfile {
+                name: profile_name.to_owned(),
+                description: profile_desc,
+                is_active,
+            },
+        ));
+    }
+    raw_profiles.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.name.cmp(&right.1.name))
+    });
+    let profiles = raw_profiles.into_iter().map(|(_, p)| p).collect();
+    Some(AudioDevice {
+        name,
+        description,
+        kind,
+        profiles,
+    })
+}
+
+/// Resolve a stable `(device.name, EnumProfile.name)` pair against a live
+/// `pw-dump` document into the ephemeral `(device_id, profile_index)` pair
+/// that `wpctl set-profile` expects.
+pub(super) fn resolve_device_profile(
+    objects: &[Value],
+    device_name: &str,
+    profile_name: &str,
+) -> Result<(u64, u64), String> {
+    let device = objects
+        .iter()
+        .find(|object| {
+            object.get("type").and_then(Value::as_str) == Some("PipeWire:Interface:Device")
+                && object
+                    .pointer("/info/props/media.class")
+                    .and_then(Value::as_str)
+                    == Some("Audio/Device")
+                && object
+                    .pointer("/info/props/device.name")
+                    .and_then(Value::as_str)
+                    == Some(device_name)
+        })
+        .ok_or_else(|| format!("no audio device named {device_name}"))?;
+    let device_id = device
+        .get("id")
+        .and_then(numeric_id)
+        .ok_or_else(|| format!("audio device {device_name} has no numeric id"))?;
+    let profile_index = device
+        .pointer("/info/params/EnumProfile")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|entry| {
+            entry.get("available").and_then(Value::as_str) != Some("no")
+                && entry.get("name").and_then(Value::as_str) == Some(profile_name)
+        })
+        .and_then(|entry| numeric_id(&entry["index"]))
+        .ok_or_else(|| {
+            format!("no available audio profile named {profile_name} on device {device_name}")
+        })?;
+    Ok((device_id, profile_index))
 }
 
 /// One `Audio/Sink` or `Audio/Source` node from a `pw-dump` document.
@@ -716,6 +888,7 @@ pub(crate) struct MockAudioBackend {
 pub(crate) struct MockAudioState {
     pub outputs: Vec<AudioOutput>,
     pub inputs: Vec<AudioInput>,
+    pub devices: Vec<AudioDevice>,
     pub output_volume: Option<u8>,
     pub output_muted: bool,
     pub input_volume: Option<u8>,
@@ -757,6 +930,7 @@ impl Default for MockAudioState {
                     is_default: false,
                 },
             ],
+            devices: Vec::new(),
             output_volume: Some(65),
             output_muted: false,
             input_volume: Some(80),
@@ -796,6 +970,7 @@ impl AudioBackend for MockAudioBackend {
         AudioSnapshot {
             outputs: state.outputs.clone(),
             inputs: state.inputs.clone(),
+            devices: state.devices.clone(),
             output_volume: state.output_volume,
             output_muted: state.output_muted,
             input_volume: state.input_volume,
@@ -823,6 +998,23 @@ impl AudioBackend for MockAudioBackend {
             }
             for input in &mut state.inputs {
                 input.is_default = input.name == name;
+            }
+            Ok(())
+        })
+    }
+
+    fn set_profile(&self, device: &str, profile: &str) -> Result<(), String> {
+        self.update(|state| {
+            let Some(card) = state.devices.iter_mut().find(|d| d.name == device) else {
+                return Err(format!("no audio device named {device}"));
+            };
+            if !card.profiles.iter().any(|p| p.name == profile) {
+                return Err(format!(
+                    "no audio profile named {profile} on device {device}"
+                ));
+            }
+            for entry in &mut card.profiles {
+                entry.is_active = entry.name == profile;
             }
             Ok(())
         })

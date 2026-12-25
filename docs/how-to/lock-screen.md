@@ -98,7 +98,7 @@ been verified.
 Use any one of these entry points:
 
 - press `Super+L`;
-- click the **Lock** icon button in the Control Center header; or
+- click the **Lock** icon button in the Dial header; or
 - run `tessera-idle --lock-now` inside the Tessera session environment.
 
 Running `tessera-lock` directly is useful for diagnosis, but normal sessions

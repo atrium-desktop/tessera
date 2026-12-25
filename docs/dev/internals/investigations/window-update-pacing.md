@@ -172,9 +172,9 @@ Preventing future long-tail regressions relies on three automated boundaries
 rather than post-hoc triage:
 
 1. **Universal Chrome idle and convergence contract (`crates/tessera-shell/src/tests.rs`).**
-   `idle_default_chrome_stays_quiescent_across_frames` and
-   `every_transient_chrome_converges_to_zero_composition_and_idle` exercise
-   every registered `Chrome` component through activation and dismissal/expiry,
+   `idle_shell_client_chrome_stays_quiescent_across_frames` (in `tessera-shell-client`)
+   and the convergence tests in `tessera-shell-compositor` and each chrome crate exercise
+   registered `Chrome` components through activation and dismissal/expiry,
    requiring convergence within bounded frames to `!anim_pending()`,
    `!damage_pending()`, `!requires_composition()`, `next_animation_deadline().is_none()`,
    and an empty `input_region`.
@@ -194,7 +194,7 @@ rather than post-hoc triage:
 
 - **Confirmed boundaries.** The verified baseline covers fixed 120 Hz single
   output, small-region SHM updates, static image wallpaper swaps, and cropped
-  dock updates on Intel i915/ANV. Video or 3D wallpapers, VRR, multi-output
+  dock updates on Intel i915/ANV. Video wallpapers, VRR, multi-output
   mirrored/extended topologies, GPU-saturated 3D games, and other GPUs/drivers
   require their own dedicated measurements.
 - **Do not paper over client bugs.** If client timestamps or `acquire_hold_ns`

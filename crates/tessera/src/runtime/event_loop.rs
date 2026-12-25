@@ -3,7 +3,6 @@ use tessera_wayland::PresentedSurfaces;
 
 const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 const FALLBACK_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_micros(16_667);
-const MODEL_WALLPAPER_INTERVAL: std::time::Duration = std::time::Duration::from_micros(16_667);
 const READBACK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1);
 
 impl CompositorRuntime<'_> {
@@ -253,10 +252,7 @@ impl CompositorRuntime<'_> {
             .as_ref()
             .map(|_| FALLBACK_REFRESH_INTERVAL);
         let chrome_deadline = merge_wakes(chrome_deadline, upload_wait);
-        // Media wallpapers expose their next source frame directly. A 3D
-        // wallpaper is intentionally capped at 60 Hz independently of shell
-        // and client pacing; using the render timestamp retains that cadence
-        // across an intervening DRM page flip.
+        // Media wallpapers expose their next source frame directly.
         let Some(wallpaper) = self.wallpaper.as_ref() else {
             return merge_wakes(stream_wait, chrome_deadline)
                 .unwrap_or(MAINTENANCE_INTERVAL)
@@ -268,10 +264,6 @@ impl CompositorRuntime<'_> {
                 .min(MAINTENANCE_INTERVAL);
         }
         let mut wait = wallpaper.next_frame_in().unwrap_or(MAINTENANCE_INTERVAL);
-        if wallpaper.has_active_model() {
-            wait = wait
-                .min(MODEL_WALLPAPER_INTERVAL.saturating_sub(self.previous_render_at.elapsed()));
-        }
         if let Some(stream_wait) = stream_wait {
             wait = wait.min(stream_wait);
         }
@@ -319,7 +311,7 @@ impl CompositorRuntime<'_> {
         }
         self.reconcile_presentation_state();
         self.server.resolve_presentation_feedback();
-        alive && !self.shell.should_quit() && !self.quit_requested
+        alive && !self.quit_requested
     }
 
     /// Refresh interval of the host's atomic presentation domain.

@@ -242,8 +242,8 @@ impl LiveState {
         body: String,
         accept_label: Option<String>,
         remember_label: Option<String>,
-        style: tessera_shell::component::ConfirmPickStyle,
-    ) -> Result<(tessera_shell::component::ConfirmAnswer, u64), String> {
+        style: tessera_shell_compositor::ConfirmPickStyle,
+    ) -> Result<(tessera_shell_compositor::ConfirmAnswer, u64), String> {
         let deadline = std::time::Instant::now() + PICK_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         self.confirm_pick_controls
@@ -283,10 +283,10 @@ impl LiveState {
         title: String,
         body: String,
         accept_label: Option<String>,
-        style: tessera_shell::component::ConfirmPickStyle,
+        style: tessera_shell_compositor::ConfirmPickStyle,
     ) -> Result<Option<u64>, String> {
         match self.confirm_answer_with_style(conn_id, title, body, accept_label, None, style)? {
-            (tessera_shell::component::ConfirmAnswer::Confirmed, epoch) => Ok(Some(epoch)),
+            (tessera_shell_compositor::ConfirmAnswer::Confirmed, epoch) => Ok(Some(epoch)),
             _ => Ok(None),
         }
     }
@@ -625,7 +625,7 @@ impl LiveState {
             "Resume desktop control?".into(),
             body,
             Some("Allow once".into()),
-            tessera_shell::component::ConfirmPickStyle::Desktop,
+            tessera_shell_compositor::ConfirmPickStyle::Desktop,
         )?;
         let Some(epoch) = answer else {
             return Ok(false);
@@ -1715,13 +1715,13 @@ impl tessera_ipc::Handler for LiveState {
             .then(|| "A different installation already registered under this name.".to_owned());
         let families = capability_families(requested)
             .into_iter()
-            .map(|family| tessera_shell::component::CapabilityFamily {
+            .map(|family| tessera_shell_compositor::CapabilityFamily {
                 key: family.key.to_owned(),
                 label: family.label.to_owned(),
                 members: family
                     .members
                     .into_iter()
-                    .map(|member| tessera_shell::component::CapabilityGroup {
+                    .map(|member| tessera_shell_compositor::CapabilityGroup {
                         key: member.key.to_owned(),
                         label: member.label.to_owned(),
                         gated: member.gated,
@@ -1737,7 +1737,7 @@ impl tessera_ipc::Handler for LiveState {
                 conn_id,
                 action: CapabilityPickControl::Start {
                     deadline,
-                    params: tessera_shell::component::CapabilityPickParams {
+                    params: tessera_shell_compositor::CapabilityPickParams {
                         title,
                         warning,
                         families,
@@ -1748,7 +1748,7 @@ impl tessera_ipc::Handler for LiveState {
         // The pairing prompt parks like the picks; the timeout closes the
         // chrome so it never lingers for a dead requester.
         match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-            Ok(Ok(tessera_shell::component::CapabilityPickResult {
+            Ok(Ok(tessera_shell_compositor::CapabilityPickResult {
                 approved: Some(keys),
             })) => {
                 let ops: Vec<tessera_protocol::ActorCapability> = keys
@@ -1767,7 +1767,7 @@ impl tessera_ipc::Handler for LiveState {
                 );
                 Ok(paired)
             }
-            Ok(Ok(tessera_shell::component::CapabilityPickResult { approved: None })) => {
+            Ok(Ok(tessera_shell_compositor::CapabilityPickResult { approved: None })) => {
                 self.agent_auth
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1836,14 +1836,14 @@ impl tessera_ipc::Handler for LiveState {
                     body,
                     accept_label: None,
                     remember_label: None,
-                    style: tessera_shell::component::ConfirmPickStyle::Grant,
+                    style: tessera_shell_compositor::ConfirmPickStyle::Grant,
                     reply: reply_tx,
                 },
             })?;
         // The grant prompt parks like the picks; the timeout closes the
         // chrome so it never lingers for a dead requester.
         match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-            Ok(Ok((tessera_shell::component::ConfirmAnswer::AllowOnce, _))) => {
+            Ok(Ok((tessera_shell_compositor::ConfirmAnswer::AllowOnce, _))) => {
                 self.auth_event(
                     Some(conn_id),
                     principal,
@@ -1854,7 +1854,7 @@ impl tessera_ipc::Handler for LiveState {
                 );
                 Ok(true)
             }
-            Ok(Ok((tessera_shell::component::ConfirmAnswer::AllowSession, _))) => {
+            Ok(Ok((tessera_shell_compositor::ConfirmAnswer::AllowSession, _))) => {
                 self.grants
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1869,7 +1869,7 @@ impl tessera_ipc::Handler for LiveState {
                 );
                 Ok(true)
             }
-            Ok(Ok((tessera_shell::component::ConfirmAnswer::AllowAlways, _))) => {
+            Ok(Ok((tessera_shell_compositor::ConfirmAnswer::AllowAlways, _))) => {
                 self.grants
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -2109,7 +2109,7 @@ impl tessera_ipc::Handler for LiveState {
                 "Allow desktop control?".into(),
                 body,
                 Some("Allow".into()),
-                tessera_shell::component::ConfirmPickStyle::Desktop,
+                tessera_shell_compositor::ConfirmPickStyle::Desktop,
             )?;
             Some(DesktopConsent {
                 epoch: result.ok_or("desktop control declined")?,
@@ -2185,9 +2185,6 @@ impl tessera_ipc::Handler for LiveState {
     }
 
     fn set_wallpaper(&self, _conn_id: u64, path: std::path::PathBuf) -> Result<(), String> {
-        if wallpaper_loader::is_glb(&path) {
-            return Err("glTF wallpapers require configured 3D mode".into());
-        }
         let deadline = std::time::Instant::now() + WALLPAPER_REQUEST_TIMEOUT;
         let (reply, receipt) = mutation_receipt(deadline);
         self.wallpaper_controls
@@ -2689,13 +2686,13 @@ impl tessera_ipc::Handler for LiveState {
             body,
             accept_label,
             remember_label,
-            tessera_shell::component::ConfirmPickStyle::YesNo,
+            tessera_shell_compositor::ConfirmPickStyle::YesNo,
         )?;
         Ok(match answer {
-            tessera_shell::component::ConfirmAnswer::Confirmed => {
+            tessera_shell_compositor::ConfirmAnswer::Confirmed => {
                 tessera_protocol::ConfirmPickResult::Confirmed
             }
-            tessera_shell::component::ConfirmAnswer::ConfirmedAndRemember => {
+            tessera_shell_compositor::ConfirmAnswer::ConfirmedAndRemember => {
                 tessera_protocol::ConfirmPickResult::ConfirmedAndRemember
             }
             _ => tessera_protocol::ConfirmPickResult::Cancelled,

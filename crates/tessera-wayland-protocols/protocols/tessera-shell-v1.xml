@@ -164,7 +164,7 @@
 
     <request name="set_immersive">
       <description summary="whether an immersive shell surface owns the output">
-        While Pivot or the Control Center is open, compositor edge chrome
+        While Pivot or Dial is open, compositor edge chrome
         (hot zones) stands down. Double-buffered: applied on the next
         wl_surface.commit.
       </description>
@@ -272,7 +272,7 @@
     </event>
 
     <enum name="surface">
-      <entry name="control_center" value="0"/>
+      <entry name="dial" value="0" summary="the Dial quick-controls sheet"/>
       <entry name="pivot" value="1"/>
       <entry name="notifications" value="2" since="4"/>
       <entry name="skylight" value="3" since="5"

@@ -840,6 +840,10 @@ fn dispatch_system(socket: &Path, command: SystemCmd, json: bool) -> Result<Stri
             tessera_protocol::SystemAction::SetAudioOutput { name },
             "audio output change queued",
         ),
+        SystemCmd::AudioProfile { device, profile } => (
+            tessera_protocol::SystemAction::SetAudioProfile { device, profile },
+            "audio profile change queued",
+        ),
         SystemCmd::MicMute => (
             tessera_protocol::SystemAction::ToggleMicrophoneMute,
             "microphone mute toggled",
@@ -2152,6 +2156,28 @@ fn format_system_status(status: &tessera_protocol::SystemStatus) -> String {
             )
         })
         .collect::<String>();
+    let audio_devices = status
+        .audio_devices
+        .iter()
+        .map(|device| {
+            let profiles = device
+                .profiles
+                .iter()
+                .map(|profile| {
+                    if profile.is_active {
+                        format!("*{}", profile.name)
+                    } else {
+                        profile.name.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "\n  profile {} ({}) — {}",
+                device.name, device.description, profiles
+            )
+        })
+        .collect::<String>();
     // The microphone line says three things a script can act on: the capture
     // level (or absence of one), the server's mute, and whether a client is
     // capturing right now. "in use" is an observation, so it is never inferred
@@ -2178,7 +2204,7 @@ fn format_system_status(status: &tessera_protocol::SystemStatus) -> String {
          battery: {battery}; brightness: {brightness}\n\
          power profile: {} ({}), available: {}, idle inhibited: {}\n\
          do not disturb: {}\
-         {audio_outputs}{audio_inputs}",
+         {audio_outputs}{audio_inputs}{audio_devices}",
         if status.muted { "muted" } else { "unmuted" },
         format_optional_switch(status.wifi_enabled),
         format_optional_switch(status.bluetooth_enabled),
@@ -2654,5 +2680,36 @@ mod tests {
                 out: Some(_),
             }) if f == (tessera_telemetry::Facet::PACING | tessera_telemetry::Facet::SCANOUT)
         ));
+    }
+
+    #[test]
+    fn format_system_status_lists_audio_device_profiles() {
+        let status = tessera_protocol::SystemStatus {
+            audio_devices: vec![tessera_desktop::system::AudioDevice {
+                name: "bluez_card.C8_24_78_B8_93_EC".into(),
+                description: "EDIFIER W830NB".into(),
+                kind: tessera_desktop::system::AudioOutputKind::Bluetooth,
+                profiles: vec![
+                    tessera_desktop::system::AudioProfile {
+                        name: "a2dp-sink".into(),
+                        description: "A2DP".into(),
+                        is_active: true,
+                    },
+                    tessera_desktop::system::AudioProfile {
+                        name: "headset-head-unit".into(),
+                        description: "HFP".into(),
+                        is_active: false,
+                    },
+                ],
+            }],
+            ..tessera_protocol::SystemStatus::default()
+        };
+        let rendered = format_system_status(&status);
+        assert!(
+            rendered.contains(
+                "profile bluez_card.C8_24_78_B8_93_EC (EDIFIER W830NB) — *a2dp-sink, headset-head-unit"
+            ),
+            "{rendered}"
+        );
     }
 }

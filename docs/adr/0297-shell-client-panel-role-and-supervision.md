@@ -19,6 +19,7 @@ negative_knowledge: true
 
 - Amended by: [ADR-0302](0302-end-to-end-high-priority-presentation-and-slow-client-isolation.md) — *End-to-end high-priority presentation and slow-client isolation*: the shell requests a high-priority GPU queue
 - Amended by: [ADR-0304](0304-fail-closed-authorization-reaches-every-first-party-client.md) — *Fail-closed IPC authorization reaches every first-party client*: every shell link claims the shell scope; there is no anonymous fallback
+- Amended by: [ADR-0349](0349-modular-shell-chrome-crates-and-component-previews.md) — *Modular shell chrome crates and standalone per-component previews*: separates ordinary shell-client chrome, compositor chrome, catalog, and AT-SPI into independent crates enforced by `xtask check-boundaries`
 ---
 
 ## Context and Problem Statement

@@ -223,7 +223,7 @@ not hot-reloaded in-process. Repeat this explicit development cycle:
 Each run recreates windows, Wayland connections, IPC state, and other
 in-memory state.
 
-## Debug Chrome and Overlays (Control Center)
+## Debug Chrome and Overlays (Dial)
 
 In nested sessions, the host compositor intercepts global `Super` shortcuts
 (such as `Super+S`), preventing them from reaching the nested window.
@@ -232,14 +232,14 @@ Use one of two recommended workflows for overlay debugging:
 
 ### 1. Auto-Open on Startup (Zero Keystrokes)
 
-Pass `TESSERA_PREVIEW=control-center` to open the Control Center automatically
+Pass `TESSERA_PREVIEW=dial` to open Dial automatically
 when the nested compositor starts (build `tessera-shell-client` in the same
 profile, or run `./scripts/run-nested-session.sh` which builds all siblings):
 
 ```bash
 cargo build --locked -p tessera -p tessera-shell-client
 mkdir -p /tmp/tessera-dev/tessera
-TESSERA_PREVIEW=control-center \
+TESSERA_PREVIEW=dial \
 XDG_DATA_HOME=/tmp/tessera-dev \
 XDG_DATA_DIRS=$HOME/.local/share:/usr/local/share:/usr/share \
 cargo run --locked -p tessera
@@ -254,7 +254,7 @@ the focused nested window. Add a development keybinding in `config.toml`:
 [[keybind]]
 mods = ["ctrl", "alt"]
 key = "s"
-action = "control_center"
+action = "dial"
 ```
 
 See [Development Environment Variables](../internals/environment-variables.md) for the complete

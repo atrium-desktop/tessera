@@ -83,7 +83,7 @@ jobs:
           -p tessera-theme -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env
           -p tessera-control -p tessera-mcp -p tessera-nora -p tessera-idle
           -p tessera-bluetooth -p tessera-bluetooth-system -p tessera-network -p tessera-network-system
-          -p tessera-dbus -p tessera-i18n -p tessera-wl-client -p tessera-test-support
+          -p tessera-dbus -p tessera-i18n -p tessera-shell-a11y -p tessera-wl-client -p tessera-test-support
           -p tessera-wayland-protocols -p tessera-wayland
           --all-targets -- -D warnings
       - name: Doc check (native-free crates)
@@ -95,7 +95,7 @@ jobs:
           -p tessera-theme -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env
           -p tessera-control -p tessera-mcp -p tessera-nora -p tessera-idle
           -p tessera-bluetooth -p tessera-bluetooth-system -p tessera-network -p tessera-network-system
-          -p tessera-dbus -p tessera-i18n -p tessera-wl-client -p tessera-test-support
+          -p tessera-dbus -p tessera-i18n -p tessera-shell-a11y -p tessera-wl-client -p tessera-test-support
           -p tessera-wayland-protocols -p tessera-wayland
 
   native-free-tests:
@@ -134,7 +134,7 @@ jobs:
             -p tessera-launch-services -p tessera-env -p tessera-control \
             -p tessera-mcp -p tessera-nora -p tessera-idle -p tessera-wayland \
             -p tessera-bluetooth -p tessera-bluetooth-system -p tessera-network -p tessera-network-system \
-            -p tessera-dbus -p tessera-i18n -p tessera-wl-client
+            -p tessera-dbus -p tessera-i18n -p tessera-shell-a11y -p tessera-wl-client
           XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
             -p tessera-tests --no-default-features --test integration
           XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
@@ -146,7 +146,7 @@ jobs:
   full-workspace:
     runs-on: ubuntu-24.04
     env:
-      # Optics and Tessera's native C23 crates (tessera-material, tessera-scene)
+      # Optics and Tessera's native C23 crate (tessera-material)
       # bake shaders with C23 #embed (GCC >= 15 or Clang >= 19). Ubuntu 24.04's
       # default GCC 13 and Clang 18 lack #embed, so compile C/C++ with Clang 19.
       CC: clang-19
@@ -208,6 +208,12 @@ jobs:
           cargo clippy --locked --workspace
           --exclude tessera-cast --exclude tessera-cast-capture
           --all-targets -- -D warnings
+      - name: Doc check (workspace)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: >-
+          cargo doc --locked --no-deps --workspace
+          --exclude tessera-cast --exclude tessera-cast-capture
       - name: Test workspace (including headless desktop automation and MCP E2E)
         run: |
           runtime=$(mktemp -d)
@@ -267,9 +273,9 @@ jobs:
           cargo clippy --locked -p tessera -p tessera-settings -p tessera-tests --features miracast --all-targets -- -D warnings
           cargo clippy --locked -p tessera-cast -p tessera-cast-capture --all-targets -- -D warnings
           cargo nextest run --profile ci --locked -p tessera-cast
-          cargo check --locked -p tessera-shell --all-features
+          cargo check --locked -p tessera-shell
           cargo check --locked -p tessera-shell-client --no-default-features
-          cargo check --locked -p tessera-shell-client --no-default-features --features chrome-control-center
+          cargo check --locked -p tessera-shell-client --no-default-features --features chrome-dial
           cargo check --locked -p tessera-shell-client --no-default-features \
             --features chrome-dock,chrome-pivot
       - name: Build release binaries

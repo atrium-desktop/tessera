@@ -320,7 +320,7 @@ fn hot_zone_edits_require_their_own_scope_and_reject_conflicting_bindings() {
         secondary: Some(HotZoneTarget::Notifications),
         ..HotZoneBinding::new(
             HotZonePlace::edge_center(DockPosition::Right),
-            HotZoneTarget::ControlCenter,
+            HotZoneTarget::Dial,
         )
     };
     let edit = SettingsAction::SetHotZones {

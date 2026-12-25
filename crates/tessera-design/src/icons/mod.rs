@@ -83,11 +83,15 @@ pub enum Glyph {
     EyeOff,
     /// Battery outline without a charging bolt (unplugged / on battery).
     Battery,
+    /// Upright-slanted filled lightning bolt embedded inside a charging battery gauge.
+    ChargingBolt,
+    /// Uniform stroke-expanded knockout halo behind [`Glyph::ChargingBolt`].
+    ChargingBoltHalo,
 }
 
 impl Glyph {
     /// Every glyph, in registration order.
-    pub const ALL: [Glyph; 49] = [
+    pub const ALL: [Glyph; 51] = [
         Glyph::AlertTriangle,
         Glyph::BatteryCharging,
         Glyph::Bell,
@@ -137,6 +141,8 @@ impl Glyph {
         Glyph::NetworkLock,
         Glyph::EyeOff,
         Glyph::Battery,
+        Glyph::ChargingBolt,
+        Glyph::ChargingBoltHalo,
     ];
 
     /// The Bluetooth glyph for a radio that is on (`true`) or off.
@@ -207,6 +213,7 @@ impl Glyph {
             Glyph::NetworkLock => glyphs::NETWORK_LOCK,
             Glyph::EyeOff => glyphs::EYE_OFF,
             Glyph::Battery => glyphs::BATTERY,
+            Glyph::ChargingBolt | Glyph::ChargingBoltHalo => glyphs::CHARGING_BOLT,
         }
     }
 }
@@ -259,10 +266,9 @@ impl std::fmt::Display for InstallError {
 
 impl std::error::Error for InstallError {}
 
-/// Build a foreground path from the command encoding in [`glyphs`].
-fn vector_icon(glyph: Glyph) -> VectorIcon {
-    let path = glyph
-        .commands()
+/// Build a single [`IconPath`] from the command encoding in [`glyphs`].
+fn build_path(commands: &[glyphs::Cmd]) -> IconPath {
+    commands
         .iter()
         .fold(IconPath::new(), |path, &(kind, p)| match kind {
             0 => path.move_to(p[0], p[1]),
@@ -272,23 +278,57 @@ fn vector_icon(glyph: Glyph) -> VectorIcon {
             4 => path.close(),
             5 => path.circle(p[0], p[1], p[2]),
             _ => path.rect(p[0], p[1], p[2], p[3]),
-        });
+        })
+}
+
+/// Build a foreground path from the command encoding in [`glyphs`].
+fn vector_icon(glyph: Glyph) -> VectorIcon {
+    let commands = glyph.commands();
     match glyph {
-        Glyph::Wifi
-        | Glyph::NetworkLock
+        Glyph::NetworkLock
         | Glyph::Play
         | Glyph::Pause
         | Glyph::SkipBack
-        | Glyph::SkipForward => VectorIcon::new().fill(path),
+        | Glyph::SkipForward
+        | Glyph::ChargingBolt => VectorIcon::new().fill(build_path(commands)),
+        Glyph::ChargingBoltHalo => {
+            // Fill + 2/24 stroke produces a uniform outward knockout moat
+            // around every edge, including the bolt's narrow center waist.
+            VectorIcon::new()
+                .fill(build_path(commands))
+                .stroke(build_path(commands))
+        }
+        Glyph::Wifi => {
+            // Two concentric 2/24 stroke arcs with round end caps plus a
+            // filled signal dot so the weight and optical height match the
+            // rest of the stroke icon set without crowding at 15 px.
+            let mut arcs = IconPath::new();
+            let mut fills = IconPath::new();
+            for &(kind, p) in commands {
+                match kind {
+                    0 => {
+                        arcs = arcs.move_to(p[0], p[1]);
+                        fills = fills.circle(p[0], p[1], 1.0);
+                    }
+                    2 => {
+                        arcs = arcs.cubic_to(p[0], p[1], p[2], p[3], p[4], p[5]);
+                        fills = fills.circle(p[4], p[5], 1.0);
+                    }
+                    5 => fills = fills.circle(p[0], p[1], p[2]),
+                    _ => {}
+                }
+            }
+            VectorIcon::new().stroke(arcs).fill(fills)
+        }
         Glyph::Appearance => VectorIcon::new()
-            .fill(path)
+            .fill(build_path(commands))
             .stroke(IconPath::new().circle(12.0, 12.0, 9.0)),
         Glyph::BellOff | Glyph::MicOff | Glyph::Coffee | Glyph::EyeOff => {
             // Optics strokes have flat caps. Close open ends with half-stroke
             // discs in the same foreground, including at the mute cut.
             let mut caps = IconPath::new();
-            for (index, &(kind, p)) in glyph.commands().iter().enumerate() {
-                let end = glyph.commands().get(index + 1).is_none_or(|cmd| cmd.0 == 0);
+            for (index, &(kind, p)) in commands.iter().enumerate() {
+                let end = commands.get(index + 1).is_none_or(|cmd| cmd.0 == 0);
                 let at = match kind {
                     0 => 0,
                     1..=3 if end => match kind {
@@ -300,9 +340,9 @@ fn vector_icon(glyph: Glyph) -> VectorIcon {
                 };
                 caps = caps.circle(p[at], p[at + 1], 1.0);
             }
-            VectorIcon::new().stroke(path).fill(caps)
+            VectorIcon::new().stroke(build_path(commands)).fill(caps)
         }
-        _ => VectorIcon::new().stroke(path),
+        _ => VectorIcon::new().stroke(build_path(commands)),
     }
 }
 

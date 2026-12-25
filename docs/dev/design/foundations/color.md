@@ -15,7 +15,7 @@ in `colors` and combines material, typography, shape and motion in `Design`.
 | Type | Scope |
 |------|-------|
 | `ProductColors` | Shared application, chrome, interaction, and semantic roles |
-| `ControlCenterColors` | Scheme-adaptive solid Control Center hierarchy |
+| `DialColors` | Scheme-adaptive solid Dial hierarchy |
 | `SceneColors` | Compositor clear, scrim, and glass-tint roles |
 | `DockColors` | Dock bodies, dividers and running indicators |
 | `LockColors` | Lock overlays, credential errors and avatar fallback |
@@ -41,7 +41,7 @@ Rust color fields use `snake_case` and the ordered grammar:
 | State | The interaction or availability state; always last | `hover`, `active`, `selected`, `disabled` |
 
 The containing type supplies an implicit scope. For example,
-`ControlCenterColors::surface_recessed` does not repeat `control_center`,
+`DialColors::surface_recessed` does not repeat `dial`,
 while `ProductColors::application_surface_hover` needs the `application`
 scope.
 

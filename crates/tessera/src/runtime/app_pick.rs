@@ -70,7 +70,7 @@ impl CompositorRuntime<'_> {
                             reply,
                         });
                         self.shell
-                            .start_app_pick(tessera_shell::component::AppPickParams {
+                            .start_app_pick(tessera_shell_compositor::AppPickParams {
                                 choices,
                                 subject,
                                 last_choice,

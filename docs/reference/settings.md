@@ -1,14 +1,14 @@
 # Settings Reference
 
 Persistent settings are edited in **Settings** (`tessera-settings`), a
-standalone application that talks to the compositor over IPC. The Control
-Center holds daily live controls only; its gear opens Settings.
+standalone application that talks to the compositor over IPC. Dial
+holds daily live controls only; its gear opens Settings.
 
 ## Access
 
 | Action | Result |
 |--------|--------|
-| Control Center gear (`Super+S`, then ⚙) | Open Settings |
+| Dial gear (`Super+S`, then ⚙) | Open Settings |
 | `tessera-settings` | Open Settings |
 | `tessera-settings PAGE` | Open Settings on one page, for example `tessera-settings display` |
 | Launcher entry **Settings** | Open Settings |
@@ -28,7 +28,7 @@ and `Ctrl+V` pastes from any other client.
 | `input` | Hardware | Instant | Tessera input policy and libinput backend (keyboard repeat, mouse and touchpad) |
 | `power` | System | Explicit Apply button | Named profiles for dimming, locking, display power and sleep on each power source |
 | `appearance` | Personalization | Preview locally, then Apply | [Color themes](config.md#color-themes), accent, scheme, contrast, desktop preferences and portal projection |
-| `wallpaper` | Personalization | Live WYSIWYG preview, then Apply | Image, video, 3D model (with optional background), layered parallax editor, file chooser, and battery pause policy |
+| `wallpaper` | Personalization | Live WYSIWYG preview, then Apply | Still/animated image and video wallpaper, file chooser, and battery pause policy |
 | `sound` | Personalization | Instant, gain commits on release | [System sound effects](config.md#system-sounds), theme, independent gain and five event categories |
 | `dock` | Personalization | Instant | Tessera `[dock]` configuration |
 | `hot-zones` | Personalization | Explicit Apply button | Tessera [hot zone bindings](config.md#hot-zones) |
@@ -64,11 +64,10 @@ preview keeps changes in memory.
 
 Open **Settings → Wallpaper** or run `tessera-settings wallpaper`.
 The 16:9 preview canvas renders the active draft live using the same wallpaper
-engine as the compositor — including animated images, video playback, 3D models,
-and interactive pointer-driven parallax depth as you move the cursor over the
-preview. Choose **Apply** to persist and activate the wallpaper, or **Revert**
+engine as the compositor — including animated images and video playback.
+Choose **Apply** to persist and activate the wallpaper, or **Revert**
 to discard draft edits. **Pause animated wallpaper on battery** suspends
-animated decoding and motion on battery or in Power Saver mode; fullscreen
+animated decoding and playback on battery or in Power Saver mode; fullscreen
 occlusion and the lock screen always suspend playback automatically.
 
 ## Dock
@@ -90,8 +89,8 @@ position slider, or click a marker to edit its **Main action** and optional
 bindings perform one action after a dwell. Selecting a marker previews its
 trigger directly in the Overview canvas.
 
-The default top-edge end (`at = 0.85`) and top-right bindings open Control
-Center on left-click and Notifications on right-click. To move Notifications
+The default top-edge end (`at = 0.85`) and top-right bindings open Dial
+on left-click and Notifications on right-click. To move Notifications
 and its popups together, assign Notifications as the main action at the
 desired position. The first main assignment determines placement, followed
 by the first right-click assignment and finally the top end. Clear earlier
@@ -120,7 +119,7 @@ tokens are never exposed by the portal management interface.
 
 Settings keeps one revisioned snapshot. It fetches the snapshot on connect
 and again after every `SettingsChanged` event, so edits made by the CLI, the
-Control Center's Dark Mode tile, or another client appear immediately. Edits
+Dial's Dark Mode tile, or another client appear immediately. Edits
 are submitted as typed actions carrying the revision they were drafted
 against; the compositor validates, persists, applies, and journals each one.
 A stale revision or backend failure shows a banner with the compositor's
@@ -155,7 +154,7 @@ scope claim is refused has nothing it may observe and reports the refusal.
 
 | Surface | Access | Scope |
 |---------|--------|-------|
-| Control Center | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast *(when available/active)*, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, Power profile, battery, media, tray |
+| Dial | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast *(when available/active)*, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, Power profile, battery, media, tray |
 | Notifications | `Super+N` or right-click the shared top-edge slot | Read and dismiss messages |
 
 Live controls change service state, not persistent configuration. Their wire
@@ -164,7 +163,8 @@ schema is in [live system controls](ipc.md#live-system-controls).
 [ADR-0238](../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)
 records the move to a standalone application and the Settings scope;
 [ADR-0239](../adr/0239-the-control-center-is-a-right-anchored-sheet.md)
-records the Control Center sheet; [ADR-0326](../adr/0326-flexible-hot-zone-placement-and-overview-preview.md)
+and [ADR-0347](../adr/0347-rename-control-center-to-dial.md) record the Dial
+sheet; [ADR-0326](../adr/0326-flexible-hot-zone-placement-and-overview-preview.md)
 describes flexible perimeter hot-zone placement and Overview previews;
 [ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)
 describes ScreenCast permission auditing and revocation.

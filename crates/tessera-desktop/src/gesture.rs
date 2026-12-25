@@ -26,9 +26,9 @@ pub enum GestureAction {
     /// down the previous one, through Reel held open for the
     /// gesture's duration.
     WindowCycle,
-    /// Vertical swipe: down opens the control center, up closes it
-    /// (ADR-0080). Fires at most once per gesture.
-    ControlCenter,
+    /// Vertical swipe: down opens Dial, up closes it (ADR-0080, ADR-0347).
+    /// Fires at most once per gesture.
+    Dial,
     /// Vertical swipe: up opens the window/workspace vista, down closes
     /// it (M9, ADR-0116). Fires at most once per gesture.
     Vista,
@@ -63,7 +63,7 @@ impl GestureMap {
             binds: vec![
                 gb(3, GestureAxis::Horizontal, GestureAction::WorkspaceSwitch),
                 gb(3, GestureAxis::Vertical, GestureAction::WindowCycle),
-                gb(4, GestureAxis::Vertical, GestureAction::ControlCenter),
+                gb(4, GestureAxis::Vertical, GestureAction::Dial),
             ],
         }
     }
@@ -136,7 +136,7 @@ pub fn gesture_action_from_name(s: &str) -> Option<GestureAction> {
         "window_cycle" | "cycle_windows" | "windows" | "reel" | "switcher" => {
             GestureAction::WindowCycle
         }
-        "control_center" | "controlcenter" => GestureAction::ControlCenter,
+        "dial" | "control_center" | "controlcenter" => GestureAction::Dial,
         "vista" | "window_vista" | "picker" => GestureAction::Vista,
         _ => return None,
     })
@@ -159,7 +159,7 @@ mod tests {
         );
         assert_eq!(
             gm.lookup(4, GestureAxis::Vertical),
-            Some(GestureAction::ControlCenter)
+            Some(GestureAction::Dial)
         );
         // Unbound axes and finger counts have no listener.
         assert_eq!(gm.lookup(4, GestureAxis::Horizontal), None);
@@ -176,11 +176,11 @@ mod tests {
         let gm = GestureMap::defaults().with_overrides(vec![gb(
             3,
             GestureAxis::Vertical,
-            GestureAction::ControlCenter,
+            GestureAction::Dial,
         )]);
         assert_eq!(
             gm.lookup(3, GestureAxis::Vertical),
-            Some(GestureAction::ControlCenter)
+            Some(GestureAction::Dial)
         );
         assert_eq!(
             gm.lookup(3, GestureAxis::Horizontal),
@@ -205,8 +205,7 @@ mod tests {
 
     #[test]
     fn action_filter_releases_removed_finger_count() {
-        let gm =
-            GestureMap::defaults().retain_actions(|action| action != GestureAction::ControlCenter);
+        let gm = GestureMap::defaults().retain_actions(|action| action != GestureAction::Dial);
         assert_eq!(gm.lookup(4, GestureAxis::Vertical), None);
         assert!(!gm.claims(4));
         assert!(gm.claims(3));
@@ -237,9 +236,10 @@ mod tests {
                 Some(GestureAction::WindowCycle)
             );
         }
+        assert_eq!(gesture_action_from_name("dial"), Some(GestureAction::Dial));
         assert_eq!(
             gesture_action_from_name("control_center"),
-            Some(GestureAction::ControlCenter)
+            Some(GestureAction::Dial)
         );
         assert_eq!(gesture_action_from_name("command_panel"), None);
         assert_eq!(

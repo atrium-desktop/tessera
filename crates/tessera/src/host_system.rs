@@ -66,6 +66,10 @@ pub trait HostSystem: Send + Sync {
     /// sound server's own node name.
     fn set_audio_input(&self, name: &str) -> Result<(), String>;
 
+    /// Switch the active profile of the named audio device (`device.name`) to
+    /// the named profile (`EnumProfile.name`).
+    fn set_audio_profile(&self, device: &str, profile: &str) -> Result<(), String>;
+
     /// Set the default input's capture volume percentage (ADR-0216).
     fn set_microphone_volume(&self, level: u8) -> Result<(), String>;
 
@@ -155,6 +159,10 @@ impl HostSystem for LiveHostSystem {
 
     fn set_audio_input(&self, name: &str) -> Result<(), String> {
         self.audio.set_input(name)
+    }
+
+    fn set_audio_profile(&self, device: &str, profile: &str) -> Result<(), String> {
+        self.audio.set_profile(device, profile)
     }
 
     fn set_microphone_volume(&self, level: u8) -> Result<(), String> {
@@ -304,6 +312,10 @@ impl HostSystem for MockHostSystem {
         self.audio.set_input(name)
     }
 
+    fn set_audio_profile(&self, device: &str, profile: &str) -> Result<(), String> {
+        self.audio.set_profile(device, profile)
+    }
+
     fn set_microphone_volume(&self, level: u8) -> Result<(), String> {
         self.audio.set_input_volume(level)
     }
@@ -405,6 +417,7 @@ fn apply_audio(status: &mut SystemStatus, audio: &AudioSnapshot) {
     status.muted = audio.output_muted;
     status.audio_outputs = audio.outputs.clone();
     status.audio_inputs = audio.inputs.clone();
+    status.audio_devices = audio.devices.clone();
     status.microphone_volume = audio.input_volume;
     status.microphone_muted = audio.input_muted;
     status.microphone_active = audio.capturing;
@@ -890,6 +903,7 @@ mod tests {
         assert_eq!(full.muted, cheap.muted);
         assert_eq!(full.audio_outputs, cheap.audio_outputs);
         assert_eq!(full.audio_inputs, cheap.audio_inputs);
+        assert_eq!(full.audio_devices, cheap.audio_devices);
         assert_eq!(full.microphone_volume, cheap.microphone_volume);
         assert_eq!(full.microphone_muted, cheap.microphone_muted);
         assert_eq!(full.microphone_active, cheap.microphone_active);
@@ -900,6 +914,7 @@ mod tests {
         let cheap = detect_system_status_lightweight(&live);
         assert_eq!(full.audio_outputs, cheap.audio_outputs);
         assert_eq!(full.audio_inputs, cheap.audio_inputs);
+        assert_eq!(full.audio_devices, cheap.audio_devices);
         assert_eq!(full.microphone_active, cheap.microphone_active);
     }
 
@@ -1079,5 +1094,44 @@ mod tests {
         // A name the mock does not expose is refused rather than silently
         // ignored, matching the live backend's contract.
         assert!(mock.set_audio_output("mock_output_nonexistent").is_err());
+    }
+
+    #[test]
+    fn mock_audio_profile_switch_updates_device_profiles() {
+        let mock = MockHostSystem::new();
+        mock.audio()
+            .state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .devices
+            .push(tessera_desktop::system::AudioDevice {
+                name: "bluez_card.mock".into(),
+                description: "Mock Headset".into(),
+                kind: tessera_desktop::system::AudioOutputKind::Bluetooth,
+                profiles: vec![
+                    tessera_desktop::system::AudioProfile {
+                        name: "a2dp-sink".into(),
+                        description: "A2DP".into(),
+                        is_active: true,
+                    },
+                    tessera_desktop::system::AudioProfile {
+                        name: "headset-head-unit".into(),
+                        description: "HFP".into(),
+                        is_active: false,
+                    },
+                ],
+            });
+        assert!(
+            mock.set_audio_profile("bluez_card.mock", "headset-head-unit")
+                .is_ok()
+        );
+        let devices = mock.detect_status().audio_devices;
+        assert_eq!(devices.len(), 1);
+        assert!(!devices[0].profiles[0].is_active);
+        assert!(devices[0].profiles[1].is_active);
+        assert!(
+            mock.set_audio_profile("bluez_card.mock", "missing")
+                .is_err()
+        );
     }
 }

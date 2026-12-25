@@ -23,7 +23,7 @@ opt-in compile-time module excluded from default builds and installs).
   occasional clicks. The all-IDR test pattern is worse; that points away from
   audio capture, but the video encoding and the muxer/SDT remain separate
   variables. The desktop (VA-API P-frames) is the final validation path.
-- **The Control Center backend is validated** (`StartDiscovery` → `Connect` →
+- **Dial backend is validated** (`StartDiscovery` → `Connect` →
   `Streaming`); the compositor UI click and the live desktop visual/audio check
   are the remaining product checks.
 - **Non-goals:** HDCP, UIBC, AirPlay/FairPlay mirroring, DLNA desktop mirroring.
@@ -65,7 +65,7 @@ different protocol and must not be reintroduced.
 | Audio | PipeWire sink monitor or source → **AAC-LC ADTS** (ffmpeg) | `media/audio.rs` | opt-in; same TS/RTP flow |
 | Screen capture | xdg-desktop-portal **ScreenCast** + PipeWire | `media/portal.rs`, `media/desktop.rs` | portal consent |
 | Video encode | VA-API H.264 slice encoder | `media/desktop.rs`, `media/h264.rs` | `VAEntrypointEncSlice` |
-| Service / UI | `tessera-castd` Unix socket + `CastStatus` | `daemon.rs`, `tessera/src/casting.rs`, Control Center | compositor never owns the radio |
+| Service / UI | `tessera-castd` Unix socket + `CastStatus` | `daemon.rs`, `tessera/src/casting.rs`, Dial | compositor never owns the radio |
 
 ### 2.1 mDNS is not the Miracast discovery path
 
@@ -83,7 +83,7 @@ Screen Mirroring mode, and the host's P2P state.
 
 ```text
 ┌──────────────────────────── Tessera compositor ───────────────────────────┐
-│  Control Center / Cast surface                                            │
+│  Dial / Cast surface                                            │
 │       │  CastStatus (service state, discovery, sink capability, session)   │
 │       ▼                                                                   │
 │  tessera::casting::CastHandle ── Unix socket ──► tessera-castd            │
@@ -427,7 +427,7 @@ defines automatic rate changes, intentional sampling and recovery.
   source is not, compare the source's P2P link, bitrate, and profile before
   blaming the TV.
 
-## 8. Service, daemon, and Control Center
+## 8. Service, daemon, and Dial
 
 - `tessera-castd` is a long-lived per-user service on
   `$XDG_RUNTIME_DIR/tessera-castd.sock` (mode `0600`). It owns discovery and
@@ -439,7 +439,7 @@ defines automatic rate changes, intentional sampling and recovery.
   compositor `CastHandle` starts/supervises the daemon, reconnects, and publishes
   `CastStatus` snapshots.
 - `CastSink` carries the sink's `Wfd` capability and blocker. `CastSession`
-  carries state, frames, optional audio codec, and failure. The Control Center
+  carries state, frames, optional audio codec, and failure. Dial
   only offers Connect when the service is available and the blocker is `None`.
 - No fabricated `connected` state, no `pkill`, and no compositor ownership of
   P2P. Audio is shown as active only when `AudioActive` was emitted.
@@ -472,7 +472,7 @@ verdict, discovered peers and a suggested command.
 | Video display | TV displays the 720p30 pattern | desktop visual check |
 | Audio | TV plays the AAC tone; `ref.ts` continuous, `ref_small.ts` near-continuous; capture/TS clean | a few all-IDR-pattern clicks; desktop audio |
 | RTCP | SR/SDES sent; RR parser available; the TV sends no RR | a sink that reports RR |
-| Control Center backend | `StartDiscovery` → `Connect` → `Streaming` | UI click and desktop visual/audio |
+| Dial backend | `StartDiscovery` → `Connect` → `Streaming` | UI click and desktop visual/audio |
 | Normal network during cast | **verified on the reference `phy0`**: managed + P2P-device, up to 2 channels; P2P ch11 + station ch6; AP/internet OK after a ~6 s station outage at formation | adapter/AP/TV-channel dependent; Ethernet or a second adapter for uninterrupted networking |
 
 ## 11. Limitations, non-goals, and safety

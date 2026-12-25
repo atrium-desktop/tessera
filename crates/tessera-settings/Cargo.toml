@@ -47,7 +47,7 @@ wayland-protocols.workspace = true
 tessera-image.workspace = true
 tessera-avatar = { workspace = true, features = ["persona"] }
 tessera-dbus.workspace = true
-# Settings renders live WYSIWYG wallpaper previews (image, video, 3D, parallax)
+# Settings renders live WYSIWYG wallpaper previews (image and video)
 # and reads the bundled fallback image.
 tessera-wallpaper = { workspace = true, features = ["renderer"] }
 

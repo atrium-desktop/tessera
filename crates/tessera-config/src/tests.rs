@@ -1371,7 +1371,7 @@ fn bad_gesture_entries_diagnose_without_aborting() {
              [[gesture]]\n\
              fingers = 2\n\
              axis = \"vertical\"\n\
-             action = \"control_center\"\n\
+             action = \"dial\"\n\
              [[gesture]]\n\
              fingers = 3\n\
              axis = \"diagonal\"\n\
@@ -1403,7 +1403,7 @@ fn gesture_map_layers_overrides_on_defaults() {
              [[gesture]]\n\
              fingers = 3\n\
              axis = \"vertical\"\n\
-             action = \"control_center\"\n",
+             action = \"dial\"\n",
     )
     .unwrap();
     let (gm, errs) = cfg.gesture_map();
@@ -1411,7 +1411,7 @@ fn gesture_map_layers_overrides_on_defaults() {
     // Override present.
     assert_eq!(
         gm.lookup(3, tessera_desktop::gesture::GestureAxis::Vertical),
-        Some(tessera_desktop::gesture::GestureAction::ControlCenter)
+        Some(tessera_desktop::gesture::GestureAction::Dial)
     );
     // Defaults still present.
     assert_eq!(
@@ -1477,33 +1477,33 @@ fn wallpaper_modes_parse_with_safe_defaults() {
     let default = Config::parse("schema_version = 2\n").unwrap();
     assert_eq!(default.wallpaper, WallpaperConfig::default());
 
-    let parallax = Config::parse(
+    let image = Config::parse(
         "schema_version = 2\n\
          [wallpaper]\n\
-         mode = \"parallax\"\n\
-         max_shift = 40.0\n\
-         transition_ms = 300\n\
-         [[wallpaper.layer]]\n\
-         path = \"wallpapers/sky.png\"\n\
-         depth = 0.0\n\
-         [[wallpaper.layer]]\n\
-         path = \"wallpapers/trees.png\"\n\
-         depth = 1.0\n",
+         mode = \"image\"\n\
+         source = \"wallpapers/sky.webp\"\n",
     )
     .unwrap();
-    assert_eq!(parallax.wallpaper.mode, WallpaperMode::Parallax);
-    assert_eq!(parallax.wallpaper.layers.len(), 2);
-    assert_eq!(parallax.wallpaper.max_shift, 40.0);
+    assert_eq!(image.wallpaper.mode, WallpaperMode::Image);
+    assert_eq!(
+        image.wallpaper.source.as_deref(),
+        Some("wallpapers/sky.webp")
+    );
 
-    let model = Config::parse(
+    let video = Config::parse(
         "schema_version = 2\n\
          [wallpaper]\n\
-         mode = \"3d\"\n\
-         source = \"builtin\"\n\
-         background = \"wallpapers/sky.png\"\n",
+         mode = \"video\"\n\
+         source = \"wallpapers/ambient.webm\"\n\
+         pause_on_battery = false\n",
     )
     .unwrap();
-    assert_eq!(model.wallpaper.mode, WallpaperMode::ThreeD);
+    assert_eq!(video.wallpaper.mode, WallpaperMode::Video);
+    assert_eq!(
+        video.wallpaper.source.as_deref(),
+        Some("wallpapers/ambient.webm")
+    );
+    assert!(!video.wallpaper.pause_on_battery);
 }
 
 #[test]
@@ -1557,94 +1557,49 @@ fn lock_screen_background_rejects_ambiguous_or_unsafe_fields() {
 }
 
 #[test]
-fn wallpaper_parallax_rejects_discrete_or_ambiguous_configs() {
+fn wallpaper_rejects_invalid_and_removed_legacy_configs() {
     for text in [
-        "schema_version = 2\n[wallpaper]\nmode = \"parallax\"\n",
         "schema_version = 2\n[wallpaper]\nmode = \"video\"\n",
+        "schema_version = 2\n[wallpaper]\nmode = \"image\"\nsource = \"   \"\n",
+        "schema_version = 2\n[wallpaper]\nmode = \"3d\"\nsource = \"builtin\"\n",
+        "schema_version = 2\n[wallpaper]\nmode = \"parallax\"\n",
+        "schema_version = 2\n[wallpaper]\nmode = \"image\"\nbackground = \"sky.png\"\n",
+        "schema_version = 2\n[wallpaper]\nmode = \"image\"\nmax_shift = 32.0\n",
+        "schema_version = 2\n[wallpaper]\nmode = \"image\"\ntransition_ms = 240\n",
         "schema_version = 2\n[wallpaper]\nmode = \"image\"\n[[wallpaper.layer]]\npath = \"a.png\"\ndepth = 0.0\n",
-        "schema_version = 2\n[wallpaper]\nmode = \"parallax\"\ntransition_ms = 0\n[[wallpaper.layer]]\npath = \"near.png\"\ndepth = 1.0\n[[wallpaper.layer]]\npath = \"far.png\"\ndepth = 0.0\n",
     ] {
         assert!(Config::parse(text).is_err(), "unexpectedly accepted {text}");
     }
 }
 
 #[test]
-fn bundled_parallax_example_and_its_layers_stay_valid() {
-    let text = include_str!("../../../docs/examples/parallax-wallpaper/tessera/config.toml");
-    let config = Config::parse(text).expect("example config parses");
-    assert_eq!(config.wallpaper.mode, WallpaperMode::Parallax);
-    let config_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/examples/parallax-wallpaper/tessera");
-    for layer in &config.wallpaper.layers {
-        assert!(
-            config_dir.join(&layer.path).is_file(),
-            "missing example layer {}",
-            layer.path
-        );
-    }
-}
-
-#[test]
 fn config_store_round_trips_all_wallpaper_modes_and_power_policy() {
-    use tessera_desktop::settings::{WallpaperLayer, WallpaperSettings};
+    use tessera_desktop::settings::WallpaperSettings;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "schema_version = 2\n").unwrap();
     let store = ConfigStore::new(&path);
 
-    // 1. Parallax mode with layers, shift, transition, and pause_on_battery = false.
-    let parallax = WallpaperSettings {
-        mode: WallpaperMode::Parallax,
-        max_shift: 48.0,
-        transition_ms: 320,
-        layers: vec![
-            WallpaperLayer {
-                path: "layers/far.png".into(),
-                depth: 0.0,
-            },
-            WallpaperLayer {
-                path: "layers/mid.png".into(),
-                depth: 0.5,
-            },
-            WallpaperLayer {
-                path: "layers/near.png".into(),
-                depth: 1.0,
-            },
-        ],
+    // 1. Custom image mode with pause_on_battery = false.
+    let image = WallpaperSettings {
+        mode: WallpaperMode::Image,
+        source: Some("/tmp/sky.webp".into()),
         pause_on_battery: false,
-        ..Default::default()
     };
     store
         .apply(ConfigEdit::SetWallpaper {
-            settings: parallax.clone(),
+            settings: image.clone(),
         })
         .unwrap();
     let saved = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(WallpaperSettings::from(&saved.wallpaper), parallax);
+    assert_eq!(WallpaperSettings::from(&saved.wallpaper), image);
 
-    // 2. Switch to 3D mode with background — parallax keys must be cleaned up.
-    let three_d = WallpaperSettings {
-        mode: WallpaperMode::ThreeD,
-        source: Some("builtin".into()),
-        background: Some("/tmp/studio.png".into()),
-        pause_on_battery: true,
-        ..Default::default()
-    };
-    store
-        .apply(ConfigEdit::SetWallpaper {
-            settings: three_d.clone(),
-        })
-        .unwrap();
-    let saved = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(WallpaperSettings::from(&saved.wallpaper), three_d);
-
-    // 3. Switch to Video mode — background must be cleaned up.
+    // 2. Switch to Video mode.
     let video = WallpaperSettings {
         mode: WallpaperMode::Video,
         source: Some("/tmp/ambient.mp4".into()),
         pause_on_battery: true,
-        ..Default::default()
     };
     store
         .apply(ConfigEdit::SetWallpaper {
@@ -1654,7 +1609,7 @@ fn config_store_round_trips_all_wallpaper_modes_and_power_policy() {
     let saved = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(WallpaperSettings::from(&saved.wallpaper), video);
 
-    // 4. Switch back to default Image mode.
+    // 3. Switch back to default Image mode (removes `source`).
     let default_img = WallpaperSettings::default();
     store
         .apply(ConfigEdit::SetWallpaper {
@@ -2464,7 +2419,7 @@ schema_version = 2
 [[hot_zones.binding]]
 edge = "right"
 at = 0.85
-target = "control-center"
+target = "dial"
 secondary = "notifications"
 
 [[hot_zones.binding]]
@@ -2495,6 +2450,15 @@ target = "notifications"
         }
     );
 
+    let legacy = Config::parse(
+        "schema_version = 2\n[[hot_zones.binding]]\nedge = 'right'\nat = 0.85\ntarget = 'control-center'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        legacy.hot_zones.resolve(legacy.dock.position).bindings[0].target,
+        tessera_desktop::hot_zone::HotZoneTarget::Dial
+    );
+
     let empty = Config::parse("schema_version = 2\n[hot_zones]\nbinding = []").unwrap();
     assert!(
         empty
@@ -2512,9 +2476,9 @@ fn hot_zone_rejects_conflicting_positions_and_invalid_secondary_actions() {
         "edge='top'\ncorner='top-right'\ntarget='notifications'",
         "target='notifications'",
         "edge='left'\ntarget='notifications'\nsecondary='notifications'",
-        "edge='bottom'\ntarget='skylight'\ntrigger='hover'\nsecondary='control-center'",
-        "corner='top-left'\ntarget='control-center'\nsecondary='dock'",
-        "edge='right'\ntarget='control-center'\nat=0.9\n[[hot_zones.binding]]\nedge='right'\ntarget='notifications'\nat=0.92",
+        "edge='bottom'\ntarget='skylight'\ntrigger='hover'\nsecondary='dial'",
+        "corner='top-left'\ntarget='dial'\nsecondary='dock'",
+        "edge='right'\ntarget='dial'\nat=0.9\n[[hot_zones.binding]]\nedge='right'\ntarget='notifications'\nat=0.92",
     ] {
         assert!(
             Config::parse(&format!(

@@ -1,0 +1,34 @@
+[package]
+name = "tessera-shell-pivot"
+description = "Pivot unified system intent, application search, and action launcher"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+optics-ui.workspace = true
+tessera-design.workspace = true
+tessera-desktop.workspace = true
+tessera-i18n.workspace = true
+tessera-launch-services.workspace = true
+tessera-primitives.workspace = true
+tessera-shell.workspace = true
+
+[dev-dependencies]
+optics-gfx.workspace = true
+tessera-shell-preview.workspace = true
+
+[build-dependencies]
+optics-build.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "pivot-preview"
+path = "examples/pivot-preview.rs"
+test = true

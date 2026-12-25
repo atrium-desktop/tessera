@@ -110,9 +110,9 @@ fn keyboard_config_bounds_match_the_documented_ranges() {
 #[test]
 fn set_wallpaper_action_round_trips_with_the_expected_tag() {
     let settings = tessera_desktop::settings::WallpaperSettings {
-        mode: tessera_desktop::settings::WallpaperMode::ThreeD,
-        source: Some("builtin".into()),
-        ..Default::default()
+        mode: tessera_desktop::settings::WallpaperMode::Video,
+        source: Some("/tmp/ambient.mp4".into()),
+        pause_on_battery: true,
     };
     let action = SettingsAction::SetWallpaper { settings };
     let json = serde_json::to_string(&action).unwrap();
@@ -122,4 +122,17 @@ fn set_wallpaper_action_round_trips_with_the_expected_tag() {
     );
     let back: SettingsAction = serde_json::from_str(&json).unwrap();
     assert_eq!(back, action);
+
+    // Removed 3D and parallax modes/fields fail closed on wire decode.
+    for legacy in [
+        r#"{"action":"SetWallpaper","settings":{"mode":"3d","source":"builtin"}}"#,
+        r#"{"action":"SetWallpaper","settings":{"mode":"parallax","layers":[]}}"#,
+        r#"{"action":"SetWallpaper","settings":{"mode":"image","background":"sky.png"}}"#,
+        r#"{"action":"SetWallpaper","settings":{"mode":"image","max_shift":32.0}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<SettingsAction>(legacy).is_err(),
+            "unexpectedly accepted legacy wire payload: {legacy}"
+        );
+    }
 }

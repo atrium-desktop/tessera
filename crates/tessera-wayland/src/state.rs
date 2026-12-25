@@ -829,70 +829,24 @@ impl State {
             }
 
             // Revoke offers that originated in the source interaction domain before moving the
-            // destination devices. Already-issued offers are capabilities and
-            // must not remain usable across an authority boundary.
+            // destination devices. Already-issued offers (both client-sourced and
+            // compositor-owned snapshots) are capabilities and must not remain
+            // usable across an authority boundary.
             for (seat, runtime) in self.iter_seats_mut() {
                 if seat == target {
                     continue;
                 }
-                for device in runtime.data_devices.iter().copied().filter(|resource| {
-                    !resource.is_null() && ffi::wl_resource_get_client(*resource) == client
-                }) {
-                    ffi::wl_resource_post_event(
-                        device,
-                        ffi::WL_DATA_DEVICE_SELECTION,
-                        std::ptr::null_mut::<ffi::wl_resource>(),
-                    );
-                }
-                for offer in runtime.data_offers.iter().copied().filter(|resource| {
-                    !resource.is_null() && ffi::wl_resource_get_client(*resource) == client
-                }) {
-                    let record = ffi::wl_resource_get_user_data(offer) as *mut DataOfferRec;
-                    if !record.is_null() {
-                        (*record).source = std::ptr::null_mut();
-                    }
-                }
-                // Same revocation for the data-control family: a migrated
-                // client's pending offers must not remain usable across the
-                // authority boundary, and a later `receive` must not reach a
-                // source it may no longer address.
-                for device in runtime
-                    .data_control_devices
-                    .iter()
-                    .copied()
-                    .filter(|resource| {
-                        !resource.is_null() && ffi::wl_resource_get_client(*resource) == client
-                    })
-                {
-                    ffi::wl_resource_post_event(
-                        device,
-                        ffi::EXT_DATA_CONTROL_DEVICE_V1_SELECTION,
-                        std::ptr::null_mut::<ffi::wl_resource>(),
-                    );
-                }
-                for offer in runtime
-                    .data_control_offers
-                    .iter()
-                    .copied()
-                    .filter(|resource| {
-                        !resource.is_null() && ffi::wl_resource_get_client(*resource) == client
-                    })
-                {
-                    let record = ffi::wl_resource_get_user_data(offer) as *mut DataControlOfferRec;
-                    if !record.is_null() {
-                        (*record).source = std::ptr::null_mut();
-                    }
-                }
+                revoke_client_clipboard_offers(runtime, client);
             }
 
             macro_rules! migrate {
-                ($field:ident) => {{
+                ($($field:ident).+) => {{
                     let mut moved = Vec::new();
                     for (seat, runtime) in self.iter_seats_mut() {
                         if seat == target {
                             continue;
                         }
-                        runtime.$field.retain(|resource| {
+                        runtime.$($field).+.retain(|resource| {
                             let belongs = !resource.is_null()
                                 && ffi::wl_resource_get_client(*resource) == client;
                             if belongs {
@@ -903,7 +857,7 @@ impl State {
                     }
                     if let Some(dst) = self.seat_runtime_mut(target) {
                         for resource in &moved {
-                            dst.$field.push(*resource);
+                            dst.$($field).+.push(*resource);
                         }
                         for resource in moved {
                             self.seat_resource_owners.insert(resource as usize, target);
@@ -918,8 +872,8 @@ impl State {
             migrate!(keyboard_resources);
             migrate!(touch_resources);
             migrate!(data_devices);
-            migrate!(data_control_devices);
-            migrate!(data_control_offers);
+            migrate!(clipboard.data_control_devices);
+            migrate!(clipboard.data_control_offers);
             migrate!(relative_pointers);
             migrate!(pointer_constraints);
             migrate!(pointer_gesture_swipes);
@@ -932,15 +886,16 @@ impl State {
             migrate!(tablet_tools);
             migrate!(text_inputs);
 
-            // A text_input record keeps its seat authoritative for routing
-            // and destruction; retarget the migrated records to the seat
-            // list now holding them.
+            // Text-input and data-control device records keep their seat
+            // authoritative for routing and destruction; retarget the migrated
+            // records to the seat list now holding them.
             if let Some(dst) = self.seat_runtime(target) {
                 for resource in dst.text_inputs.iter().copied() {
                     if !resource.is_null() && ffi::wl_resource_get_client(resource) == client {
                         crate::extensions::reseat_text_input(resource, target);
                     }
                 }
+                reseat_client_data_control_devices(dst, client, target);
             }
         }
     }
@@ -955,7 +910,7 @@ impl State {
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>();
             macro_rules! restore {
-                ($field:ident) => {{
+                ($($field:ident).+) => {{
                     let mut moved = Vec::<(SeatId, *mut ffi::wl_resource)>::new();
                     let origins = &self.seat_resource_origins;
                     for (current, runtime) in
@@ -965,7 +920,7 @@ impl State {
                                 .map(|(id, runtime)| (*id, runtime.as_mut())),
                         )
                     {
-                        runtime.$field.retain(|resource| {
+                        runtime.$($field).+.retain(|resource| {
                             if resource.is_null()
                                 || ffi::wl_resource_get_client(*resource) != client
                             {
@@ -985,7 +940,7 @@ impl State {
                     }
                     for (origin, resource) in moved {
                         if let Some(dst) = self.seat_runtime_mut(origin) {
-                            dst.$field.push(resource);
+                            dst.$($field).+.push(resource);
                             self.seat_resource_owners.insert(resource as usize, origin);
                         } else {
                             debug_assert!(false, "validated original seat disappeared");
@@ -998,8 +953,8 @@ impl State {
             restore!(keyboard_resources);
             restore!(touch_resources);
             restore!(data_devices);
-            restore!(data_control_devices);
-            restore!(data_control_offers);
+            restore!(clipboard.data_control_devices);
+            restore!(clipboard.data_control_offers);
             restore!(relative_pointers);
             restore!(pointer_constraints);
             restore!(pointer_gesture_swipes);
@@ -1012,15 +967,16 @@ impl State {
             restore!(tablet_tools);
             restore!(text_inputs);
 
-            // A text_input record keeps its seat authoritative for routing
-            // and destruction; retarget the restored records to the seat
-            // list now holding them.
+            // Text-input and data-control device records keep their seat
+            // authoritative for routing and destruction; retarget the restored
+            // records to the seat list now holding them.
             for (seat, runtime) in self.iter_seats() {
                 for resource in runtime.text_inputs.iter().copied() {
                     if !resource.is_null() && ffi::wl_resource_get_client(resource) == client {
                         crate::extensions::reseat_text_input(resource, seat);
                     }
                 }
+                reseat_client_data_control_devices(runtime, client, seat);
             }
         }
     }

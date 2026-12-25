@@ -410,7 +410,7 @@ const SCANOUT_SUMMARY_INTERVAL: std::time::Duration = std::time::Duration::from_
 
 /// How long a plausible full-output candidate may stay composited for one
 /// unchanged reason before a single warning is written. A user who keeps the
-/// Reel or control center open over a game that long is rare.
+/// Reel or Dial open over a game that long is rare.
 /// Chrome that never stands down is a defect, and this line names it.
 pub const SCANOUT_SUSTAINED_BLOCK_WARNING: std::time::Duration = std::time::Duration::from_secs(30);
 

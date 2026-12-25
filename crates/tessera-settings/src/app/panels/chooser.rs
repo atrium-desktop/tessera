@@ -6,8 +6,6 @@ use tessera_dbus::{Connection, FromValue, MessageStream, Value};
 pub(super) enum FileFilter {
     Image,
     Video,
-    Model3d,
-    ImageOrVideo,
 }
 
 fn filter_entry(label: &str, patterns: &[&str]) -> Value {
@@ -26,16 +24,10 @@ fn portal_filters(filter: FileFilter) -> Value {
         "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp", "*.tif", "*.tiff", "*.qoi",
     ];
     const VIDEOS: &[&str] = &["*.mp4", "*.webm", "*.mkv", "*.mov", "*.m4v", "*.avi"];
-    const MODELS: &[&str] = &["*.glb"];
 
     let mut entries = match filter {
         FileFilter::Image => vec![filter_entry("Images", IMAGES)],
         FileFilter::Video => vec![filter_entry("Videos", VIDEOS)],
-        FileFilter::Model3d => vec![filter_entry("3D Models (.glb)", MODELS)],
-        FileFilter::ImageOrVideo => vec![
-            filter_entry("Images", IMAGES),
-            filter_entry("Videos", VIDEOS),
-        ],
     };
     entries.push(filter_entry("All files", &["*"]));
     Value::Variant(Box::new(Value::Array("(sa(us))".into(), entries)))

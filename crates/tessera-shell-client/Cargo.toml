@@ -14,10 +14,10 @@ build = "build.rs"
 # disable the default and select the components the shell presents; the
 # compositor's bindings for an absent component do nothing.
 default = ["full-chrome"]
-full-chrome = ["chrome-dock", "chrome-pivot", "chrome-control-center"]
-chrome-dock = ["tessera-shell/chrome-dock"]
-chrome-pivot = ["tessera-shell/chrome-pivot"]
-chrome-control-center = ["tessera-shell/chrome-control-center"]
+full-chrome = ["chrome-dock", "chrome-pivot", "chrome-dial"]
+chrome-dock = ["dep:tessera-shell-dock"]
+chrome-pivot = ["dep:tessera-shell-pivot"]
+chrome-dial = ["dep:tessera-shell-dial"]
 
 [[bin]]
 name = "tessera-shell"
@@ -41,9 +41,15 @@ tessera-env.workspace = true
 tessera-ipc.workspace = true
 tessera-primitives.workspace = true
 tessera-protocol.workspace = true
-# The shared chrome components and their host. Only the ordinary components
-# this process presents are registered (ADR-0297).
-tessera-shell = { workspace = true, features = ["app-catalog"] }
+# Pure chrome host, application catalog, and ordinary shell chrome crates (ADR-0297, ADR-0349).
+tessera-shell.workspace = true
+tessera-shell-catalog.workspace = true
+tessera-shell-echo.workspace = true
+tessera-shell-skylight.workspace = true
+tessera-shell-dock = { workspace = true, optional = true }
+tessera-shell-pivot = { workspace = true, optional = true }
+tessera-shell-dial = { workspace = true, optional = true }
+tessera-launch-services.workspace = true
 tessera-wl-client.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
@@ -51,6 +57,7 @@ wayland-scanner.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tessera-shell-preview.workspace = true
 
 [build-dependencies]
 optics-build.workspace = true

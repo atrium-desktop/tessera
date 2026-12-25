@@ -28,7 +28,7 @@ pub(super) struct SingleSurfaceFrameCtx<'a> {
     pub(super) glow_now: std::time::Instant,
     pub(super) reduced_motion: bool,
     pub(super) sampled_surface_ids: &'a mut Vec<usize>,
-    pub(super) reel: Option<tessera_shell::ReelPresentation>,
+    pub(super) reel: Option<tessera_shell_compositor::ReelPresentation>,
     pub(super) frame_capture: Option<FrameCapture>,
 }
 
@@ -118,8 +118,7 @@ impl CompositorRuntime<'_> {
         };
         // When an unoccluded fullscreen surface owns the output with
         // no active transition, workspace slide, or vista, the
-        // wallpaper (both 2D background and 3D model) cannot reach any
-        // output pixel and is elided.
+        // wallpaper cannot reach any output pixel and is elided.
         let wallpaper_occluded = {
             self.shell.vista_reveal().is_none()
                 && !session_locked
@@ -128,11 +127,6 @@ impl CompositorRuntime<'_> {
                 && !self.server.transitions_pending()
                 && self.space_use.client_owns_output()
         };
-        let model_active = !wallpaper_occluded
-            && self
-                .wallpaper
-                .as_ref()
-                .is_some_and(wallpaper::Wallpaper::has_model);
         // Vista mode (M9) swaps the whole client scene for the
         // thumbnail grid and skips the backdrop graph capture path.
         // The grid stays up while the reveal animation runs in
@@ -200,7 +194,6 @@ impl CompositorRuntime<'_> {
             vista_progress,
             vista_layout: vista_layout.as_deref(),
             reel: reel.as_ref(),
-            model_active,
             session_locked,
         };
         if freeze_capturing && !self.capture.aperture_freeze.failed {
@@ -230,7 +223,7 @@ impl CompositorRuntime<'_> {
         }
 
         // When a participating full-screen surface (e.g. an open
-        // Control Center at full reveal opacity) completely occludes
+        // Dial at full reveal opacity) completely occludes
         // the desktop and no consumer of the desktop scene is live,
         // skip the redundant base desktop pass and render the shell
         // directly into a single clearing pass.
@@ -1295,7 +1288,6 @@ fn capture_aperture_freeze_frame(
         vista_progress,
         vista_layout,
         reel,
-        model_active,
         session_locked,
     } = scene;
     if !capture
@@ -1364,7 +1356,7 @@ fn capture_aperture_freeze_frame(
             None => None,
         };
         let capture_ok = (|| -> Result<(), optics_gfx::Error> {
-            let s1 = canvas.begin_session(
+            let s2 = canvas.begin_session(
                 optics_gfx::ImageTarget {
                     frame,
                     image: target,
@@ -1374,23 +1366,7 @@ fn capture_aperture_freeze_frame(
                     damage: Vec::new(),
                 },
             )?;
-            draw_wallpaper_background(&s1, device, wallpaper, logical_size, scale);
-            s1.end()?;
-
-            if model_active && let Some(wallpaper) = wallpaper.as_mut() {
-                wallpaper.draw_model_to(device, frame, target);
-            }
-
-            let s2 = canvas.begin_session(
-                optics_gfx::ImageTarget {
-                    frame,
-                    image: target,
-                },
-                optics_gfx::CanvasPassOptions {
-                    clear: None,
-                    damage: Vec::new(),
-                },
-            )?;
+            draw_wallpaper_background(&s2, device, wallpaper, logical_size, scale);
             draw_direct_desktop_scene(
                 &s2,
                 device,
@@ -1531,7 +1507,6 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
         vista_progress,
         vista_layout,
         reel,
-        model_active,
         session_locked,
     } = scene;
     let UnionDrawOptions {
@@ -1686,7 +1661,6 @@ fn draw_union_desktop_pass<'a, 'e, 'f>(
             scale,
             clear,
             output_damage_scope,
-            model_active && !capture.aperture_freeze.active(),
             wallpaper_occluded,
         )?;
         cpu.end_stage(CpuStage::Begin);
@@ -1796,9 +1770,8 @@ struct UnionSceneArgs<'a> {
     shell_requires_composition: bool,
     vista_active: bool,
     vista_progress: f32,
-    vista_layout: Option<&'a tessera_shell::layout::vista::VistaLayout>,
-    reel: Option<&'a tessera_shell::component::ReelPresentation>,
-    model_active: bool,
+    vista_layout: Option<&'a tessera_shell_compositor::layout::vista::VistaLayout>,
+    reel: Option<&'a tessera_shell_compositor::ReelPresentation>,
     session_locked: bool,
 }
 

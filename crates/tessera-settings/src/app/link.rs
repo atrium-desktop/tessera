@@ -7,7 +7,7 @@
 //!   commits typed `SettingsAction`s, renewing its privileged lease while idle;
 //! - the **watch** connection (`query`) subscribes to compositor events and
 //!   turns every `SettingsChanged` into a refresh on the command connection,
-//!   so edits made elsewhere (the CLI, the Control Center, another client)
+//!   so edits made elsewhere (the CLI, Dial, another client)
 //!   reach the open window.
 //!
 //! Both reconnect with a bounded backoff. Outcomes reach the UI through a

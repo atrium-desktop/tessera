@@ -1,6 +1,6 @@
 [package]
 name = "tessera-wallpaper"
-description = "Compositor wallpaper: image, video, 3D, and multi-plane parallax backgrounds"
+description = "Compositor wallpaper: image and short-video backgrounds"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -13,8 +13,6 @@ default = ["renderer"]
 renderer = [
     "dep:libc",
     "dep:optics-gfx",
-    "dep:tessera-scene",
-    "dep:optics-ui",
     "dep:tessera-image",
     "dep:log",
 ]
@@ -22,8 +20,6 @@ renderer = [
 [dependencies]
 libc = { workspace = true, optional = true }
 optics-gfx = { workspace = true, optional = true }
-tessera-scene = { workspace = true, optional = true }
-optics-ui = { workspace = true, optional = true }
 tessera-image = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 
@@ -32,9 +28,3 @@ optics-build.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-# The deferred-effect materialization boundary (Optics ADR-0147). Production
-# wallpaper layers composite no effect outputs, so this edge exists only for
-# the live-blur test that exercises the contract.
-tessera-composite.workspace = true

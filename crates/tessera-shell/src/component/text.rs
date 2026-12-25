@@ -77,7 +77,7 @@ pub fn ellipsize(frame: &Frame, text: &str, size: f32, max_width: f32) -> String
 
 /// Keep the measured advance with its exact text for centered captions.
 /// Both are frame-local so a font or scale change needs no invalidation.
-pub(crate) fn fit_line<'a>(
+pub fn fit_line<'a>(
     frame: &Frame,
     text: &'a str,
     size: f32,

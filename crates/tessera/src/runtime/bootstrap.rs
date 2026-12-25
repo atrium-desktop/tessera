@@ -39,12 +39,16 @@ pub(super) fn init_shell_and_chrome(
     // Read-only physical mirrors get one compositor-owned guard responsible
     // for their disabled presentation and pointer ownership. The independent
     // Interaction Domain seat remains the actual input-authority boundary in the server.
-    shell.add(Box::new(tessera_shell::ControlledWindowGuard::new()));
+    shell.add(Box::new(
+        tessera_shell_compositor::ControlledWindowGuard::new(),
+    ));
     // Agent input feedback is compositor-owned and non-interactive. Register
     // it above the mirror guard so activity remains legible, but below
     // notifications and modal trusted chrome. Directed Interaction Domain capture
     // renders client surfaces directly and therefore never includes this layer.
-    shell.add(Box::new(tessera_shell::AgentFeedback::new(device)));
+    shell.add(Box::new(tessera_shell_compositor::AgentFeedback::new(
+        device,
+    )));
     // Notification toasts, transient system readings and the Skylight HUD are
     // presented by the supervised shell client (ADR-0297); the compositor
     // raises readings through `ShellCommand`.
@@ -52,23 +56,23 @@ pub(super) fn init_shell_and_chrome(
     // hot zones address it with `ShellCommand::Present`.
     // The vista (M9): a modal window/workspace picker over the same live
     // scene; registered with the modal chrome so it covers ordinary overlays.
-    shell.add(Box::new(tessera_shell::Vista::new()));
-    // The Control Center and its SNI tray host run in the shell client
+    shell.add(Box::new(tessera_shell_compositor::Vista::new()));
+    // Dial and its SNI tray host run in the shell client
     // (ADR-0297); the compositor addresses it with `ShellCommand::Present`.
     // Interactive screenshot region selector, triggered by the Print key.
-    shell.add(Box::new(tessera_shell::Aperture::new()));
+    shell.add(Box::new(tessera_shell_compositor::Aperture::new()));
     // User-consent application picker (the AppChooser portal's compositor
     // side), opened by PickApp IPC requests.
-    shell.add(Box::new(tessera_shell::AppPicker::new()));
+    shell.add(Box::new(tessera_shell_compositor::AppPicker::new()));
     // Masked secret prompt (the secret vault's password unlock), opened by
     // PromptSecret IPC requests.
-    shell.add(Box::new(tessera_shell::SecretPrompt::new()));
+    shell.add(Box::new(tessera_shell_compositor::SecretPrompt::new()));
     // Yes/no confirmation dialog (portal consent flows), opened by
     // PickConfirm IPC requests.
-    shell.add(Box::new(tessera_shell::ConfirmPrompt::new()));
+    shell.add(Box::new(tessera_shell_compositor::ConfirmPrompt::new()));
     // Capability-borrowing checklist (ADR-0088 agent pairing), opened by
     // PairAgent IPC requests.
-    shell.add(Box::new(tessera_shell::CapabilityPrompt::new()));
+    shell.add(Box::new(tessera_shell_compositor::CapabilityPrompt::new()));
     // The low-battery barrier is presented by the shell client; the
     // compositor raises it with `ShellCommand::BatteryAlert` (ADR-0297).
     // The dock is registered after the config is loaded below, so the pushed
@@ -176,18 +180,20 @@ pub(super) fn init_shell_and_chrome(
     // dock's hot zone.
     let hot_zone_policy = shell_client::hot_zone_policy(config, None);
     shell.set_hot_zones(hot_zone_policy.clone());
-    shell.add(Box::new(tessera_shell::HotZones::new(hot_zone_policy)));
+    shell.add(Box::new(tessera_shell_compositor::HotZones::new(
+        hot_zone_policy,
+    )));
     // Ink — interactive screen annotation glass (`ChromeLayer::Ink`, ADR-0316):
     // lives above desktop chrome and supports live drawing + click-through pinning.
-    shell.add(Box::new(tessera_shell::Ink::new()));
+    shell.add(Box::new(tessera_shell_compositor::Ink::new()));
     // Reel occupies `ChromeLayer::Exclusive` so its
     // selection chrome stacks above the Dock while the renderer supplies live
     // window previews below (ADR-0314).
-    shell.add(Box::new(tessera_shell::Reel::new()));
+    shell.add(Box::new(tessera_shell_compositor::Reel::new()));
     // The privacy indicator occupies `ChromeLayer::Privacy` so it stacks above
     // every other compositor chrome, Reel and modal prompts included
     // (ADR-0313, ADR-0314).
-    shell.add(Box::new(tessera_shell::PrivacyIndicator::new()));
+    shell.add(Box::new(tessera_shell_compositor::PrivacyIndicator::new()));
     // Every transient component is idle at startup. One that already claims
     // visible pixels would veto direct scanout until it changes state, which
     // may mean the whole session. Warn once now rather than leave the cost

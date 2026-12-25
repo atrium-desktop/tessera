@@ -23,9 +23,9 @@ pub(super) enum CapabilityPickControl {
     /// checked groups or denies.
     Start {
         deadline: std::time::Instant,
-        params: tessera_shell::component::CapabilityPickParams,
+        params: tessera_shell_compositor::CapabilityPickParams,
         reply:
-            std::sync::mpsc::Sender<Result<tessera_shell::component::CapabilityPickResult, String>>,
+            std::sync::mpsc::Sender<Result<tessera_shell_compositor::CapabilityPickResult, String>>,
     },
     /// The IPC handler stopped waiting (interaction timeout): close the
     /// checklist if it is still open for this connection.
@@ -36,7 +36,7 @@ pub(super) enum CapabilityPickControl {
 pub(super) struct PendingCapabilityPick {
     pub(super) conn_id: u64,
     pub(super) reply:
-        std::sync::mpsc::Sender<Result<tessera_shell::component::CapabilityPickResult, String>>,
+        std::sync::mpsc::Sender<Result<tessera_shell_compositor::CapabilityPickResult, String>>,
 }
 
 impl CompositorRuntime<'_> {

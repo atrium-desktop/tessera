@@ -673,7 +673,7 @@ impl Server {
     /// at the top of the stacking order with no non-fullscreen window raised
     /// above it. Chrome space policy
     /// ([`SpaceUse`](tessera_desktop::window::SpaceUse)), Hot Zones, Dock,
-    /// Control Center, and wallpaper suspension all consume this one verdict;
+    /// Dial, and wallpaper suspension all consume this one verdict;
     /// none of them re-derive it.
     ///
     /// Cheaper than a full window snapshot: no `Window` clones, single pass

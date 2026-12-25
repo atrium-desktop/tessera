@@ -22,7 +22,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.0.135"
+version = "0.0.136"
 edition = "2024"
 # Workspace crates contain MIT-licensed source, including the bundled cursor
 # art under crates/tessera-assets/assets/cursors (original, generated in-tree).
@@ -67,15 +67,13 @@ optics-ui = { git = "https://github.com/ming2k/optics", rev = "9f05ee8edde1f9cbf
 optics-ui-sys = { git = "https://github.com/ming2k/optics", rev = "9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae", features = ["static"] }
 # optics-build is the shared Optics build-script plumbing (uninstalled-tree
 # discovery, pkg-config probing, link mode, bindgen defaults). Tessera's own
-# native crates (`tessera-material`, `tessera-scene`) use it to find the gfx
-# headers they compile against, exactly as Optics' -sys crates do.
+# native crate (`tessera-material`) uses it to find the gfx headers it compiles
+# against, exactly as Optics' -sys crates do.
 optics-build = { git = "https://github.com/ming2k/optics", rev = "9f05ee8edde1f9cbfa4cbf7612f367a50106e3ae" }
 # Tessera-owned native graphics built on the Optics gfx public RHI (ADR-0262).
 # Optics v0.0.88 retired its material, scene and SVG libraries (Optics
-# ADR-0174); the frosted/liquid-glass backdrop materials and the glTF
-# scene runtime moved here.
+# ADR-0174); the frosted/liquid-glass backdrop materials moved here.
 tessera-material = { path = "crates/tessera-material", features = ["static"] }
-tessera-scene = { path = "crates/tessera-scene", features = ["static"] }
 
 # Observability: crates emit through the `log` facade; each binary installs a
 # structured logger through the shared `tessera-env` crate (ADR-0079), and
@@ -83,6 +81,8 @@ tessera-scene = { path = "crates/tessera-scene", features = ["static"] }
 # flight recorder (ADR-0329).
 log = "0.4"
 unicode-segmentation = "1.13"
+# Pure astronomical calendar calculations (Chinese lunar date in Skylight).
+calendrical_calculations = "0.2.4"
 
 # Embedded MPRIS cover images and local file URIs.
 base64 = "0.22"
@@ -118,15 +118,27 @@ tessera-wayland-protocols = { path = "crates/tessera-wayland-protocols" }
 tessera-wayland = { path = "crates/tessera-wayland" }
 tessera-platform = { path = "crates/tessera-platform" }
 tessera-composite = { path = "crates/tessera-composite" }
-# Unified display server and compositing engine (ADR-0156).
-tessera-shell = { path = "crates/tessera-shell", default-features = false }
+# Pure chrome host, contract, widgets, and layout primitives (ADR-0021, ADR-0349).
+tessera-shell = { path = "crates/tessera-shell" }
+# Shared application discovery, icon decoding, and GPU icon cache (ADR-0297, ADR-0349).
+tessera-shell-catalog = { path = "crates/tessera-shell-catalog" }
+# Ordinary shell-process chrome component crates (ADR-0297, ADR-0349).
+tessera-shell-echo = { path = "crates/tessera-shell-echo" }
+tessera-shell-dial = { path = "crates/tessera-shell-dial" }
+tessera-shell-dock = { path = "crates/tessera-shell-dock" }
+tessera-shell-pivot = { path = "crates/tessera-shell-pivot" }
+tessera-shell-skylight = { path = "crates/tessera-shell-skylight" }
+# Compositor-owned trusted and scene-dependent chrome (ADR-0297, ADR-0349).
+tessera-shell-compositor = { path = "crates/tessera-shell-compositor" }
+# Dev-only standalone Wayland preview harness for chrome components (ADR-0278, ADR-0349).
+tessera-shell-preview = { path = "crates/tessera-shell-preview" }
 # Product-specific design tokens, themes, and materials shared by chrome.
 tessera-design = { path = "crates/tessera-design" }
 # Locale negotiation and the typed translated message catalog for chrome.
 tessera-i18n = { path = "crates/tessera-i18n" }
 # Profile defaults, static portraits and hot reload.
 tessera-avatar = { path = "crates/tessera-avatar" }
-# Compositor wallpaper: image, video, 3D, and multi-plane parallax backgrounds.
+# Compositor wallpaper: image and short-video backgrounds.
 tessera-wallpaper = { path = "crates/tessera-wallpaper", default-features = false }
 # Optional Miracast caster (ADR-0192, ADR-0338): an out-of-process WFD
 # session, staged. The `tessera-cast` daemon is a ScreenCast portal client
@@ -240,9 +252,6 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-
-[workspace.lints.rust]
-unexpected_cfgs = { level = "allow" }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

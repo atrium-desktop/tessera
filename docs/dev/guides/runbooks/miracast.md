@@ -75,7 +75,7 @@ experiment is uninterpretable.
 | L-019 | Isolating a P2P group-formation failure |
 | L-020 | P2P/station concurrency is driver-dependent (measured) |
 | L-021 | Do not capture a phone with monitor mode |
-| L-022 | The Control Center must not fabricate state |
+| L-022 | Dial must not fabricate state |
 | L-023 | Shell quoting creates fake protocol failures |
 | L-024 | Low frame rate: measure the layer before tuning |
 | L-025 | Keep capability probes passive |
@@ -343,7 +343,7 @@ alongside the service log. A successful discovery only confirms visibility.
   question without a capture.
 - **Guardrail:** do not spend time on monitor-mode captures of a WPA2 P2P group.
 
-### L-022 — The Control Center must not fabricate state
+### L-022 — Dial must not fabricate state
 
 - **Symptom:** the old UI set `connected=true`, `cast_streams=1`, and spawned a
   caster without the required formats; `pkill -f` stopped sessions.
@@ -555,7 +555,7 @@ Wi-Fi adapter or Ethernet is the robust fix.
    few clicks appear tied to video content/encoder and the sink's decoder, not
    to AAC/TS/RTP. Validate the desktop VA-API P-frame path and, if needed,
    replace the all-IDR pattern asset with a P-frame sequence.
-2. **Control Center audio.** The code/config supports it (`[cast] audio = true`),
+2. **Dial audio.** The code/config supports it (`[cast] audio = true`),
    but the default is off and the reference sink was muted during one test.
    Confirm the UI path and show `CastSession.audio`.
 3. **STA + P2P concurrency.** Confirm `managed` + `P2P` and `#channels` on

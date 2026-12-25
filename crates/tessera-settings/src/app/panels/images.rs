@@ -4,14 +4,26 @@ use crate::kit::PortraitChange;
 use optics_gfx::Device;
 use std::io::Read;
 use std::path::Path;
-use tessera_avatar::persona::PortraitConfig;
+use tessera_avatar::persona::{DefaultPortraitPalette, PortraitConfig, default_portrait_pixels};
+use tessera_design::{AvatarRole, Design};
 use tessera_i18n::Message;
 use tessera_image::RgbaImage;
 use tessera_wl_client::{WakeReceiver, WakeSender, WakeSignal, wake_channel};
 
 struct Thumbnail {
     image: RgbaImage,
+    is_default: bool,
+    palette: DefaultPortraitPalette,
     status: Option<Message>,
+}
+
+fn portrait_palette(design: &Design) -> DefaultPortraitPalette {
+    design
+        .avatars
+        .for_role(AvatarRole::PersonaHeader)
+        .default_portrait
+        .to_rgb_triples()
+        .into()
 }
 
 type PhotoResult = Result<Thumbnail, Message>;
@@ -67,8 +79,6 @@ impl Loader {
             use tessera_desktop::settings::WallpaperMode;
             let raw = match s.wallpaper.mode {
                 WallpaperMode::Image => s.wallpaper.source.as_deref(),
-                WallpaperMode::ThreeD => s.wallpaper.background.as_deref(),
-                WallpaperMode::Parallax => s.wallpaper.layers.first().map(|l| l.path.as_str()),
                 WallpaperMode::Video => None,
             }?;
             let resolved = super::wallpaper::resolve_path(raw);
@@ -122,6 +132,8 @@ impl Loader {
                     match new_image {
                         Ok(texture) => {
                             panels.portrait = Some(texture);
+                            panels.portrait_is_default = result.is_default;
+                            panels.portrait_palette = Some(result.palette);
                             result.status
                         }
                         Err(_) => Some(Message::AccountFailed),
@@ -149,7 +161,12 @@ impl Loader {
     }
 }
 
-fn thumbnail(action: Option<PortraitChange>, preview: bool, title: &str) -> PhotoResult {
+fn thumbnail(
+    action: Option<PortraitChange>,
+    preview: bool,
+    title: &str,
+    palette: DefaultPortraitPalette,
+) -> PhotoResult {
     use Message::AccountFailed;
 
     let config = PortraitConfig::current();
@@ -180,12 +197,18 @@ fn thumbnail(action: Option<PortraitChange>, preview: bool, title: &str) -> Phot
     } else {
         None
     };
-    let image = match &photo {
-        Some(image) => PortraitConfig::photo_pixels(image),
+    let (image, is_default) = match &photo {
+        Some(image) => (PortraitConfig::photo_pixels(image), false),
         None if matches!(action, Some(PortraitChange::Automatic)) => {
-            PortraitConfig::new(config.candidates().to_vec()).pixels()
+            match PortraitConfig::new(config.candidates().to_vec()).try_user_pixels() {
+                Ok(Some(pixels)) => (pixels, false),
+                Ok(None) | Err(_) => (default_portrait_pixels(palette), true),
+            }
         }
-        None => config.pixels(),
+        None => match config.try_user_pixels() {
+            Ok(Some(pixels)) => (pixels, false),
+            Ok(None) | Err(_) => (default_portrait_pixels(palette), true),
+        },
     };
     if !preview {
         match action {
@@ -198,7 +221,12 @@ fn thumbnail(action: Option<PortraitChange>, preview: bool, title: &str) -> Phot
         }
         .map_err(|_| AccountFailed)?;
     }
-    Ok(Thumbnail { image, status })
+    Ok(Thumbnail {
+        image,
+        is_default,
+        palette,
+        status,
+    })
 }
 
 impl Panels {
@@ -208,16 +236,28 @@ impl Panels {
         loader: &Loader,
         i18n: &tessera_i18n::Localizer,
     ) -> bool {
+        let palette = portrait_palette(host.design());
         let Some((_, Panel::Portrait(request))) = &mut host.panel else {
             return false;
         };
-        if self.loaded
-            && (request.is_none()
-                || matches!(
-                    host.portrait_status,
-                    Some(Message::AccountChoosing | Message::AccountLoading)
-                ))
-        {
+        let busy = matches!(
+            host.portrait_status,
+            Some(Message::AccountChoosing | Message::AccountLoading)
+        );
+        if self.loaded && request.is_none() {
+            if !busy && self.portrait_is_default && self.portrait_palette != Some(palette) {
+                self.portrait_palette = Some(palette);
+                let _ = loader.photos.send(Ok(Thumbnail {
+                    image: default_portrait_pixels(palette),
+                    is_default: true,
+                    palette,
+                    status: host.portrait_status,
+                }));
+                return true;
+            }
+            return false;
+        }
+        if self.loaded && busy {
             return false;
         }
         self.loaded = true;
@@ -231,7 +271,7 @@ impl Panels {
             Message::AccountLoading
         });
         std::thread::spawn(move || {
-            let _ = tx.send(thumbnail(action, preview, title));
+            let _ = tx.send(thumbnail(action, preview, title, palette));
         });
         true
     }
@@ -240,7 +280,10 @@ impl Panels {
 #[cfg(test)]
 #[test]
 fn automatic_portrait_produces_a_masked_thumbnail_without_saving() {
-    let result = thumbnail(Some(PortraitChange::Automatic), true, "").unwrap();
+    let dark = portrait_palette(&Design::dark());
+    let light = portrait_palette(&Design::light());
+    assert_ne!(dark, light);
+    let result = thumbnail(Some(PortraitChange::Automatic), true, "", dark).unwrap();
     let image = result.image;
     assert_eq!(image.get_pixel(0, 0)[3], 0);
     assert!(

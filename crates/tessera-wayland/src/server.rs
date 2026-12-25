@@ -14,7 +14,11 @@ mod window_manager;
 mod window_set;
 
 pub use clipboard::ClipboardError;
-pub(crate) use clipboard::queue_owned_clipboard_write;
+pub(crate) use clipboard::{
+    OwnedSelection, SeatClipboard, Selection, SelectionSourceKind, dispatch_offer_receive,
+    handle_selection_source_destroyed, replace_clipboard_selection,
+    reseat_client_data_control_devices, revoke_client_clipboard_offers,
+};
 pub use input::accessibility::{KeyboardAccessibilityFilter, StickyState};
 pub(crate) use launch::{PendingLaunchPlacement, take_pending_launch_placement};
 #[cfg(test)]

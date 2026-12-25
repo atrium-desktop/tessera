@@ -125,7 +125,7 @@ pub enum CastCapability {
 /// One discovered sink, with the reason it cannot be used when it cannot.
 ///
 /// There is deliberately no `connected` boolean: a discovered sink is not a
-/// session, and the old field let the control center claim a cast that did not
+/// session, and the old field let Dial claim a cast that did not
 /// exist. A live stream is [`CastSession`].
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct CastSink {
@@ -645,6 +645,42 @@ impl AudioNode for AudioInput {
     }
 }
 
+/// One selectable profile on an audio device (e.g. Bluetooth `a2dp-sink` vs
+/// `headset-head-unit`, or `off`).
+///
+/// Live service state owned by the sound server: the server exposes the
+/// available profiles and which one is active; the desktop only observes them
+/// and forwards the user's intent as [`SystemAction::SetAudioProfile`].
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudioProfile {
+    /// Stable profile name on the sound server (e.g. `a2dp-sink`,
+    /// `headset-head-unit`, `off`), never a numeric index.
+    pub name: String,
+    /// Human-readable description for presentation.
+    #[serde(default)]
+    pub description: String,
+    /// True for the profile currently active on its owning device.
+    #[serde(default)]
+    pub is_active: bool,
+}
+
+/// One audio device (card) that exposes selectable profiles on the sound
+/// server (e.g. a Bluetooth headset supporting A2DP and HFP/HSP).
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudioDevice {
+    /// Stable device identity on the sound server (PipeWire `device.name`,
+    /// e.g. `bluez_card.AA_BB_CC_DD_EE_FF`), never a numeric object id.
+    pub name: String,
+    /// Human-readable device description for presentation.
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub kind: AudioOutputKind,
+    /// Selectable profiles exposed by the server for this device.
+    #[serde(default)]
+    pub profiles: Vec<AudioProfile>,
+}
+
 /// One coherent observation of live host and compositor-owned session state.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct SystemStatus {
@@ -663,6 +699,11 @@ pub struct SystemStatus {
     /// `audio_outputs`, not "no hardware".
     #[serde(default)]
     pub audio_inputs: Vec<AudioInput>,
+    /// Audio devices (cards) with selectable profiles exposed by the sound
+    /// server (for example a Bluetooth headset offering A2DP vs HFP/HSP).
+    /// Empty when no sound server answered or no device has multiple profiles.
+    #[serde(default)]
+    pub audio_devices: Vec<AudioDevice>,
     /// The default input's capture volume, or `None` without a sound server.
     /// Deliberately `None` rather than `Some(0)`: absent is not silent.
     #[serde(default)]
@@ -815,6 +856,10 @@ pub const MAX_AUDIO_OUTPUT_NAME: usize = 256;
 /// two pickers must not disagree about what a name may look like.
 pub const MAX_AUDIO_INPUT_NAME: usize = MAX_AUDIO_OUTPUT_NAME;
 
+/// Longest audio device or profile name a [`SystemAction::SetAudioProfile`]
+/// may carry.
+pub const MAX_AUDIO_PROFILE_NAME: usize = MAX_AUDIO_OUTPUT_NAME;
+
 /// An immediate live-system mutation.
 ///
 /// Unlike [`crate::settings::SettingsAction`], applying one of these actions
@@ -835,6 +880,12 @@ pub enum SystemAction {
     /// session's live routing, not saved configuration.
     SetAudioOutput {
         name: String,
+    },
+    /// Switch the active profile of a named audio device (e.g. Bluetooth A2DP
+    /// vs HFP/HSP) by the server's stable device and profile names.
+    SetAudioProfile {
+        device: String,
+        profile: String,
     },
     /// Route new capture streams to the named audio input, by the server's
     /// node name (ADR-0216). The input-side counterpart of
@@ -956,6 +1007,18 @@ impl SystemAction {
             }
             Self::SetAudioOutput { name } if name.len() > MAX_AUDIO_OUTPUT_NAME => {
                 Err("audio output name is too long")
+            }
+            Self::SetAudioProfile { device, .. } if device.trim().is_empty() => {
+                Err("audio device name cannot be empty")
+            }
+            Self::SetAudioProfile { device, .. } if device.len() > MAX_AUDIO_OUTPUT_NAME => {
+                Err("audio device name is too long")
+            }
+            Self::SetAudioProfile { profile, .. } if profile.trim().is_empty() => {
+                Err("audio profile name cannot be empty")
+            }
+            Self::SetAudioProfile { profile, .. } if profile.len() > MAX_AUDIO_PROFILE_NAME => {
+                Err("audio profile name is too long")
             }
             Self::SetAudioInput { name } if name.trim().is_empty() => {
                 Err("audio input name cannot be empty")

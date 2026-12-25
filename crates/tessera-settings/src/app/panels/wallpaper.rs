@@ -1,43 +1,39 @@
-//! Live WYSIWYG wallpaper preview (image, video, 3D, parallax) and portal file
-//! chooser for the Settings Wallpaper page.
+//! Live WYSIWYG wallpaper preview (image and video) and portal file chooser
+//! for the Settings Wallpaper page.
 //!
 //! Decoding and video startup run on a background thread at a bounded 16:9
 //! preview resolution (`640x360`), keeping Settings responsive and lightweight.
-//! Parallax tuning (`max_shift`, `transition_ms`, layer depths) updates in-place
-//! with zero disk I/O or texture re-uploads. Leaving the page waits for GPU
-//! idle, cancels any in-flight load, and drops the active preview (reaping any
-//! preview `ffmpeg` child).
+//! Leaving the page waits for GPU idle, cancels any in-flight load, and drops
+//! the active preview (reaping any preview `ffmpeg` child).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use optics_gfx::{Canvas, CanvasPassOptions, Device, Format, Frame, Image, ImageTarget, Surface};
+use optics_gfx::{Canvas, CanvasPassOptions, Device, Format, Frame, Image, ImageTarget};
 use tessera_desktop::settings::{WallpaperMode, WallpaperSettings};
 use tessera_i18n::{Localizer, Message};
-use tessera_wallpaper::{ParallaxLayerSpec, ParallaxOptions, PreparedWallpaper, VideoOptions};
+use tessera_wallpaper::{PreparedWallpaper, VideoOptions};
 use tessera_wl_client::{WakeReceiver, WakeSender, WakeSignal, wake_channel};
 
 use super::chooser::FileFilter;
 use crate::SettingsHost;
-use crate::kit::{Panel, WallpaperPickTarget, WallpaperPreviewStatus};
+use crate::kit::{Panel, WallpaperPreviewStatus};
 
 const PREVIEW_W: u32 = 640;
 const PREVIEW_H: u32 = 360;
 
 type LoadResult = (u64, Result<PreparedWallpaper, String>);
-type PickResult = (WallpaperPickTarget, Option<String>);
+type PickResult = Option<String>;
 
 /// Asset identity that requires re-decoding/re-uploading when changed.
-/// Pure tuning fields (`max_shift`, `transition_ms`, layer depths,
-/// `pause_on_battery`) are excluded so sliders update in-place at 60 FPS.
+/// Power policy (`pause_on_battery`) is excluded so toggling it does not
+/// reload the active preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AssetKey {
     mode: WallpaperMode,
     source: Option<String>,
-    background: Option<String>,
-    layer_paths: Vec<String>,
 }
 
 impl AssetKey {
@@ -46,8 +42,6 @@ impl AssetKey {
         Self {
             mode: clean.mode,
             source: clean.source,
-            background: clean.background,
-            layer_paths: clean.layers.into_iter().map(|l| l.path).collect(),
         }
     }
 }
@@ -126,18 +120,16 @@ impl WallpaperPreview {
         };
 
         let mut animating = false;
-        if let Some(target) = pick.take()
-            && !self.picking
-        {
+        if std::mem::take(pick) && !self.picking {
             self.picking = true;
             let tx = self.pick_tx.clone();
             let title = i18n.text(Message::WallpaperChooseFile).to_owned();
-            let filter = filter_for_pick(draft.mode, target);
+            let filter = filter_for_mode(draft.mode);
             std::thread::spawn(move || {
                 let picked = super::chooser::choose_filtered(&title, filter)
                     .ok()
                     .flatten();
-                let _ = tx.send((target, picked));
+                let _ = tx.send(picked);
             });
             animating = true;
         }
@@ -145,23 +137,7 @@ impl WallpaperPreview {
         let clean = draft.normalized();
         let assets = AssetKey::from_settings(&clean);
 
-        // Fast path: assets unchanged — update parallax tuning in-place with
-        // zero disk I/O and zero GPU re-uploads.
         if self.requested_assets.as_ref() == Some(&assets) {
-            if clean.mode == WallpaperMode::Parallax
-                && let Some(active) = self.active.as_mut()
-            {
-                let depths: Vec<f32> = clean.layers.iter().map(|l| l.depth).collect();
-                let opts = ParallaxOptions {
-                    max_shift: clean.max_shift,
-                    transition: Duration::from_millis(clean.transition_ms.into()),
-                };
-                if active.update_parallax_tuning(opts, &depths) {
-                    host.wallpaper_status = Some(WallpaperPreviewStatus::Ready);
-                } else {
-                    host.wallpaper_status = Some(WallpaperPreviewStatus::Failed);
-                }
-            }
             return animating;
         }
 
@@ -194,17 +170,12 @@ impl WallpaperPreview {
     }
 
     /// Drain completed background loads and file-chooser selections.
-    pub(super) fn receive(
-        &mut self,
-        device: &Device,
-        surface: &Surface,
-        host: &mut SettingsHost,
-    ) -> bool {
+    pub(super) fn receive(&mut self, device: &Device, host: &mut SettingsHost) -> bool {
         let mut updated = false;
-        while let Ok((target, picked)) = self.pick_rx.try_recv() {
+        while let Ok(picked) = self.pick_rx.try_recv() {
             self.picking = false;
             if let Some(path) = picked {
-                host.wallpaper_picked = Some((target, path));
+                host.wallpaper_picked = Some(path);
                 updated = true;
             }
         }
@@ -217,7 +188,7 @@ impl WallpaperPreview {
             }
             self.cancel = None;
             match result {
-                Ok(prepared) => match prepared.activate(device, surface) {
+                Ok(prepared) => match prepared.activate(device) {
                     Ok(mut wallpaper) => {
                         wallpaper.set_reduced_motion(host.reduced_motion());
                         if let Err(error) = self.retire_active(device) {
@@ -244,8 +215,8 @@ impl WallpaperPreview {
         updated
     }
 
-    /// Render the active wallpaper (2D/video/parallax + optional 3D model) into
-    /// our offscreen preview texture before the main UI canvas pass begins.
+    /// Render the active image or video wallpaper into our offscreen preview
+    /// texture before the main UI canvas pass begins.
     pub(super) fn prepare_frame(
         &mut self,
         device: &Device,
@@ -283,15 +254,6 @@ impl WallpaperPreview {
             wallpaper.draw_cover(device, &session, PREVIEW_W as f32, PREVIEW_H as f32);
             let _ = session.end();
         }
-        if wallpaper.has_model() {
-            wallpaper.draw_model_to(device, frame, target);
-        }
-    }
-
-    pub(super) fn set_pointer(&mut self, pos: Option<(f32, f32)>, viewport: (f32, f32)) {
-        if let Some(wallpaper) = self.active.as_mut() {
-            wallpaper.set_pointer_position(pos, viewport);
-        }
     }
 
     pub(super) fn target(&self) -> Option<&Image> {
@@ -299,28 +261,18 @@ impl WallpaperPreview {
     }
 
     /// Exact time until the preview's next visual frame is due (`None` for
-    /// static images and settled parallax, ~41 ms for 24 fps video, ~16 ms for
-    /// 3D models). Drives poll timeout so 24 fps video does not spin at 120+ Hz.
+    /// static images, ~41 ms for 24 fps video). Drives poll timeout so video
+    /// does not spin at 120+ Hz.
     pub(super) fn next_wakeup(&self) -> Option<Duration> {
-        let wallpaper = self.active.as_ref()?;
-        let media = wallpaper.next_frame_in();
-        let model = wallpaper
-            .has_active_model()
-            .then_some(Duration::from_millis(16));
-        match (media, model) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(v), None) | (None, Some(v)) => Some(v),
-            (None, None) => None,
-        }
+        self.active.as_ref()?.next_frame_in()
     }
 
-    /// Whether the preview needs an immediate next frame right now (active 3D
-    /// model or a media/parallax deadline already due).
+    /// Whether the preview needs an immediate next frame right now (an
+    /// animated image or video deadline already due).
     pub(super) fn needs_immediate_frame(&self) -> bool {
         self.active.as_ref().is_some_and(|w| {
-            w.has_active_model()
-                || w.next_frame_in()
-                    .is_some_and(|delay| delay <= Duration::from_millis(2))
+            w.next_frame_in()
+                .is_some_and(|delay| delay <= Duration::from_millis(2))
         })
     }
 }
@@ -336,15 +288,10 @@ impl Drop for WallpaperPreview {
     }
 }
 
-fn filter_for_pick(mode: WallpaperMode, target: WallpaperPickTarget) -> FileFilter {
-    match target {
-        WallpaperPickTarget::Background => FileFilter::ImageOrVideo,
-        WallpaperPickTarget::Layer(_) => FileFilter::Image,
-        WallpaperPickTarget::Source => match mode {
-            WallpaperMode::Image | WallpaperMode::Parallax => FileFilter::Image,
-            WallpaperMode::Video => FileFilter::Video,
-            WallpaperMode::ThreeD => FileFilter::Model3d,
-        },
+fn filter_for_mode(mode: WallpaperMode) -> FileFilter {
+    match mode {
+        WallpaperMode::Image => FileFilter::Image,
+        WallpaperMode::Video => FileFilter::Video,
     }
 }
 
@@ -396,45 +343,6 @@ fn prepare_preview(
                 PREVIEW_W,
                 PREVIEW_H,
                 options,
-            )
-            .map_err(|e| e.to_string())
-        }
-        WallpaperMode::ThreeD => {
-            let mut prepared = match settings.background.as_deref() {
-                Some(bg) => PreparedWallpaper::from_path_with_video_options(
-                    resolve_path(bg),
-                    PREVIEW_W,
-                    PREVIEW_H,
-                    options,
-                )
-                .map_err(|e| e.to_string())?,
-                None => PreparedWallpaper::model_only(),
-            };
-            let src = settings
-                .source
-                .as_deref()
-                .ok_or_else(|| "missing 3D model source".to_owned())?;
-            if src == "builtin" {
-                prepared.set_builtin_model().map_err(|e| e.to_string())?;
-            } else {
-                prepared
-                    .set_model_from_gltf(resolve_path(src))
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(prepared)
-        }
-        WallpaperMode::Parallax => {
-            let specs: Vec<_> = settings
-                .layers
-                .iter()
-                .map(|l| ParallaxLayerSpec::new(resolve_path(&l.path), l.depth))
-                .collect();
-            PreparedWallpaper::from_parallax_layers(
-                &specs,
-                ParallaxOptions {
-                    max_shift: settings.max_shift,
-                    transition: Duration::from_millis(settings.transition_ms.into()),
-                },
             )
             .map_err(|e| e.to_string())
         }

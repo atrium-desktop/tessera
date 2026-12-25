@@ -18,7 +18,7 @@ The current `Radii` snapshot is scheme-invariant.
 | `control` | 12 px | Controls and live-preview clips |
 | `card` | 16 px | Content cards |
 | `chip` | 16 px | Compact floating status pills |
-| `panel_lg` | 18 px | Large floating panels (Dock, Control Center, Pivot, Reel) |
+| `panel_lg` | 18 px | Large floating panels (Dock, Dial, Pivot, Reel) |
 | `cell` | 22 px | Large cells and grouped controls |
 | `application` | 24 px | Application-level surfaces |
 | `scrollbar` | 2.5 px | Scrollbar thumb |
@@ -38,7 +38,7 @@ treatment follows one pure policy on `(Material, Contrast)` in
 `tessera-design`:
 
 - **`Opaque` (Normal contrast):** Borderless (`0 px`). Solid floating chrome
-  (Dock, Control Center, Pivot, menus, popovers, toasts) separates from the
+  (Dock, Dial, Pivot, menus, popovers, toasts) separates from the
   desktop through scheme-tuned analytic elevation shadows and tonal lift, never
   a wireframe outline.
 - **`LiquidGlass` (Normal contrast):** Borderless in UI (`0 px`). The GPU
@@ -48,9 +48,9 @@ treatment follows one pure policy on `(Material, Contrast)` in
   Neither material renders an optical shader edge, so a subtle low-alpha
   hairline keeps the cut edge crisp over arbitrary content.
 - **`Contrast::High` (any material; capped to `Opaque`):** Explicit high-contrast
-  `1 px` borders across every floating chrome body and every nested Control
-  Center tile/control, honoring "Increase contrast".
-- **Nested tiles and controls (`Tile`, Control Center tiles/faders/cards):**
+  `1 px` borders across every floating chrome body and every nested Dial
+   tile/control, honoring "Increase contrast".
+- **Nested tiles and controls (`Tile`, Dial tiles/faders/cards):**
   Borderless in normal contrast — separation comes purely from tonal contrast,
   concentric corner radii, and spacing. Borders appear only under
   `Contrast::High`.

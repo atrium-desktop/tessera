@@ -49,7 +49,7 @@ are reserved for materials without an optical shader rim (`Translucent`,
 - Choose a surface role by function and place it through
   `materials::surface` + `materials::place_floating`. Do not hard-code
   `border_width: 1.0` or local shadow tuples in components.
-- Keep content cards and Control Center tiles borderless in normal contrast;
+- Keep content cards and Dial tiles borderless in normal contrast;
   differentiate nested levels through tonal steps (`surface` vs
   `surface_recessed` vs `selection_surface`).
 - Text-bearing surfaces (`SurfaceRole::Menu`) take the palette's highest-opacity

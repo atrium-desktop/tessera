@@ -16,9 +16,9 @@ pub mod sound;
 pub mod themes;
 pub mod tokens;
 
-pub use colors::{ControlCenterColors, DockColors, ProductColors, SceneColors};
+pub use colors::{DialColors, DockColors, ProductColors, SceneColors};
 pub use settings::{PageTint, SettingsColors, SettingsMetrics};
 pub use tokens::{
-    AvatarRole, Design, PreviewSelectionStyle, SelectionStyles, SurfaceRole, SurfaceStyle,
-    SurfaceStyles,
+    AvatarRole, DefaultPortraitColors, Design, PreviewSelectionStyle, SelectionStyles, SurfaceRole,
+    SurfaceStyle, SurfaceStyles,
 };

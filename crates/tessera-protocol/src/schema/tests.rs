@@ -736,6 +736,86 @@ fn set_audio_output_command_round_trips() {
 }
 
 #[test]
+fn set_audio_profile_command_round_trips() {
+    let cmd = Command::System {
+        action: SystemAction::SetAudioProfile {
+            device: "bluez_card.C8_24_78_B8_93_EC".into(),
+            profile: "a2dp-sink".into(),
+        },
+    };
+    let json = serde_json::to_string(&cmd).unwrap();
+    assert!(
+        json.contains(
+            r#"{"type":"System","action":{"type":"SetAudioProfile","device":"bluez_card.C8_24_78_B8_93_EC","profile":"a2dp-sink"}}"#
+        ),
+        "{json}"
+    );
+    assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), cmd);
+    assert_eq!(cmd.op_class(), ActorCapability::ControlAudioOutput);
+    assert!(cmd.required_cap().control);
+    assert!(cmd.validate().is_ok());
+
+    for invalid in [
+        SystemAction::SetAudioProfile {
+            device: "  ".into(),
+            profile: "a2dp-sink".into(),
+        },
+        SystemAction::SetAudioProfile {
+            device: "bluez_card.x".into(),
+            profile: " ".into(),
+        },
+        SystemAction::SetAudioProfile {
+            device: "x".repeat(tessera_desktop::system::MAX_AUDIO_OUTPUT_NAME + 1),
+            profile: "a2dp-sink".into(),
+        },
+        SystemAction::SetAudioProfile {
+            device: "bluez_card.x".into(),
+            profile: "x".repeat(tessera_desktop::system::MAX_AUDIO_PROFILE_NAME + 1),
+        },
+    ] {
+        assert!(Command::System { action: invalid }.validate().is_err());
+    }
+}
+
+#[test]
+fn system_status_carries_audio_devices_additively() {
+    let status = tessera_desktop::system::SystemStatus {
+        audio_devices: vec![tessera_desktop::system::AudioDevice {
+            name: "bluez_card.C8_24_78_B8_93_EC".into(),
+            description: "EDIFIER W830NB".into(),
+            kind: tessera_desktop::system::AudioOutputKind::Bluetooth,
+            profiles: vec![
+                tessera_desktop::system::AudioProfile {
+                    name: "a2dp-sink".into(),
+                    description: "High Fidelity Playback (A2DP Sink, codec SBC)".into(),
+                    is_active: true,
+                },
+                tessera_desktop::system::AudioProfile {
+                    name: "headset-head-unit".into(),
+                    description: "Headset Head Unit (HSP/HFP, codec MSBC)".into(),
+                    is_active: false,
+                },
+            ],
+        }],
+        ..tessera_desktop::system::SystemStatus::default()
+    };
+    let json = serde_json::to_string(&status).unwrap();
+    assert!(json.contains(r#""audio_devices":[{"#), "{json}");
+    let legacy_json = json.replace(
+        &format!(
+            r#","audio_devices":{}"#,
+            serde_json::to_string(&status.audio_devices).unwrap()
+        ),
+        "",
+    );
+    assert!(!legacy_json.contains("audio_devices"), "{legacy_json}");
+    let parsed: tessera_desktop::system::SystemStatus = serde_json::from_str(&legacy_json).unwrap();
+    assert!(parsed.audio_devices.is_empty());
+    let round: tessera_desktop::system::SystemStatus = serde_json::from_str(&json).unwrap();
+    assert_eq!(round.audio_devices, status.audio_devices);
+}
+
+#[test]
 fn move_to_workspace_command_round_trips() {
     let cmd = Command::MoveToWorkspace {
         window: WindowId(42),

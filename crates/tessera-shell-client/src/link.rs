@@ -40,8 +40,8 @@ const IDLE_WAKE: Duration = Duration::from_secs(30);
 /// What the link reports to the shell.
 #[derive(Debug)]
 pub enum LinkEvent {
-    #[cfg(feature = "chrome-control-center")]
-    ControlCenterChanged,
+    #[cfg(feature = "chrome-dial")]
+    DialChanged,
     Settings(Box<SettingsSnapshot>),
     SystemStatus(Box<SystemStatus>),
     Notified(Box<Notification>),
@@ -51,7 +51,7 @@ pub enum LinkEvent {
         visible: Vec<Window>,
         all: Vec<Window>,
     },
-    DesktopEntries(Vec<tessera_shell::DesktopEntrySpec>),
+    DesktopEntries(Vec<tessera_launch_services::DesktopEntrySpec>),
     SpaceUse(SpaceUse),
     /// The compositor refused an action; the snapshot that follows restores
     /// the authoritative state.
@@ -424,7 +424,7 @@ fn watch_loop(socket: &Path, refresh: &mpsc::SyncSender<Request>, events: &WakeS
 /// into directly-invocable Pivot palette items.
 fn project_pivot_entries(
     entries: &[tessera_protocol::EntryDescriptor],
-) -> Vec<tessera_shell::DesktopEntrySpec> {
+) -> Vec<tessera_launch_services::DesktopEntrySpec> {
     let mut out = Vec::new();
     for entry in entries {
         if entry.kind != tessera_protocol::EntryKind::Action {
@@ -437,7 +437,7 @@ fn project_pivot_entries(
             .is_none_or(Vec::is_empty);
 
         if required_empty {
-            out.push(tessera_shell::DesktopEntrySpec {
+            out.push(tessera_launch_services::DesktopEntrySpec {
                 id: entry.id.clone(),
                 domain: entry.domain.clone(),
                 title: entry_display_title(&entry.id),
@@ -454,7 +454,7 @@ fn project_pivot_entries(
                     (true, "Enable Do Not Disturb"),
                     (false, "Disable Do Not Disturb"),
                 ] {
-                    out.push(tessera_shell::DesktopEntrySpec {
+                    out.push(tessera_launch_services::DesktopEntrySpec {
                         id: entry.id.clone(),
                         domain: entry.domain.clone(),
                         title: label.to_string(),
@@ -465,7 +465,7 @@ fn project_pivot_entries(
             }
             "network.set_wifi" => {
                 for (enabled, label) in [(true, "Enable Wi-Fi"), (false, "Disable Wi-Fi")] {
-                    out.push(tessera_shell::DesktopEntrySpec {
+                    out.push(tessera_launch_services::DesktopEntrySpec {
                         id: entry.id.clone(),
                         domain: entry.domain.clone(),
                         title: label.to_string(),
@@ -476,7 +476,7 @@ fn project_pivot_entries(
             }
             "bluetooth.set_enabled" => {
                 for (enabled, label) in [(true, "Enable Bluetooth"), (false, "Disable Bluetooth")] {
-                    out.push(tessera_shell::DesktopEntrySpec {
+                    out.push(tessera_launch_services::DesktopEntrySpec {
                         id: entry.id.clone(),
                         domain: entry.domain.clone(),
                         title: label.to_string(),
@@ -487,7 +487,7 @@ fn project_pivot_entries(
             }
             "workspace.switch_relative" => {
                 for (dir, label) in [("prev", "Previous Workspace"), ("next", "Next Workspace")] {
-                    out.push(tessera_shell::DesktopEntrySpec {
+                    out.push(tessera_launch_services::DesktopEntrySpec {
                         id: entry.id.clone(),
                         domain: entry.domain.clone(),
                         title: label.to_string(),

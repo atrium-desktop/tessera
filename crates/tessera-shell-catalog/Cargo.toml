@@ -1,0 +1,27 @@
+[package]
+name = "tessera-shell-catalog"
+description = "Shared XDG application discovery, icon decoding, and GPU icon cache for chrome hosts"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+log.workspace = true
+optics-gfx.workspace = true
+tessera-assets.workspace = true
+tessera-desktop.workspace = true
+tessera-launch-services.workspace = true
+tessera-shell.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+
+[build-dependencies]
+optics-build.workspace = true
+
+[lints]
+workspace = true

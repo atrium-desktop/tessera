@@ -1,0 +1,43 @@
+[package]
+name = "tessera-shell-dial"
+description = "Dial quick-settings sheet, MPRIS media deck, persona header, and SNI tray host"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+base64.workspace = true
+libc.workspace = true
+log.workspace = true
+optics-gfx.workspace = true
+optics-ui.workspace = true
+percent-encoding.workspace = true
+tessera-assets.workspace = true
+tessera-avatar = { workspace = true, features = ["persona"] }
+tessera-dbus.workspace = true
+tessera-design.workspace = true
+tessera-desktop.workspace = true
+tessera-launch-services.workspace = true
+tessera-primitives.workspace = true
+tessera-shell.workspace = true
+tessera-shell-echo.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+tessera-shell-preview.workspace = true
+
+[build-dependencies]
+optics-build.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "dial-preview"
+path = "examples/dial-preview.rs"
+test = true

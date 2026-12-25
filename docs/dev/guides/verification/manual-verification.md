@@ -120,7 +120,7 @@ cargo build --locked -p tessera-idle -p tessera-lock
 
 ```bash
 mkdir -p /tmp/tessera-dev/tessera
-TESSERA_PREVIEW=control-center \
+TESSERA_PREVIEW=dial \
 TESSERA_BACKEND=nested \
 XDG_DATA_HOME=/tmp/tessera-dev \
 XDG_DATA_DIRS=$HOME/.local/share:/usr/local/share:/usr/share \
@@ -133,7 +133,7 @@ cargo run --locked -p tessera
   display server.
 - `XDG_DATA_HOME=/tmp/tessera-dev`: Isolates agent principal/grant stores from
   the host session.
-- `TESSERA_PREVIEW=control-center`: Opens the Control Center at startup,
+- `TESSERA_PREVIEW=dial`: Opens Dial at startup,
   bypassing the host compositor's interception of the global `Super+S`
   shortcut. Post sample notifications with `tessera notification send`.
 - `XDG_DATA_DIRS`: Preserves desktop asset and application discovery when
@@ -226,7 +226,7 @@ and confirm each point before opening a pull request:
 
 - [ ] **Startup**: Compositor window appears without panics or swapchain errors.
 - [ ] **Chrome**: Background wallpaper and Dock render cleanly at scale.
-- [ ] **Shortcuts & Panels**: Control Center or Settings open and respond to focus.
+- [ ] **Shortcuts & Panels**: Dial or Settings open and respond to focus.
 - [ ] **Client Interaction**: Inner client window opens, accepts keyboard/pointer
       input, and resizes properly.
 - [ ] **Dynamic Resize**: Resizing the outer host window updates the nested
