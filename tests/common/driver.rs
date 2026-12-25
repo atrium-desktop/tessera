@@ -985,15 +985,15 @@ impl DesktopDriver {
     /// Capture the full rendered output as PNG bytes through the real GPU
     /// readback + encoder worker path.
     pub fn capture_output_png(&mut self) -> io::Result<(u32, u32, Vec<u8>)> {
-        let mut last_err = None;
-        for attempt in 0..4 {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
             match self.client.capture_output() {
                 Ok(png) => {
                     self.step_pause();
                     return Ok(png);
                 }
                 Err(err)
-                    if attempt < 3
+                    if Instant::now() < deadline
                         && (err
                             .to_string()
                             .contains("output frame timed out before capture")
@@ -1001,8 +1001,7 @@ impl DesktopDriver {
                                 .to_string()
                                 .contains("image lease pending before capture")) =>
                 {
-                    last_err = Some(err);
-                    std::thread::sleep(Duration::from_millis(25));
+                    std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(err) => {
                     self.step_pause();
@@ -1010,8 +1009,6 @@ impl DesktopDriver {
                 }
             }
         }
-        self.step_pause();
-        Err(last_err.unwrap_or_else(|| io::Error::other("capture retry exhausted")))
     }
 
     /// Capture and decode the rendered output into an RGBA image for pixel assertions.

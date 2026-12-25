@@ -155,7 +155,8 @@ check_override_freshness() {
     override_bin=$1
     if [ -n "$override_bin" ] && [ ! -x "$override_bin" ]; then
         printf 'WARNING:  override target is missing or not executable: %s\n' "$override_bin" >&2
-    elif [ -n "$override_bin" ] && [ -x /usr/bin/tessera ] && [ /usr/bin/tessera -nt "$override_bin" ]; then
+    elif [ -n "$override_bin" ] && [ -x /usr/bin/tessera ] \
+        && [ -n "$(find /usr/bin/tessera -prune -newer "$override_bin" 2>/dev/null)" ]; then
         printf 'WARNING:  /usr/bin/tessera is newer than the dev override binary; run --revert to use the updated system package.\n' >&2
     fi
 }
