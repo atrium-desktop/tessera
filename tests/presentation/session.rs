@@ -30,11 +30,13 @@ impl Session {
         power: Option<&acceptance::Power>,
         exercise: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
-        let mut session = Self::open(desktop, power)?;
+        let mut session = Self::open(desktop, power).map_err(|e| format!("open session: {e}"))?;
         exercise(&mut session)?;
         if let Some(driver) = session.owned {
-            driver.check_presentation()?;
-            driver.quit()?;
+            driver
+                .check_presentation()
+                .map_err(|e| format!("check presentation: {e}"))?;
+            driver.quit().map_err(|e| format!("quit desktop: {e}"))?;
         } else {
             // A borrowed desktop is reused by the next case.
             session.wait_windows(|windows| windows.is_empty())?;

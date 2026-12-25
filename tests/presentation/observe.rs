@@ -39,11 +39,22 @@ fn collect(counters: &mut Counters, info: &str) {
 
 fn counters(pid: u32) -> Result<Counters> {
     let mut values = Counters::new();
-    for entry in fs::read_dir(format!("/proc/{pid}/fdinfo"))? {
-        match fs::read_to_string(entry?.path()) {
+    let dir = format!("/proc/{pid}/fdinfo");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(values),
+        Err(e) => return Err(format!("read_dir {dir}: {e}").into()),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("readdir {dir}: {e}").into()),
+        };
+        match fs::read_to_string(entry.path()) {
             Ok(info) => collect(&mut values, &info),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(format!("read {}: {e}", entry.path().display()).into()),
         }
     }
     Ok(values)

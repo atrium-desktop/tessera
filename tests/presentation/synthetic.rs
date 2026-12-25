@@ -119,7 +119,8 @@ pub fn run(session: &mut Session, options: &Options, scene: Scene, repetition: u
             card: options.card.clone(),
             size,
         },
-    )?;
+    )
+    .map_err(|e| format!("start presentation producer: {e}"))?;
     if client.send(Action::Frame)? != 1 {
         return Err("missing first commit".into());
     }
