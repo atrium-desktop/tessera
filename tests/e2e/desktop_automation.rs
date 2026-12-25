@@ -424,7 +424,9 @@ fn nested_show_desktop_hot_corner_clears_and_restores_windows() {
     let mut desktop = host.spawn_nested().expect("launch nested desktop");
     let timeout = Duration::from_secs(6);
     let outer = host
-        .wait_for_window(timeout, |w| w.app_id.as_deref() == Some("tessera"))
+        .wait_for_window(timeout, |w| {
+            w.app_id.as_deref() == Some("tessera") && w.transition.is_none()
+        })
         .unwrap();
     let (x, y) = (outer.position.x, outer.position.y);
     let (w, h) = (outer.size.w, outer.size.h);
@@ -464,7 +466,7 @@ fn nested_show_desktop_hot_corner_clears_and_restores_windows() {
                 unchanged_since = std::time::Instant::now();
             }
             previous = img;
-            Ok((unchanged_since.elapsed() >= Duration::from_millis(100)).then(|| previous.clone()))
+            Ok((unchanged_since.elapsed() >= Duration::from_millis(250)).then(|| previous.clone()))
         })
         .unwrap();
     // Virtual output creation can precede the first wallpaper frame.
@@ -1395,7 +1397,9 @@ fn nested_vista_caption_click_focuses_the_rendered_client() {
     let mut desktop = host.spawn_nested().unwrap();
     let timeout = Duration::from_secs(6);
     let outer = host
-        .wait_for_window(timeout, |w| w.app_id.as_deref() == Some("tessera"))
+        .wait_for_window(timeout, |w| {
+            w.app_id.as_deref() == Some("tessera") && w.transition.is_none()
+        })
         .unwrap();
     let (cx, cy) = (outer.size.w / 2, outer.size.h / 2);
     let mut clients = Vec::new();

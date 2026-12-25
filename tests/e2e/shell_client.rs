@@ -149,8 +149,17 @@ fn stderr_of(shell: &Shell) -> String {
     fs::read_to_string(&shell.1).unwrap_or_default()
 }
 
-/// Mesa's software Vulkan driver, which presents through `wl_shm`.
-const SOFTWARE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json";
+/// Locate Mesa's software Vulkan driver (`lavapipe`), which presents through `wl_shm`.
+fn software_icd() -> Option<std::path::PathBuf> {
+    let dir = std::path::Path::new("/usr/share/vulkan/icd.d");
+    [
+        format!("lvp_icd.{}.json", std::env::consts::ARCH),
+        "lvp_icd.json".into(),
+    ]
+    .into_iter()
+    .map(|name| dir.join(name))
+    .find(|path| path.is_file())
+}
 
 fn spawn_on_socket(
     mut command: Command,
@@ -180,9 +189,8 @@ struct Fixture {
 }
 
 fn start_shell() -> Fixture {
-    assert!(
-        std::path::Path::new(SOFTWARE_ICD).is_file(),
-        "Mesa software Vulkan driver ({SOFTWARE_ICD}) must be installed for native shell E2E tests"
+    let software_icd = software_icd().expect(
+        "Mesa software Vulkan driver (lvp_icd*.json under /usr/share/vulkan/icd.d) must be installed for native shell E2E tests",
     );
     let runtime = tempfile::tempdir().unwrap();
     let handler = Arc::new(ShellHandler::default());
@@ -211,7 +219,7 @@ fn start_shell() -> Fixture {
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
         .env_remove("TESSERA_IPC_SOCKET")
         .env_remove("WAYLAND_DISPLAY")
-        .env("VK_DRIVER_FILES", SOFTWARE_ICD)
+        .env("VK_DRIVER_FILES", &software_icd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .env("TESSERA_LOG_FORMAT", "json")

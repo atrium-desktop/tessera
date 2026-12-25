@@ -323,7 +323,10 @@ impl LiveState {
             ),
             settings: std::sync::RwLock::new(tessera_protocol::SettingsSnapshot::default()),
             system_status: std::sync::RwLock::new(tessera_protocol::SystemStatus::default()),
-            frame_stats: std::sync::RwLock::new(tessera_protocol::FrameStatsSnapshot::default()),
+            frame_stats: std::sync::RwLock::new(tessera_protocol::FrameStatsSnapshot {
+                compositor_pid: std::process::id(),
+                ..Default::default()
+            }),
             retry_frames: std::sync::atomic::AtomicU64::new(0),
             max_retry_streak: std::sync::atomic::AtomicU32::new(0),
             notifications,
