@@ -52,6 +52,10 @@ test-group = 'gpu-e2e'
 [[profile.ci.overrides]]
 filter = 'package(tessera-tests) and binary(e2e)'
 test-group = 'gpu-e2e'
+# On CI runners with software Vulkan (Lavapipe), give each full-stack
+# compositor E2E test exclusive CPU access so concurrent GPU/unit tests
+# cannot starve frame capture deadlines.
+threads-required = "num-cpus"
 
 # Every profile that runs the root suites needs the sibling binaries.
 [[profile.default.scripts]]
