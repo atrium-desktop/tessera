@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! A fake NetworkManager for casting tests, served on a private bus.
 //!
 //! It models exactly the slice of NetworkManager's D-Bus API that
