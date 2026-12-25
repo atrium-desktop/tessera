@@ -14,6 +14,8 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.135] - 2026-12-25
+
 ### Changed
 - Pin Optics 0.0.124 by commit. NV12 and P010 imports now carry explicit
   video matrix and range metadata in all builds. Failed GPU waits prevent
@@ -23,6 +25,10 @@ project cuts a tagged release.
 - Control Center, the centered lock screen and Settings now use static photos
   with a built-in silhouette for accounts without a photo. Removed VRM and
   VRMA support, the 3D portrait editor and bundled model assets.
+
+### Fixed
+- Track pressed keys across keyboards on the same seat and clear stale key
+  state when a device disconnects or focus changes.
 
 ## [0.0.134] - 2026-12-23
 
