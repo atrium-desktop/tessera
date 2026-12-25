@@ -213,7 +213,7 @@ jobs:
           runtime=$(mktemp -d)
           trap 'rm -rf "$runtime"' EXIT
           XDG_RUNTIME_DIR="$runtime" MESA_SHADER_CACHE_DIR="$runtime/cache" \
-            cargo nextest run --profile ci --locked \
+            cargo nextest run --profile ci --locked --no-fail-fast \
             --workspace --exclude tessera-cast --exclude tessera-cast-capture
       - name: Run standard offscreen composition benchmark matrix
         run: |

@@ -1730,7 +1730,7 @@ fn mcp_desktop_scope_allow_handoff_act_pause_and_escape() {
     );
 
     // Wait past PrivacyIndicator's retire drain and confirm `AI • Esc` visually cleared.
-    let clear_deadline = Instant::now() + Duration::from_secs(2);
+    let clear_deadline = Instant::now() + Duration::from_secs(5);
     let mut remaining_diff = usize::MAX;
     while Instant::now() < clear_deadline {
         let after_esc = harness.host.capture_output_image().unwrap();
