@@ -1289,15 +1289,25 @@ fn mcp_window_scope_handoff_capture_act_and_isolation() {
     );
 
     // Verify visual feedback appeared on the nested desktop (AgentFeedback + button repaint).
-    let after_act_host = harness.host.capture_output_image().unwrap();
-    assert!(
-        count_diff_pixels(
+    // Poll the host compositor until the nested compositor's repainted frame lands.
+    let visual_deadline = Instant::now() + Duration::from_secs(3);
+    let mut act_diff = 0;
+    while Instant::now() < visual_deadline {
+        let after_act_host = harness.host.capture_output_image().unwrap();
+        act_diff = count_diff_pixels(
             &before_act_host,
             &after_act_host,
             harness.nested_region(),
-            10
-        ) > 200,
-        "visible desktop must reflect Agent click feedback and window update"
+            10,
+        );
+        if act_diff > 200 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(
+        act_diff > 200,
+        "visible desktop must reflect Agent click feedback and window update (diff={act_diff})"
     );
 
     // 5.5 Verify receipt lookup durability and second capture shows updated slider position
@@ -1557,16 +1567,24 @@ fn mcp_desktop_scope_allow_handoff_act_pause_and_escape() {
     );
 
     // 3. Verify `AI • Esc` privacy indicator is visibly rendered at top-center.
-    std::thread::sleep(Duration::from_millis(100));
-    let during_handoff = harness.host.capture_output_image().unwrap();
-    assert!(
-        count_diff_pixels(
+    let privacy_deadline = Instant::now() + Duration::from_secs(3);
+    let mut privacy_diff = 0;
+    while Instant::now() < privacy_deadline {
+        let during_handoff = harness.host.capture_output_image().unwrap();
+        privacy_diff = count_diff_pixels(
             &before_handoff,
             &during_handoff,
             harness.top_privacy_region(),
-            10
-        ) > 40,
-        "AI • Esc privacy indicator must be visible during active desktop handoff"
+            10,
+        );
+        if privacy_diff > 40 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(
+        privacy_diff > 40,
+        "AI • Esc privacy indicator must be visible during active desktop handoff (diff={privacy_diff})"
     );
 
     // 4. Observe + Capture + desktop_act click & key_press inside the green [Save] button.
