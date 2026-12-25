@@ -13,7 +13,17 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_SYSROOT_DIR");
+    println!("cargo:rerun-if-env-changed=PATH");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+
+    let wayland_scanner = Command::new("pkg-config")
+        .args(["--variable=wayland_scanner", "wayland-scanner"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "wayland-scanner".to_string());
 
     let pkgdatadir = Command::new("pkg-config")
         .args(["--variable=pkgdatadir", "wayland-protocols"])
@@ -111,11 +121,12 @@ fn main() {
 
     // Parallelize wayland-scanner invocations across worker threads to eliminate
     // the single-threaded code generation bottleneck (ADR-0206).
+    let scanner = &wayland_scanner;
     std::thread::scope(|s| {
         for (xml, cfile) in &tasks {
             s.spawn(move || {
                 assert!(xml.exists(), "missing protocol xml: {}", xml.display());
-                let status = Command::new("wayland-scanner")
+                let status = Command::new(scanner)
                     .arg("private-code")
                     .arg(xml)
                     .arg(cfile)

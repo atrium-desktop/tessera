@@ -94,6 +94,13 @@ def prepare(target, check=False):
 
 
 if __name__ == "__main__":
-    # Append the toolchain paths to GITHUB_ENV for jobs that run Cargo directly.
-    for key, value in prepare(Path(os.environ.get("CARGO_TARGET_DIR", "target"))).items():
+    # Append the toolchain paths to GITHUB_ENV (and PATH to GITHUB_PATH in GHA,
+    # since container jobs ignore PATH written to GITHUB_ENV).
+    env = prepare(Path(os.environ.get("CARGO_TARGET_DIR", "target")))
+    github_path = os.environ.get("GITHUB_PATH")
+    if github_path and "PATH" in env:
+        bin_dir = env.pop("PATH").split(os.pathsep, 1)[0]
+        with open(github_path, "a", encoding="utf-8") as stream:
+            stream.write(f"{bin_dir}\n")
+    for key, value in env.items():
         print(f"{key}={value}")

@@ -1302,7 +1302,7 @@ mod tests {
         // SAFETY: create actual libwayland resources on the test display.
         // Only the test owns the peer. Disconnect runs production destructors.
         unsafe {
-            let seat = ffi::wl_resource_create(client, &ffi::wl_seat_interface, 1, 0);
+            let seat = ffi::checked_bound_resource_create(client, &ffi::wl_seat_interface, 1, 0);
             assert!(!seat.is_null());
             server.state.track_seat_resource(seat, crate::HUMAN_SEAT);
             input_method_manager_bind(client, state.cast(), 1, 2);

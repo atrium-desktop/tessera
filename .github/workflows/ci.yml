@@ -24,20 +24,30 @@ jobs:
   fmt-and-clippy:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Match rust-toolchain.toml exactly; @stable would silently test a
       # different compiler than the one contributors and releases use.
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: rustfmt, clippy
       - name: Set up sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Lint GitHub Actions workflows
+        uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color -shellcheck= -pyflakes=
       - name: Validate canonical Cargo lockfile
         run: python3 -B scripts/dev.py verify-graph
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Spell check
-        uses: crate-ci/typos@master
+        uses: crate-ci/typos@v1.53.0
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libffi-dev libexpat1-dev meson ninja-build libxkbcommon-dev \
+            pkg-config mold desktop-file-utils shellcheck
       - name: Package conformity
         run: cargo run --package xtask -- package-conformity
       - name: Crate dependency boundaries
@@ -60,12 +70,6 @@ jobs:
           tool: cargo-deny
       - name: Supply chain policy
         run: cargo deny check
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libffi-dev libexpat1-dev meson ninja-build libxkbcommon-dev \
-            libclang-dev libpipewire-0.3-dev pkg-config mold desktop-file-utils shellcheck
       - name: Prepare Wayland development files
         run: python3 -B scripts/lib/wayland_toolchain.py >> "$GITHUB_ENV"
       - name: Validate desktop entries
@@ -77,17 +81,19 @@ jobs:
           cargo clippy --locked
           -p xtask -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority -p tessera-audit
           -p tessera-theme -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env
-          -p tessera-control -p tessera-mcp -p tessera-idle
+          -p tessera-control -p tessera-mcp -p tessera-nora -p tessera-idle
           -p tessera-bluetooth -p tessera-bluetooth-system -p tessera-network -p tessera-network-system
           -p tessera-dbus -p tessera-i18n -p tessera-wl-client -p tessera-test-support
           -p tessera-wayland-protocols -p tessera-wayland
           --all-targets -- -D warnings
       - name: Doc check (native-free crates)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
         run: >-
           cargo doc --locked --no-deps
           -p xtask -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority -p tessera-audit
           -p tessera-theme -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env
-          -p tessera-control -p tessera-mcp -p tessera-idle
+          -p tessera-control -p tessera-mcp -p tessera-nora -p tessera-idle
           -p tessera-bluetooth -p tessera-bluetooth-system -p tessera-network -p tessera-network-system
           -p tessera-dbus -p tessera-i18n -p tessera-wl-client -p tessera-test-support
           -p tessera-wayland-protocols -p tessera-wayland
@@ -107,10 +113,10 @@ jobs:
           apt-get update -qq
           apt-get install -y --no-install-recommends \
             ca-certificates curl git xz-utils python3 build-essential mold dbus-daemon \
-            meson ninja-build libffi-dev libexpat1-dev libclang-dev libpipewire-0.3-dev libxkbcommon-dev pkg-config
-      - uses: actions/checkout@v4
+            meson ninja-build libffi-dev libexpat1-dev libxkbcommon-dev pkg-config
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.97.1
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -126,7 +132,7 @@ jobs:
             -p xtask -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority \
             -p tessera-audit -p tessera-theme -p tessera-config -p tessera-ipc -p tessera-protocol \
             -p tessera-launch-services -p tessera-env -p tessera-control \
-            -p tessera-mcp -p tessera-idle -p tessera-wayland \
+            -p tessera-mcp -p tessera-nora -p tessera-idle -p tessera-wayland \
             -p tessera-bluetooth -p tessera-bluetooth-system -p tessera-network -p tessera-network-system \
             -p tessera-dbus -p tessera-i18n -p tessera-wl-client
           XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
@@ -139,13 +145,19 @@ jobs:
   # optics Git source, while native libraries come from a system install.
   full-workspace:
     runs-on: ubuntu-24.04
+    env:
+      # Optics and Tessera's native C23 crates (tessera-material, tessera-scene)
+      # bake shaders with C23 #embed (GCC >= 15 or Clang >= 19). Ubuntu 24.04's
+      # default GCC 13 and Clang 18 lack #embed, so compile C/C++ with Clang 19.
+      CC: clang-19
+      CXX: clang++-19
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: clippy
       - name: Set up sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@v0.0.11
       - name: Install system dependencies
         run: |
           sudo apt-get update -qq
@@ -159,9 +171,8 @@ jobs:
             libinput-dev libseat-dev libpam0g-dev libva-dev libdrm-dev libavcodec-dev libavutil-dev python3-pip mold dbus-daemon
           # optics' meson.build requires >=1.8.0; Ubuntu 24.04's apt ships 1.3.2.
           sudo python3 -m pip install --break-system-packages 'meson>=1.8'
-          # optics builds with c_std=c23; Ubuntu 24.04's GCC 13 has no
-          # c23 mode, so compile the C libraries with Clang.
-          sudo apt-get install -y clang
+          # Optics and Tessera's C23 crates require #embed (Clang >= 19).
+          sudo apt-get install -y clang-19
       - name: Prepare Wayland development files
         run: python3 -B scripts/lib/wayland_toolchain.py >> "$GITHUB_ENV"
       - name: Install Slang compiler
@@ -172,7 +183,7 @@ jobs:
           curl -sSL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VER}/slang-${SLANG_VER}-linux-x86_64.tar.gz" | sudo tar -xz -C /usr/local
       - name: Build and install optics C libraries
         run: |
-          CC=clang CXX=clang++ python3 -B scripts/dev.py ci-optics "$RUNNER_TEMP/optics"
+          python3 -B scripts/dev.py ci-optics "$RUNNER_TEMP/optics"
           sudo meson install --no-rebuild -C "$RUNNER_TEMP/optics/build"
           sudo ldconfig
           pkg-config --modversion optics-gfx optics-ui optics-text
@@ -243,9 +254,10 @@ jobs:
           PY
       - name: Archive performance reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tessera-performance
+          if-no-files-found: ignore
           path: |
             ${{ runner.temp }}/perf/offscreen.csv
             ${{ runner.temp }}/perf/perf-report.json
@@ -263,6 +275,8 @@ jobs:
         run: cargo build --locked --release
       - name: Verify release binaries link Optics statically
         run: python3 -B scripts/dev.py verify-release
+      - name: Verify DESTDIR full staging (ADR-0311)
+        run: make install DESTDIR="$RUNNER_TEMP/stage-full" PREFIX=/usr/local SYSCONFDIR=/etc
       - name: Verify release binaries ship stripped (ADR-0279)
         run: |
           for path in target/release/tessera target/release/tessera-*; do
